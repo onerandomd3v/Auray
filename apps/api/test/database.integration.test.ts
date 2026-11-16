@@ -1,19 +1,38 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
 import { config as loadEnv } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
+import { sql } from "drizzle-orm";
+import { Pool, type PoolClient } from "pg";
 import { test } from "node:test";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
+import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
 import { createApiApplication } from "../src/main.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env.local") });
+
+async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ count: string }>(
+      `select count(*)::text as count from pg_stat_activity
+       where application_name = 'auray-api-integration-test'
+         and pid <> pg_backend_pid() and state = 'active'
+         and wait_event_type = 'Lock' and query ilike $1`,
+      [`%${pattern}%`],
+    );
+    if (Number(rows[0]?.count ?? 0) >= expected) return;
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
+  }
+  assert.fail(`timed out waiting for ${expected} PostgreSQL lock waiters on ${pattern}`);
+}
 
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
@@ -22,7 +41,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(target.hostname), "test database must be local");
   assert.equal(target.pathname, "/auray_test", "tests may only use the dedicated auray_test database");
 
-  const pool = new Pool({ connectionString });
+  const pool = new Pool({ connectionString, application_name: "auray-api-integration-test", max: 32, statement_timeout: 10_000 });
   context.after(async () => pool.end());
   const readiness = new DatabaseReadinessService(pool);
   assert.equal(await readiness.isReady(), true, "readiness should succeed against the isolated PostgreSQL test database");
@@ -373,4 +392,595 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   } finally {
     tokenClient.release();
   }
+
+  await context.test("variant reservations are transaction-safe and lifecycle transitions are idempotent", async (t) => {
+    const inventory = new InventoryReservationService(drizzle(pool, { schema: commerceSchema }));
+    const makeFixture = async (slug: string, stock: number[]) => {
+      const { rows: categories } = await pool.query<{ id: string }>(
+        "insert into product_categories (slug, name) values ($1, $2) returning id",
+        [`inventory-${slug}`, `Inventory ${slug}`],
+      );
+      const { rows: products } = await pool.query<{ id: string }>(
+        "insert into products (category_id, slug, name, status, published_at) values ($1, $2, $3, 'published', now()) returning id",
+        [categories[0]!.id, `inventory-${slug}`, `Inventory ${slug}`],
+      );
+      const variantIds: string[] = [];
+      for (let index = 0; index < stock.length; index += 1) {
+        const { rows: variants } = await pool.query<{ id: string }>(
+          "insert into product_variants (product_id, sku, size, color, price_kobo) values ($1, $2, $3, 'Black', 2500) returning id",
+          [products[0]!.id, `INV-${slug}-${index}`, `S${index}`],
+        );
+        variantIds.push(variants[0]!.id);
+        await pool.query("insert into variant_stock (variant_id, on_hand, reserved) values ($1, $2, 0)", [variants[0]!.id, stock[index]]);
+      }
+      return { categoryId: categories[0]!.id, productId: products[0]!.id, variantIds };
+    };
+    const makeAttempt = async (status = "priced") => {
+      const { rows } = await pool.query<{ id: string }>(
+        "insert into checkout_attempts (idempotency_key, status, policy_version_id, product_total_kobo) values ($1, $2, $3, 2500) returning id",
+        [`inventory-${randomUUID()}`, status, policyId],
+      );
+      return rows[0]!.id;
+    };
+    const makeOrder = async (checkoutAttemptId: string, orderStatus = "pending_payment", amountKobo = 2500) => {
+      const { rows } = await pool.query<{ id: string }>(
+        `insert into orders (checkout_attempt_id, order_reference, order_status, customer_name, customer_email, customer_phone,
+          delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at)
+         values ($1, $2, $3, 'Test Customer', 'inventory@example.invalid', '+2348000000000', '{"city":"Lagos"}', $4, $5, 'test policy', now()) returning id`,
+        [checkoutAttemptId, `INV-${randomUUID()}`, orderStatus, amountKobo, policyId],
+      );
+      return rows[0]!.id;
+    };
+    const makePaymentAttempt = async (orderId: string, status: string, initiated = true) => {
+      const { rows } = await pool.query<{ id: string }>(
+        `insert into payment_attempts (order_id, idempotency_key, provider, status, amount_kobo, provider_amount, provider_currency,
+          provider_amount_unit, initiated_at, confirmed_at)
+         values ($1, $2, 'bachs', $3, 2500, '25.00', 'NGN', 'major', case when $4 then now() else null end,
+          case when $5 then now() else null end) returning id`,
+        [orderId, `inv-payment-${randomUUID()}`, status, initiated, status === "succeeded"],
+      );
+      return rows[0]!.id;
+    };
+    const holdStockRows = async (variantIds: string[]): Promise<PoolClient> => {
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        await client.query("select variant_id from variant_stock where variant_id = any($1::uuid[]) order by variant_id for update", [variantIds]);
+        return client;
+      } catch (error) {
+        client.release();
+        throw error;
+      }
+    };
+    const stockState = async (variantId: string) => {
+      const { rows } = await pool.query<{ on_hand: number; reserved: number }>(
+        "select on_hand, reserved from variant_stock where variant_id = $1", [variantId],
+      );
+      return rows[0]!;
+    };
+    const statusCode = (error: unknown) =>
+      typeof error === "object" && error !== null && "getStatus" in error && typeof (error as { getStatus?: unknown }).getStatus === "function"
+        ? (error as { getStatus(): number }).getStatus()
+        : null;
+    const assertConflict = async (promise: Promise<unknown>, message: string) => {
+      await assert.rejects(promise, (error: unknown) => statusCode(error) === 409, message);
+    };
+
+    await t.test("overlapping checkouts competing for the last unit allocate exactly one reservation", async () => {
+      const fixture = await makeFixture("last-unit", [1]);
+      const attempts = await Promise.all([makeAttempt(), makeAttempt()]);
+      const blocker = await holdStockRows(fixture.variantIds);
+      const pending = attempts.map((checkoutAttemptId) => inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]));
+      try {
+        await waitForLockWaiters(pool, 2, "from variant_stock where variant_id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const results = await Promise.allSettled(pending);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(results.filter((result) => result.status === "rejected" && statusCode(result.reason) === 409).length, 1);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 1 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where variant_id=$1 and status='active'", [fixture.variantIds[0]!])).rows[0]!.count), 1);
+      const winner = results.find((result): result is PromiseFulfilledResult<Awaited<ReturnType<typeof inventory.reserve>>> => result.status === "fulfilled")!;
+      const winnerIndex = results.indexOf(winner);
+      assert.equal((await inventory.reserve(attempts[winnerIndex]!, [{ variantId: fixture.variantIds[0]!, quantity: 1 }])).length, 1,
+        "an exact cart retry returns the persisted reservation");
+      await assertConflict(inventory.reserve(attempts[winnerIndex]!, [{ variantId: fixture.variantIds[0]!, quantity: 2 }]),
+        "a changed cart cannot reuse the checkout attempt");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 1 });
+    });
+
+    await t.test("concurrent exact replays for one checkout return the same reservation once", async () => {
+      const fixture = await makeFixture("same-checkout-replay", [2]);
+      const checkoutAttemptId = await makeAttempt();
+      const blocker = await pool.connect();
+      await blocker.query("begin");
+      await blocker.query("select id from checkout_attempts where id=$1 for update", [checkoutAttemptId]);
+      const pending = [0, 1].map(() => inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]));
+      try {
+        await waitForLockWaiters(pool, 2, "from checkout_attempts where id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const [first, second] = await Promise.all(pending);
+      assert.equal(first[0]!.id, second[0]!.id);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 1 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.count), 1);
+    });
+
+    await t.test("nonexistent and inactive catalogue rows cannot be reserved", async () => {
+      const missingFixture = await makeFixture("missing-variant", [1]);
+      const missingAttempt = await makeAttempt();
+      await assertConflict(inventory.reserve(missingAttempt, [{ variantId: "00000000-0000-4000-8000-000000000099", quantity: 1 }]),
+        "a nonexistent variant is not reservable");
+
+      const inactiveVariant = await makeFixture("inactive-variant", [1]);
+      await pool.query("update product_variants set is_active=false where id=$1", [inactiveVariant.variantIds[0]!]);
+      await assertConflict(inventory.reserve(await makeAttempt(), [{ variantId: inactiveVariant.variantIds[0]!, quantity: 1 }]),
+        "inactive variants are not reservable");
+
+      const archivedProduct = await makeFixture("archived-product", [1]);
+      await pool.query("update products set status='archived' where id=$1", [archivedProduct.productId]);
+      await assertConflict(inventory.reserve(await makeAttempt(), [{ variantId: archivedProduct.variantIds[0]!, quantity: 1 }]),
+        "variants of archived products are not reservable");
+
+      const inactiveCategory = await makeFixture("inactive-category", [1]);
+      await pool.query("update product_categories set is_active=false where id=$1", [inactiveCategory.categoryId]);
+      await assertConflict(inventory.reserve(await makeAttempt(), [{ variantId: inactiveCategory.variantIds[0]!, quantity: 1 }]),
+        "variants in inactive categories are not reservable");
+      assert.deepEqual(await stockState(missingFixture.variantIds[0]!), { on_hand: 1, reserved: 0 });
+      assert.deepEqual(await stockState(inactiveVariant.variantIds[0]!), { on_hand: 1, reserved: 0 });
+      assert.deepEqual(await stockState(archivedProduct.variantIds[0]!), { on_hand: 1, reserved: 0 });
+      assert.deepEqual(await stockState(inactiveCategory.variantIds[0]!), { on_hand: 1, reserved: 0 });
+    });
+
+    await t.test("a caller-owned transaction rolls back order, stock and audit together", async () => {
+      const fixture = await makeFixture("composed-transaction", [2]);
+      const checkoutAttemptId = await makeAttempt();
+      const composedDatabase = drizzle(pool, { schema: commerceSchema });
+      const createOrderAndReserve = async (abort: boolean) => composedDatabase.transaction(async (tx) => {
+        await inventory.lockCheckoutAttemptForUpdate(tx, checkoutAttemptId);
+        const { rows } = await tx.execute(sql`
+          insert into orders (checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,
+            product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+          values (${checkoutAttemptId},${`INV-${randomUUID()}`},'Test Customer','composed@example.invalid','+2348000000000',
+            '{"city":"Lagos"}',2500,${policyId},'test policy',now()) returning id`);
+        const orderId = (rows[0] as { id: string }).id;
+        const reservations = await inventory.reserveInTransaction(
+          tx, checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }], orderId,
+        );
+        if (abort) throw new Error("rollback composed checkout");
+        return reservations;
+      });
+
+      await assert.rejects(createOrderAndReserve(true), /rollback composed checkout/);
+      assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_reserved'", [checkoutAttemptId])).rows[0]!.count), 0);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 0 });
+
+      const created = await createOrderAndReserve(false);
+      assert.equal(created[0]!.orderId, (await pool.query("select id from orders where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.id);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 1 });
+    });
+
+    await t.test("caller-owned retries cannot attach new orders to terminal or failed checkout reservations", async () => {
+      const fixture = await makeFixture("terminal-order-link", [3]);
+      const expiredCheckout = await makeAttempt();
+      const initial = await inventory.reserve(expiredCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [expiredCheckout]);
+      await inventory.releaseAfterProviderExpiry(expiredCheckout, { confirmedAt: new Date(), paymentAttemptIds: [] });
+      const lateOrderId = await makeOrder(expiredCheckout);
+      const composedDatabase = drizzle(pool, { schema: commerceSchema });
+      await assertConflict(composedDatabase.transaction(async (tx) => {
+        await inventory.lockCheckoutAttemptForUpdate(tx, expiredCheckout);
+        return inventory.reserveInTransaction(tx, expiredCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }], lateOrderId);
+      }), "released reservations cannot be attached to a new order");
+      assert.equal((await pool.query("select order_id,status from stock_reservations where id=$1", [initial[0]!.id])).rows[0]!.order_id, null);
+      assert.equal((await inventory.reserve(expiredCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]))[0]!.status, "released",
+        "read-only exact retries may still return terminal reservation rows");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 0 });
+
+      const failedCheckout = await makeAttempt();
+      await inventory.reserve(failedCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='failed' where id=$1", [failedCheckout]);
+      const prematureOrderId = await makeOrder(failedCheckout);
+      await assertConflict(composedDatabase.transaction(async (tx) => {
+        await inventory.lockCheckoutAttemptForUpdate(tx, failedCheckout);
+        return inventory.reserveInTransaction(tx, failedCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }], prematureOrderId);
+      }), "a failed checkout cannot acquire an order link through an exact cart retry");
+      assert.equal((await pool.query("select order_id,status from stock_reservations where checkout_attempt_id=$1", [failedCheckout])).rows[0]!.order_id, null);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 1 });
+    });
+
+    await t.test("many overlapping reservations never exceed available stock", async () => {
+      const fixture = await makeFixture("many", [5]);
+      const attempts = await Promise.all(Array.from({ length: 12 }, () => makeAttempt()));
+      const blocker = await holdStockRows(fixture.variantIds);
+      const pending = attempts.map((checkoutAttemptId) => inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]));
+      try {
+        await waitForLockWaiters(pool, 12, "from variant_stock where variant_id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const results = await Promise.allSettled(pending);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 5);
+      assert.equal(results.filter((result) => result.status === "rejected" && statusCode(result.reason) === 409).length, 7);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 5, reserved: 5 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where variant_id=$1 and status='active'", [fixture.variantIds[0]!])).rows[0]!.count), 5);
+    });
+
+    await t.test("multi-variant reserve rolls back all stock when any line is unavailable", async () => {
+      const fixture = await makeFixture("atomic", [4, 0]);
+      const checkoutAttemptId = await makeAttempt();
+      await assertConflict(inventory.reserve(checkoutAttemptId, [
+        { variantId: fixture.variantIds[0]!, quantity: 2 },
+        { variantId: fixture.variantIds[1]!, quantity: 1 },
+      ]), "the unavailable second variant rejects the whole reservation");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 0 });
+      assert.deepEqual(await stockState(fixture.variantIds[1]!), { on_hand: 0, reserved: 0 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_reserved'", [checkoutAttemptId])).rows[0]!.count), 0,
+        "a rolled-back reservation must not leave an audit row");
+      await pool.query("update variant_stock set on_hand=1 where variant_id=$1", [fixture.variantIds[1]!]);
+      const recovered = await inventory.reserve(checkoutAttemptId, [
+        { variantId: fixture.variantIds[0]!, quantity: 2 },
+        { variantId: fixture.variantIds[1]!, quantity: 1 },
+      ]);
+      assert.equal(recovered.length, 2, "a rolled-back all-or-nothing request can safely retry with the same checkout attempt");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 2 });
+      assert.deepEqual(await stockState(fixture.variantIds[1]!), { on_hand: 1, reserved: 1 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_reserved'", [checkoutAttemptId])).rows[0]!.count), 1,
+        "a successful retry writes one reserve transition audit");
+    });
+
+    await t.test("reversed cart ordering completes without deadlock and reserves both variants", async () => {
+      const fixture = await makeFixture("reversed", [2, 2]);
+      const attempts = await Promise.all([makeAttempt(), makeAttempt()]);
+      const ordered = [...fixture.variantIds].sort();
+      const blocker = await holdStockRows(ordered);
+      const pending = [
+        inventory.reserve(attempts[0]!, [{ variantId: fixture.variantIds[0]!, quantity: 1 }, { variantId: fixture.variantIds[1]!, quantity: 1 }]),
+        inventory.reserve(attempts[1]!, [{ variantId: fixture.variantIds[1]!, quantity: 1 }, { variantId: fixture.variantIds[0]!, quantity: 1 }]),
+      ];
+      try {
+        await waitForLockWaiters(pool, 2, "from variant_stock where variant_id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const results = await Promise.all(pending);
+      assert.equal(results[0]!.length, 2);
+      assert.equal(results[1]!.length, 2);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 2 });
+      assert.deepEqual(await stockState(fixture.variantIds[1]!), { on_hand: 2, reserved: 2 });
+    });
+
+    await t.test("reservation and owner stock adjustment serialize against the same variant", async () => {
+      const fixture = await makeFixture("owner-race", [1]);
+      const checkoutAttemptId = await makeAttempt();
+      const blocker = await pool.connect();
+      await blocker.query("begin");
+      await blocker.query("select id from product_variants where id=$1 for update", [fixture.variantIds[0]!]);
+      const pending = [
+        inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]),
+        catalogue.adminVariantUpdate(fixture.variantIds[0]!, { onHand: 0 }),
+      ];
+      try {
+        await waitForLockWaiters(pool, 2, "product_variants where id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const results = await Promise.allSettled(pending);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(results.filter((result) => result.status === "rejected" && statusCode(result.reason) === 409).length, 1);
+      const stock = await stockState(fixture.variantIds[0]!);
+      assert.ok(stock.reserved <= stock.on_hand);
+      assert.ok((stock.on_hand === 1 && stock.reserved === 1) || (stock.on_hand === 0 && stock.reserved === 0));
+    });
+
+    await t.test("expiry requires a due database expiry and complete closure evidence", async () => {
+      const fixture = await makeFixture("expiry", [3]);
+      const checkoutAttemptId = await makeAttempt();
+      await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 2 }]);
+      await pool.query("update checkout_attempts set status='expired' where id=$1", [checkoutAttemptId]);
+      await assertConflict(inventory.releaseAfterProviderExpiry(checkoutAttemptId, {
+        confirmedAt: new Date(), paymentAttemptIds: ["00000000-0000-4000-8000-000000000099"],
+      }), "expiry evidence must cover the complete current payment-attempt set");
+      await assertConflict(inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] }),
+        "expired status without a stored expiry timestamp cannot release reserved stock");
+      await pool.query("update checkout_attempts set expires_at=clock_timestamp()+interval '1 minute' where id=$1", [checkoutAttemptId]);
+      await assertConflict(inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] }),
+        "a future checkout expiry cannot release reserved stock");
+      await pool.query("update checkout_attempts set expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
+      const released = await inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] });
+      assert.equal(released[0]!.status, "released");
+      assert.ok(released[0]!.providerExpiryConfirmedAt);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 0 });
+      await inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] });
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 0 });
+      assert.equal((await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 2 }]))[0]!.status, "released",
+        "an exact terminal replay must not reopen released stock");
+    });
+
+    await t.test("a retryable PostgreSQL serialization error rolls back stock and retries the whole reservation", async () => {
+      const fixture = await makeFixture("retryable-sqlstate", [2]);
+      const checkoutAttemptId = await makeAttempt();
+      const suffix = randomUUID().replaceAll("-", "");
+      const sequenceName = `cod390_retry_seq_${suffix}`;
+      const functionName = `cod390_retry_fn_${suffix}`;
+      const triggerName = `cod390_retry_trigger_${suffix}`;
+      try {
+        await pool.query(`create sequence ${sequenceName} start 1`);
+        await pool.query(`create function ${functionName}() returns trigger language plpgsql as $$
+          begin
+            if nextval('${sequenceName}') = 1 then
+              raise exception 'injected retryable serialization failure' using errcode = '40001';
+            end if;
+            return new;
+          end
+        $$`);
+        await pool.query(`create trigger ${triggerName} before insert on stock_reservations
+          for each row execute function ${functionName}()`);
+
+        const reserved = await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+        assert.equal(reserved.length, 1);
+        assert.equal(reserved[0]!.status, "active");
+        assert.equal((await pool.query(`select last_value from ${sequenceName}`)).rows[0]!.last_value, "2",
+          "the first trigger invocation must raise 40001 and force a whole-transaction retry");
+        assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 1 },
+          "the first attempt's stock update must roll back before the outer transaction retries");
+        assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.count), 1);
+        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_reserved'", [checkoutAttemptId])).rows[0]!.count), 1);
+      } finally {
+        await pool.query(`drop trigger if exists ${triggerName} on stock_reservations`);
+        await pool.query(`drop function if exists ${functionName}()`);
+        await pool.query(`drop sequence if exists ${sequenceName}`);
+      }
+    });
+
+    await t.test("concurrent provider-expiry workers release a due checkout once", async () => {
+      const fixture = await makeFixture("expiry-workers", [2]);
+      const checkoutAttemptId = await makeAttempt();
+      const reservation = (await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]))[0]!;
+      await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
+
+      const blocker = await pool.connect();
+      await blocker.query("begin");
+      await blocker.query("select id from checkout_attempts where id=$1 for update", [checkoutAttemptId]);
+      const pending = [
+        inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] }),
+        inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [] }),
+      ];
+      try {
+        await waitForLockWaiters(pool, 2, "from checkout_attempts where id");
+      } finally {
+        await blocker.query("commit");
+        blocker.release();
+      }
+      const [first, second] = await Promise.all(pending);
+      assert.equal(first[0]!.id, reservation.id);
+      assert.equal(second[0]!.id, reservation.id);
+      assert.equal(first[0]!.status, "released");
+      assert.equal(second[0]!.status, "released");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 0 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_released'", [checkoutAttemptId])).rows[0]!.count), 1);
+    });
+
+    await t.test("a late successful payment cannot consume or reopen an already released reservation", async () => {
+      const fixture = await makeFixture("late-payment-after-release", [1]);
+      const checkoutAttemptId = await makeAttempt();
+      const reservation = (await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]))[0]!;
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const orderId = await makeOrder(checkoutAttemptId);
+      const paymentAttemptId = await makePaymentAttempt(orderId, "failed");
+      await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
+
+      const released = await inventory.releaseAfterProviderExpiry(checkoutAttemptId, {
+        confirmedAt: new Date(), paymentAttemptIds: [paymentAttemptId],
+      });
+      assert.equal(released[0]!.status, "released");
+      await pool.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=$1", [paymentAttemptId]);
+
+      await assertConflict(inventory.consume(paymentAttemptId), "a late success must not implicitly re-reserve released stock");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 0 });
+      assert.deepEqual((await pool.query("select id,status from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0],
+        { id: reservation.id, status: "released" });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_consumed'", [checkoutAttemptId])).rows[0]!.count), 0);
+    });
+
+    await t.test("checkout failure releases only before provider initiation and preserves unrelated reservations", async () => {
+      const fixture = await makeFixture("pre-provider-release", [3]);
+      const attempts = await Promise.all([makeAttempt(), makeAttempt()]);
+      await inventory.reserve(attempts[0]!, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      const unrelated = (await inventory.reserve(attempts[1]!, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]))[0]!;
+      await pool.query("update checkout_attempts set status='failed' where id=$1", [attempts[0]!]);
+      const released = await inventory.releaseAfterCheckoutFailure(attempts[0]!);
+      assert.equal(released[0]!.status, "released");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 1 });
+      assert.deepEqual((await pool.query("select id,status,quantity from stock_reservations where id=$1", [unrelated.id])).rows[0],
+        { id: unrelated.id, status: "active", quantity: 1 });
+      await inventory.releaseAfterCheckoutFailure(attempts[0]!);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 1 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_released'", [attempts[0]!])).rows[0]!.count), 1,
+        "idempotent release records only one state transition");
+
+      const initiated = await makeAttempt();
+      await inventory.reserve(initiated, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='failed' where id=$1", [initiated]);
+      const orderId = await makeOrder(initiated);
+      await makePaymentAttempt(orderId, "created", true);
+      await assertConflict(inventory.releaseAfterCheckoutFailure(initiated), "an initiated provider attempt cannot use pre-provider release");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 2 });
+    });
+
+    await t.test("payment failure and cancellation require safe persisted terminal state", async () => {
+      const fixture = await makeFixture("payment-failure", [4]);
+      const failedCheckout = await makeAttempt();
+      await inventory.reserve(failedCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 2 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [failedCheckout]);
+      const failedOrder = await makeOrder(failedCheckout);
+      const failedPayment = await makePaymentAttempt(failedOrder, "failed");
+      await assertConflict(inventory.releaseAfterPaymentFailure(failedCheckout, { confirmedAt: new Date(), paymentAttemptIds: [] }),
+        "closure evidence must cover every attempt");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 2 });
+      await inventory.releaseAfterPaymentFailure(failedCheckout, { confirmedAt: new Date(), paymentAttemptIds: [failedPayment] });
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 0 });
+
+      const heldCheckout = await makeAttempt();
+      await inventory.reserve(heldCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [heldCheckout]);
+      const heldOrder = await makeOrder(heldCheckout);
+      const heldPayment = await makePaymentAttempt(heldOrder, "on_hold");
+      await assertConflict(inventory.releaseAfterPaymentFailure(heldCheckout, { confirmedAt: new Date(), paymentAttemptIds: [heldPayment] }),
+        "manual reconciliation holds must retain reserved stock");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 1 });
+
+      const cancelledCheckout = await makeAttempt();
+      await inventory.reserve(cancelledCheckout, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [cancelledCheckout]);
+      await makeOrder(cancelledCheckout, "cancelled");
+      await inventory.releaseAfterCancellation(cancelledCheckout);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 4, reserved: 1 });
+    });
+
+    await t.test("consumption requires a confirmed successful payment, decrements physical stock once, and cannot be released", async () => {
+      const fixture = await makeFixture("consume", [5]);
+      const checkoutAttemptId = await makeAttempt();
+      await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 2 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const { rows: orders } = await pool.query<{ id: string }>(
+        `insert into orders (checkout_attempt_id, order_reference, order_status, customer_name, customer_email, customer_phone,
+          delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at)
+         values ($1, $2, 'paid', 'Test Customer', 'inventory@example.invalid', '+2348000000000', '{"city":"Lagos"}', 5000, $3, 'test policy', now()) returning id`,
+        [checkoutAttemptId, `INV-${randomUUID()}`, policyId],
+      );
+      const { rows: payments } = await pool.query<{ id: string }>(
+        `insert into payment_attempts (order_id, idempotency_key, provider, status, amount_kobo, provider_amount, provider_currency,
+          provider_amount_unit, initiated_at)
+         values ($1, $2, 'bachs', 'pending', 5000, '50.00', 'NGN', 'major', now()) returning id`,
+        [orders[0]!.id, `inv-payment-${randomUUID()}`],
+      );
+      await assertConflict(inventory.consume(payments[0]!.id), "order status paid without verified payment evidence cannot consume stock");
+      await pool.query("update payment_attempts set status='succeeded', confirmed_at=now() where id=$1", [payments[0]!.id]);
+      const consumed = await inventory.consume(payments[0]!.id);
+      assert.equal(consumed[0]!.status, "consumed");
+      assert.equal(consumed[0]!.orderId, orders[0]!.id);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 0 });
+      await inventory.consume(payments[0]!.id);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 3, reserved: 0 });
+      await assertConflict(inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [payments[0]!.id] }),
+        "consumed stock cannot be released");
+    });
+
+    await t.test("consumption refuses to overwrite a reservation linked to another order", async () => {
+      const fixture = await makeFixture("wrong-order-link", [2]);
+      const checkoutAttemptId = await makeAttempt();
+      await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const orderId = await makeOrder(checkoutAttemptId);
+      const paymentAttemptId = await makePaymentAttempt(orderId, "succeeded");
+      const otherCheckout = await makeAttempt();
+      const otherOrderId = await makeOrder(otherCheckout);
+      await pool.query("update stock_reservations set order_id=$2 where checkout_attempt_id=$1", [checkoutAttemptId, otherOrderId]);
+      await assertConflict(inventory.consume(paymentAttemptId), "consumption cannot overwrite another order association");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 2, reserved: 1 });
+      const row = (await pool.query("select order_id,status from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!;
+      assert.equal(row.order_id, otherOrderId);
+      assert.equal(row.status, "active");
+    });
+
+    await t.test("caller-owned payment reconciliation and consumption commit or roll back together", async () => {
+      const fixture = await makeFixture("composed-payment-consume", [1]);
+      const checkoutAttemptId = await makeAttempt();
+      const reservation = (await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]))[0]!;
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const orderId = await makeOrder(checkoutAttemptId);
+      const paymentAttemptId = await makePaymentAttempt(orderId, "pending");
+      const composedDatabase = drizzle(pool, { schema: commerceSchema });
+      const reconcileAndConsume = (abort: boolean) => composedDatabase.transaction(async (tx) => {
+        await inventory.lockCheckoutAttemptForUpdate(tx, checkoutAttemptId);
+        await tx.execute(sql`update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=${paymentAttemptId}`);
+        const consumed = await inventory.consumeInTransaction(tx, paymentAttemptId);
+        if (abort) throw new Error("rollback composed payment transition");
+        return consumed;
+      });
+
+      await assert.rejects(reconcileAndConsume(true), /rollback composed payment transition/);
+      const afterRollback = (await pool.query("select status,confirmed_at from payment_attempts where id=$1", [paymentAttemptId])).rows[0]!;
+      assert.equal(afterRollback.status, "pending");
+      assert.equal(afterRollback.confirmed_at, null);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 1 });
+      assert.deepEqual((await pool.query("select status,order_id from stock_reservations where id=$1", [reservation.id])).rows[0],
+        { status: "active", order_id: null });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_consumed'", [checkoutAttemptId])).rows[0]!.count), 0);
+
+      const consumed = await reconcileAndConsume(false);
+      assert.equal(consumed[0]!.status, "consumed");
+      assert.equal(consumed[0]!.orderId, orderId);
+      assert.equal((await pool.query("select status from payment_attempts where id=$1", [paymentAttemptId])).rows[0]!.status, "succeeded");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 0, reserved: 0 });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='inventory.reservations_consumed'", [checkoutAttemptId])).rows[0]!.count), 1);
+    });
+
+    await t.test("consume and expiry release serialize and a successful payment wins", async () => {
+      const fixture = await makeFixture("consume-expiry-race", [1]);
+      const checkoutAttemptId = await makeAttempt();
+      await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const { rows: orders } = await pool.query<{ id: string }>(
+        `insert into orders (checkout_attempt_id, order_reference, order_status, customer_name, customer_email, customer_phone,
+          delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at)
+         values ($1, $2, 'pending_payment', 'Test Customer', 'race@example.invalid', '+2348000000000', '{"city":"Lagos"}', 2500, $3, 'test policy', now()) returning id`,
+        [checkoutAttemptId, `INV-${randomUUID()}`, policyId],
+      );
+      const { rows: payments } = await pool.query<{ id: string }>(
+        `insert into payment_attempts (order_id, idempotency_key, provider, status, amount_kobo, provider_amount, provider_currency,
+          provider_amount_unit, initiated_at, confirmed_at)
+         values ($1, $2, 'bachs', 'succeeded', 2500, '25.00', 'NGN', 'major', now(), now()) returning id`,
+        [orders[0]!.id, `inv-race-payment-${randomUUID()}`],
+      );
+      await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
+      const results = await Promise.allSettled([
+        inventory.consume(payments[0]!.id),
+        inventory.releaseAfterProviderExpiry(checkoutAttemptId, { confirmedAt: new Date(), paymentAttemptIds: [payments[0]!.id] }),
+      ]);
+      assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+      assert.equal(results.filter((result) => result.status === "rejected" && statusCode(result.reason) === 409).length, 1);
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 0, reserved: 0 });
+      assert.equal((await pool.query("select status from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.status, "consumed");
+    });
+
+    await t.test("expiry release waits for payment reconciliation and rejects its newly confirmed success", async () => {
+      const fixture = await makeFixture("expiry-payment-lock-race", [1]);
+      const checkoutAttemptId = await makeAttempt();
+      await inventory.reserve(checkoutAttemptId, [{ variantId: fixture.variantIds[0]!, quantity: 1 }]);
+      await pool.query("update checkout_attempts set status='ordered' where id=$1", [checkoutAttemptId]);
+      const orderId = await makeOrder(checkoutAttemptId);
+      const paymentAttemptId = await makePaymentAttempt(orderId, "pending");
+      await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
+
+      const reconciliation = await pool.connect();
+      await reconciliation.query("begin");
+      await reconciliation.query("select id from checkout_attempts where id=$1 for update", [checkoutAttemptId]);
+      await reconciliation.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=$1", [paymentAttemptId]);
+      const pendingRelease = inventory.releaseAfterProviderExpiry(checkoutAttemptId, {
+        confirmedAt: new Date(), paymentAttemptIds: [paymentAttemptId],
+      });
+      try {
+        await waitForLockWaiters(pool, 1, "from checkout_attempts where id");
+      } finally {
+        await reconciliation.query("commit");
+        reconciliation.release();
+      }
+      await assertConflict(pendingRelease, "expiry release must recheck the payment state after acquiring the checkout mutex");
+      assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 1 });
+      assert.equal((await pool.query("select status from payment_attempts where id=$1", [paymentAttemptId])).rows[0]!.status, "succeeded");
+      assert.equal((await pool.query("select status from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.status, "active");
+    });
+  });
 });
