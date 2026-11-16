@@ -5,6 +5,7 @@ import { DATABASE, type Database } from "../database/database.module.js";
 
 type Row = Record<string, unknown>;
 const SAFE_MAX = Number.MAX_SAFE_INTEGER;
+export const PRODUCT_CURSOR_MAX_LENGTH = 16_384;
 
 @Injectable()
 export class CatalogueService {
@@ -81,7 +82,7 @@ export class CatalogueService {
     const requestedSort = query.sort ?? (normalizedQuery ? "relevance" : "newest");
     const sort = requestedSort === "relevance" && !normalizedQuery ? "newest" : requestedSort;
     if (!["relevance", "newest", "price_asc", "price_desc", "name_asc"].includes(sort)) throw new BadRequestException();
-    if ((query.q?.length??0)>120||(query.category?.length??0)>160||(query.size?.length??0)>80||(query.color?.length??0)>100||(query.cursor?.length??0)>512) throw new BadRequestException();
+    if ((query.q?.length??0)>120||(query.category?.length??0)>160||(query.size?.length??0)>80||(query.color?.length??0)>100||(query.cursor?.length??0)>PRODUCT_CURSOR_MAX_LENGTH) throw new BadRequestException();
     if([query.q,query.category,query.size,query.color].some((value)=>value?.includes("\0"))||(query.category!==undefined&&!isSlug(query.category,160))) throw new BadRequestException();
     if (query.inStock !== undefined && query.inStock !== "true" && query.inStock !== "false") throw new BadRequestException();
     const normalized={sort,q:normalizedQuery,category:query.category??null,size:query.size??null,color:query.color??null,inStock:query.inStock??null};
@@ -90,7 +91,7 @@ export class CatalogueService {
     let cursor: Record<string,unknown>|undefined;
     if(Object.hasOwn(query,"cursor")) {
       const encoded=query.cursor!;
-      if(!encoded||encoded.includes("\0")||encoded.length>512||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
+      if(!encoded||encoded.includes("\0")||encoded.length>PRODUCT_CURSOR_MAX_LENGTH||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
       try { const raw=Buffer.from(encoded,"base64url"); if(raw.toString("base64url")!==encoded) throw new Error(); cursor=JSON.parse(raw.toString("utf8")) as Record<string,unknown>; } catch { throw new BadRequestException(); }
       const cursorKeys=sort==="newest"?"filterHash,publishedAt,slug,sort":ranked?"filterHash,publishedAt,rank,slug,sort":sort==="name_asc"?"filterHash,normalizedName,slug,sort":sort.startsWith("price_")?(cursor?.priceNull===true?"filterHash,priceNull,slug,sort":"filterHash,minPrice,priceNull,slug,sort"):"";
       const commonInvalid=!cursor||Object.keys(cursor).sort().join(",")!==cursorKeys||cursor.sort!==sort||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180);

@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { test } from "node:test";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
-import { CatalogueService } from "../src/catalogue/catalogue.service.js";
+import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
@@ -148,6 +148,49 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(categoryPage1.data[0]!.slug === categoryPage2.data[0]!.slug, false);
   const categories = await catalogue.categoriesPublic({ limit: "100" });
   assert.equal(categories.data.find((c) => c.slug === "active-child-inactive-parent")?.parentSlug, null);
+  const roundTripNamePages = async (categorySlug: string, name: string, productSlugs: string[]) => {
+    const category = await catalogue.adminCategoryCreate({ slug: categorySlug, name: categorySlug });
+    for (const slug of productSlugs) {
+      const product = await catalogue.adminProductCreate({ categoryId: category.id, slug, name });
+      await catalogue.adminProductStatus(product.id as string, "published");
+    }
+    const visited: string[] = [];
+    let cursor: string | undefined;
+    for (let index = 0; index < productSlugs.length; index++) {
+      const page = await catalogue.productsPublic({
+        limit: "1",
+        category: categorySlug,
+        sort: "name_asc",
+        ...(cursor ? { cursor } : {}),
+      });
+      assert.equal(page.data.length, 1);
+      visited.push(String(page.data[0]!.slug));
+      if (index < productSlugs.length - 1) {
+        assert.ok(page.nextCursor, "every non-final page issues a continuation cursor");
+        assert.ok(page.nextCursor.length <= PRODUCT_CURSOR_MAX_LENGTH);
+        const payload = JSON.parse(Buffer.from(page.nextCursor, "base64url").toString("utf8")) as { normalizedName: string; slug: string };
+        assert.equal(payload.normalizedName, name.toLowerCase());
+        assert.equal(payload.slug, productSlugs[index]);
+        cursor = page.nextCursor;
+      } else {
+        assert.equal(page.nextCursor, null, "the final boundary has no continuation cursor");
+      }
+    }
+    assert.deepEqual(visited, productSlugs, "each cursor returns the next name/slug boundary exactly once");
+  };
+  const escapedName = "\u0001".repeat(240);
+  const maxSlugGroup = ["a", "b", "c"].map((prefix) => prefix.repeat(180));
+  assert.equal(escapedName.length, 240);
+  assert.ok(maxSlugGroup.every((slug) => slug.length === 180));
+  const escapedCursor = await roundTripNamePages("cursor-escaped-name", escapedName, maxSlugGroup);
+  assert.ok(escapedCursor.length > 512, "maximum JSON-escaped names and slugs exceed the former cursor limit");
+  const accentedName = "é".repeat(240);
+  assert.equal([...accentedName].length, 240);
+  await roundTripNamePages("cursor-accented-name", accentedName, ["d", "e"].map((prefix) => prefix.repeat(180)));
+  const astralName = "😀".repeat(120);
+  assert.equal(astralName.length, 240, "120 astral Unicode characters use the maximum 240 UTF-16 code units");
+  assert.equal([...astralName].length, 120);
+  await roundTripNamePages("cursor-astral-name", astralName, ["f", "g"].map((prefix) => prefix.repeat(180)));
   const productPage1 = await catalogue.productsPublic({ limit: "1", sort: "price_asc" });
   assert.ok(productPage1.nextCursor);
   assert.ok(productPage1.nextCursor.length<=512);
@@ -162,15 +205,41 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "in_stock"), true);
   assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "out_of_stock"), true);
   assert.equal((visibleProduct.variants as Array<{id:string;availability:{status:string}}>).find((v)=>v.id===emptyVariant.id)?.availability.status,"out_of_stock");
+  const stockBoundaryProduct = await catalogue.adminProductCreate({
+    categoryId: categoryRows[0]!.id,
+    slug: "cursor-stock-boundary",
+    name: "Cursor stock boundary",
+  });
+  await catalogue.adminProductStatus(stockBoundaryProduct.id as string, "published");
+  await pool.query("update products set published_at=now()+interval '1 day' where id=$1", [stockBoundaryProduct.id]);
+  const stockBoundaryVariant = await catalogue.adminVariantCreate(stockBoundaryProduct.id as string, {
+    sku: "CURSOR-STOCK-BOUNDARY",
+    size: "S",
+    color: "Test",
+    priceKobo: 1000,
+  });
+  await catalogue.adminVariantUpdate(stockBoundaryVariant.id as string, { onHand: 1 });
+  const stockBeforeSellout = (await pool.query<{ on_hand: number; reserved: number }>(
+    "select on_hand,reserved from variant_stock where variant_id=$1",
+    [stockBoundaryVariant.id],
+  )).rows[0]!;
   const stockPage1=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true"});
   assert.ok(stockPage1.nextCursor);
-  const stockBoundarySlug=stockPage1.data[0]!.slug;
-  await pool.query(`update variant_stock set on_hand=reserved where variant_id in
-    (select v.id from product_variants v join products p on p.id=v.product_id where p.slug=$1)`,[stockBoundarySlug]);
-  const stockPage2=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true",cursor:stockPage1.nextCursor!});
-  assert.ok(stockPage2.data.length>0);
-  assert.notEqual(stockBoundarySlug,stockPage2.data[0]!.slug,
-    "availability pagination continues after the boundary product sells out");
+  assert.equal(stockPage1.data[0]!.slug, "cursor-stock-boundary", "isolated fixture is the newest in-stock boundary");
+  try {
+    await pool.query("update variant_stock set on_hand=reserved where variant_id=$1", [stockBoundaryVariant.id]);
+    const stockPage2=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true",cursor:stockPage1.nextCursor!});
+    assert.ok(stockPage2.data.length>0);
+    assert.notEqual(stockBoundaryProduct.slug,stockPage2.data[0]!.slug,
+      "availability pagination continues after the boundary product sells out");
+  } finally {
+    await pool.query("update variant_stock set on_hand=$2 where variant_id=$1", [stockBoundaryVariant.id, stockBeforeSellout.on_hand]);
+  }
+  const stockAfterSellout = (await pool.query<{ on_hand: number; reserved: number }>(
+    "select on_hand,reserved from variant_stock where variant_id=$1",
+    [stockBoundaryVariant.id],
+  )).rows[0]!;
+  assert.deepEqual(stockAfterSellout, stockBeforeSellout, "the isolated stock fixture is restored, including reserved quantity");
   await pool.query("insert into products(category_id,slug,name,status,published_at) values($1,'published-without-variants','Published without variants','published',now())", [categoryRows[0]!.id]);
   assert.deepEqual((await catalogue.productPublic("published-without-variants")).variants, []);
   assert.equal((await catalogue.productsPublic({ q: "Published without variants" })).data[0]?.slug, "published-without-variants",
