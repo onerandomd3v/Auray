@@ -22,6 +22,13 @@
       "when": 1794538601689,
       "tag": "0002_0003_commerce_integrity_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794789860015,
+      "tag": "0003_guest_order_token_expiry",
+      "breakpoints": true
     }
   ]
 }

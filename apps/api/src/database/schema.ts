@@ -305,13 +305,18 @@ export const guestOrderTokens = pgTable(
     orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "restrict" }),
     tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
     issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .notNull()
+      .default(sql`now() + interval '2160 hours'`),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     replacesTokenId: uuid("replaces_token_id").references((): AnyPgColumn => guestOrderTokens.id, { onDelete: "restrict" }),
   },
   (table) => [
     check("guest_order_tokens_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
-    check("guest_order_tokens_ninety_days", sql`${table.expiresAt} = ${table.issuedAt} + interval '90 days'`),
+    check(
+      "guest_order_tokens_ninety_days",
+      sql`${table.expiresAt} = (${table.issuedAt} at time zone 'UTC' + interval '2160 hours') at time zone 'UTC'`,
+    ),
     uniqueIndex("guest_order_tokens_one_active_per_order_uq").on(table.orderId).where(sql`${table.revokedAt} is null`),
     index("guest_order_tokens_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
   ],

@@ -105,9 +105,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     { code: "23514" },
     "provider settlement metadata must be complete",
   );
-  await assert.rejects(
-    pool.query("insert into guest_order_tokens (order_id, token_hash, issued_at, expires_at) values ($1, $2, now(), now() + interval '89 days')", [orderRows[0]!.id, "b".repeat(64)]),
-    { code: "23514" },
-    "guest tokens must expire after exactly 90 days",
-  );
+  const tokenClient = await pool.connect();
+  try {
+    await tokenClient.query("SET TIME ZONE 'America/New_York'");
+    const { rows: tokenRows } = await tokenClient.query<{ id: string; issued_at: Date; expires_at: Date; lifetime_seconds: string }>(
+      "insert into guest_order_tokens (order_id, token_hash, issued_at) values ($1, $2, '2026-03-01 12:00:00-05') returning id, issued_at, expires_at, extract(epoch from expires_at - issued_at)::text as lifetime_seconds",
+      [orderRows[0]!.id, "b".repeat(64)],
+    );
+    assert.equal(Number(tokenRows[0]!.lifetime_seconds), 7_776_000, "guest tokens must expire after exactly 2,160 elapsed hours across DST");
+
+    await tokenClient.query("SET TIME ZONE 'Asia/Tokyo'");
+    await tokenClient.query("update guest_order_tokens set revoked_at = now() where id = $1", [tokenRows[0]!.id]);
+    await assert.rejects(
+      tokenClient.query("update guest_order_tokens set expires_at = issued_at + interval '89 days' where id = $1", [tokenRows[0]!.id]),
+      { code: "23514" },
+      "guest token expiry constraint must reject a shortened lifetime under another session timezone",
+    );
+  } finally {
+    tokenClient.release();
+  }
 });
