@@ -1,0 +1,359 @@
+{
+  "notice": "Synthetic fixtures only. Mirrored from named OpenAPI examples; update the OpenAPI source first. Never use these as operational records.",
+  "catalogue": {
+    "categoryPage": {
+      "data": [
+        {
+          "slug": "shirts",
+          "name": "Shirts",
+          "description": "Everyday styles",
+          "parentSlug": null
+        }
+      ],
+      "meta": {
+        "nextCursor": null
+      }
+    },
+    "productDetail": {
+      "data": {
+        "slug": "cotton-shirt",
+        "name": "Cotton Shirt",
+        "description": "Lightweight cotton",
+        "category": {
+          "slug": "shirts",
+          "name": "Shirts",
+          "description": null,
+          "parentSlug": null
+        },
+        "images": [
+          {
+            "url": "https://media.example.invalid/products/sample-front.webp",
+            "altText": "Blue cotton shirt, front view",
+            "position": 0
+          }
+        ],
+        "variants": [
+          {
+            "id": "350e8400-e29b-41d4-a716-446655440002",
+            "size": "M",
+            "color": "Blue",
+            "colorCode": "#245A9C",
+            "price": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "availability": {
+              "status": "in_stock"
+            }
+          },
+          {
+            "id": "350e8400-e29b-41d4-a716-446655440003",
+            "size": "L",
+            "color": "Blue",
+            "colorCode": "#245A9C",
+            "price": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "availability": {
+              "status": "out_of_stock"
+            }
+          }
+        ]
+      }
+    },
+    "emptyPage": {
+      "data": [],
+      "meta": {
+        "nextCursor": null
+      }
+    },
+    "productPage": {
+      "data": [
+        {
+          "slug": "cotton-shirt",
+          "name": "Cotton Shirt",
+          "description": "Lightweight cotton",
+          "category": {
+            "slug": "shirts",
+            "name": "Shirts",
+            "description": null,
+            "parentSlug": null
+          },
+          "images": [
+            {
+              "url": "https://media.example.invalid/products/sample-front.webp",
+              "altText": "Blue cotton shirt, front view",
+              "position": 0
+            }
+          ],
+          "variants": [
+            {
+              "id": "350e8400-e29b-41d4-a716-446655440002",
+              "size": "M",
+              "color": "Blue",
+              "colorCode": "#245A9C",
+              "price": {
+                "amountKobo": 1250000,
+                "currency": "NGN"
+              },
+              "availability": {
+                "status": "in_stock"
+              }
+            }
+          ]
+        }
+      ],
+      "meta": {
+        "nextCursor": null
+      }
+    }
+  },
+  "policy": {
+    "current": {
+      "data": {
+        "versionId": "350e8400-e29b-41d4-a716-446655440004",
+        "version": 3,
+        "publishedAt": "2026-11-01T12:00:00Z",
+        "content": "Synthetic policy fixture. See current published policy in production."
+      }
+    },
+    "staleError": {
+      "type": "about:blank",
+      "title": "Policy changed",
+      "status": 409,
+      "code": "POLICY_VERSION_STALE",
+      "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+      "currentPolicy": {
+        "versionId": "350e8400-e29b-41d4-a716-446655440006",
+        "version": 4
+      }
+    }
+  },
+  "checkout": {
+    "previewRequest": {
+      "items": [
+        {
+          "variantId": "350e8400-e29b-41d4-a716-446655440002",
+          "quantity": 2
+        }
+      ]
+    },
+    "preview": {
+      "data": {
+        "items": [
+          {
+            "variantId": "350e8400-e29b-41d4-a716-446655440002",
+            "quantity": 2,
+            "unitPrice": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "lineTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "availability": "available"
+          }
+        ],
+        "productTotal": {
+          "amountKobo": 2500000,
+          "currency": "NGN"
+        },
+        "deliveryChargeExcluded": true,
+        "deliveryDisclosure": "Delivery is quoted and paid separately outside this website."
+      }
+    },
+    "request": {
+      "items": [
+        {
+          "variantId": "350e8400-e29b-41d4-a716-446655440002",
+          "quantity": 2
+        }
+      ],
+      "customer": {
+        "name": "Sample Guest",
+        "email": "guest@example.invalid",
+        "phone": "+2348000000000",
+        "deliveryAddress": {
+          "line1": "10 Sample Road",
+          "city": "Lagos",
+          "state": "Lagos",
+          "country": "NG"
+        }
+      },
+      "acceptedPolicyVersionId": "350e8400-e29b-41d4-a716-446655440004",
+      "policyAccepted": true
+    },
+    "created": {
+      "data": {
+        "orderReference": "AUR-SAMPLE-0001",
+        "orderStatus": "pending_payment",
+        "productTotal": {
+          "amountKobo": 2500000,
+          "currency": "NGN"
+        },
+        "deliveryChargeExcluded": true,
+        "deliveryDisclosure": "Delivery is quoted and paid separately outside this website.",
+        "productPayment": {
+          "status": "pending"
+        },
+        "checkoutUrl": "https://payments.example.invalid/checkout/sample",
+        "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000"
+      }
+    },
+    "replay": {
+      "data": {
+        "orderReference": "AUR-SAMPLE-0001",
+        "recovery": {
+          "method": "support"
+        }
+      }
+    },
+    "availabilityChanged": {
+      "type": "about:blank",
+      "title": "Cart availability changed",
+      "status": 409,
+      "code": "AVAILABILITY_CHANGED",
+      "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+      "fieldErrors": [
+        {
+          "path": "items[0].variantId",
+          "code": "OUT_OF_STOCK",
+          "variantId": "350e8400-e29b-41d4-a716-446655440002"
+        }
+      ]
+    },
+    "validationError": {
+      "type": "about:blank",
+      "title": "Invalid checkout details",
+      "status": 422,
+      "code": "VALIDATION_FAILED",
+      "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+      "fieldErrors": [
+        {
+          "path": "customer.email",
+          "code": "INVALID_EMAIL",
+          "message": "Enter a valid email address."
+        }
+      ]
+    },
+    "inProgressError": {
+      "type": "about:blank",
+      "title": "Checkout already in progress",
+      "status": 409,
+      "code": "CHECKOUT_ALREADY_IN_PROGRESS",
+      "correlationId": "350e8400-e29b-41d4-a716-446655440005"
+    }
+  },
+  "guestOrders": {
+    "paymentPending": {
+      "data": {
+        "orderReference": "AUR-SAMPLE-0001",
+        "orderStatus": "pending_payment",
+        "items": [
+          {
+            "productName": "Cotton Shirt",
+            "sku": "SAMPLE-SHIRT-M-BL",
+            "size": "M",
+            "color": "Blue",
+            "quantity": 2,
+            "unitPrice": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "lineTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            }
+          }
+        ],
+        "productTotal": {
+          "amountKobo": 2500000,
+          "currency": "NGN"
+        },
+        "productPayment": {
+          "status": "pending"
+        },
+        "deliveryPayment": null,
+        "fulfilmentStatus": "unfulfilled",
+        "createdAt": "2026-11-16T10:00:00Z"
+      }
+    },
+    "paidButOfflineDeliveryUnpaid": {
+      "data": {
+        "orderReference": "AUR-SAMPLE-0001",
+        "orderStatus": "paid",
+        "items": [
+          {
+            "productName": "Cotton Shirt",
+            "sku": "SAMPLE-SHIRT-M-BL",
+            "size": "M",
+            "color": "Blue",
+            "quantity": 2,
+            "unitPrice": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "lineTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            }
+          }
+        ],
+        "productTotal": {
+          "amountKobo": 2500000,
+          "currency": "NGN"
+        },
+        "productPayment": {
+          "status": "succeeded"
+        },
+        "deliveryPayment": {
+          "status": "unpaid"
+        },
+        "fulfilmentStatus": "processing",
+        "createdAt": "2026-11-16T10:00:00Z"
+      }
+    },
+    "privateNotFound": {
+      "type": "about:blank",
+      "title": "Order not found",
+      "status": 404,
+      "code": "GUEST_ORDER_NOT_FOUND",
+      "correlationId": "350e8400-e29b-41d4-a716-446655440005"
+    },
+    "paymentFailed": {
+      "data": {
+        "orderReference": "AUR-SAMPLE-0001",
+        "orderStatus": "pending_payment",
+        "items": [
+          {
+            "productName": "Cotton Shirt",
+            "sku": "SAMPLE-SHIRT-M-BL",
+            "size": "M",
+            "color": "Blue",
+            "quantity": 2,
+            "unitPrice": {
+              "amountKobo": 1250000,
+              "currency": "NGN"
+            },
+            "lineTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            }
+          }
+        ],
+        "productTotal": {
+          "amountKobo": 2500000,
+          "currency": "NGN"
+        },
+        "productPayment": {
+          "status": "failed"
+        },
+        "deliveryPayment": null,
+        "fulfilmentStatus": "unfulfilled",
+        "createdAt": "2026-11-16T10:00:00Z"
+      }
+    }
+  }
+}

@@ -12,6 +12,7 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
     "build": "pnpm -r --if-present build",
+    "test:contracts": "node --test scripts/public-commerce-contract.test.mjs",
     "verify:workspace": "node --test scripts/verify-workspace.mjs"
   },
   "devDependencies": {
