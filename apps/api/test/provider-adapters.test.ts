@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import test from "node:test";
+import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { BachsPaymentGateway, koboToNgnDecimal } from "../src/providers/bachs.adapter.js";
+import { ProviderError } from "../src/providers/contracts.js";
+import { R2ObjectStorage } from "../src/providers/r2.adapter.js";
+import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
+
+const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+
+test("Bachs converts integer kobo to exact NGN strings and rejects invalid amounts", () => {
+  assert.equal(koboToNgnDecimal(123456789012345n), "1234567890123.45");
+  assert.equal(koboToNgnDecimal(1n), "0.01");
+  assert.throws(() => koboToNgnDecimal(0n), ProviderError);
+});
+
+test("Bachs checkout carries exact amount and stable idempotency identity", async () => {
+  const calls: RequestInit[] = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (_input, init) => { calls.push(init ?? {}); return response({ checkout_id: "chk_1", checkout_url: "https://checkout.bachs.io/c/1", status: "open" }); });
+  const input = { orderReference: "AUR-1", amountKobo: 1001n, currency: "NGN" as const, customerEmail: "test@example.com", idempotencyKey: "cod395:order-1", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
+  const first = await gateway.initiateCheckout(input); const again = await gateway.initiateCheckout(input);
+  assert.equal(first.providerSessionId, "chk_1"); assert.deepEqual(again, first); assert.equal(calls.length, 2);
+  assert.equal((calls[0]!.headers as Record<string, string>)["Idempotency-Key"], input.idempotencyKey);
+  assert.equal(JSON.parse(String(calls[0]!.body)).pricing.amount, "10.01");
+  await assert.rejects(() => gateway.initiateCheckout({ ...input, currency: "USD" as "NGN" }), ProviderError);
+});
+
+test("Bachs classifies request timeout as ambiguous and hides provider response bodies", async () => {
+  const timeout = new BachsPaymentGateway({ apiKey: "sandbox-key", timeoutMs: 2 }, async (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("secret leaked")))));
+  await assert.rejects(() => timeout.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "ambiguous" && !e.message.includes("secret"));
+  const denied = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ message: "private response" }, 403));
+  await assert.rejects(() => denied.getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.message.includes("private"));
+  const malformed = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_url: "https://checkout.bachs.io/c/1" }));
+  await assert.rejects(() => malformed.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "terminal");
+});
+
+test("Bachs status normalization and raw body webhook verification", () => {
+  const secret = "webhook-secret"; const gateway = new BachsPaymentGateway({ webhookSecret: secret }); const body = Buffer.from('{"id":"evt_1","type":"collection.succeeded","data":{"checkout_id":"chk_1","amount":"10.00","currency":"NGN"}}');
+  const timestamp = String(Math.floor(Date.now() / 1000)); const sig = createHmac("sha256", secret).update(`${timestamp}.`).update(body).digest("hex");
+  assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${sig}`), true); assert.equal(gateway.verifyWebhook(Buffer.from("{}"), `t=${timestamp},v1=${sig}`), false);
+  assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).status, "succeeded");
+  assert.equal(gateway.normalizePaymentEvent({ checkout_id: "chk_2", status: "completed", payment_status: "succeeded", amount: "10.00", currency: "NGN", reference: "AUR-2", charge: { payment_id: "pay_2", status: "succeeded", amount: "10.00", currency: "NGN" } }).status, "succeeded");
+  assert.equal(gateway.normalizePaymentEvent({ id: "evt", type: "collection.underpaid", data: {} }).status, "failed");
+});
+
+test("Bachs blocks NGN bank transfer refunds and requires credentials", async () => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" });
+  await assert.rejects(() => gateway.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1", method: "bank_transfer" }), ProviderError);
+  const forbidden = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ detail: "credential secret not for output" }, 403));
+  await assert.rejects(() => forbidden.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1" }), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.message.includes("credential"));
+  await assert.rejects(() => new BachsPaymentGateway({}).getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
+});
+
+test("SendByte uses stable idempotency key, verifies signed webhooks and classifies missing credentials", async () => {
+  const sent: unknown[] = [];
+  const mock = { emails: { send: async (payload: unknown) => { sent.push(payload); return { id: "em_1" }; } } } as never;
+  const sender = new SendByteEmailSender("sk_test_test", "whsec", mock);
+  const message = { from: "Auray <orders@example.test>", to: "customer@example.test", subject: "Order", html: "<p>ok</p>", idempotencyKey: "cod395:outbox-1" };
+  assert.equal((await sender.sendTransactional(message)).providerMessageId, "em_1"); assert.equal((sent[0] as { idempotency_key: string }).idempotency_key, message.idempotencyKey);
+  const body = Buffer.from("{}"); const time = String(Math.floor(Date.now() / 1000)); const signature = `t=${time},v1=${createHmac("sha256", "whsec").update(`${time}.`).update(body).digest("hex")}`;
+  // Verify via SDK format; SDK owns timestamp and signature parsing.
+  assert.equal(sender.verifyWebhook(body, signature), true); assert.equal(sender.verifyWebhook(Buffer.from("x"), signature), false);
+  assert.equal(sender.normalizeDeliveryEvent({ id: "evt", type: "email.bounced", data: { email_id: "em_1" } }).status, "bounced");
+  await assert.rejects(() => new SendByteEmailSender().sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
+  const failing = new SendByteEmailSender("sk_test_test", undefined, { emails: { send: async () => { throw new Error("secret provider response"); } } } as never);
+  await assert.rejects(() => failing.sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.retryable && !e.message.includes("secret"));
+});
+
+test("R2 uploads, retrieves and deletes using restricted keys and safe errors", async () => {
+  const commands: unknown[] = [];
+  const fake = { send: async (command: unknown) => { commands.push(command); if (command instanceof GetObjectCommand) return { Body: { async *[Symbol.asyncIterator]() { yield Buffer.from("media"); } }, ContentType: "image/png", Metadata: { alt: "sample" } }; return {}; } } as never;
+  const storage = new R2ObjectStorage({ endpoint: "https://account.r2.cloudflarestorage.com", bucket: "media", accessKeyId: "key", secretAccessKey: "secret" }, fake);
+  await storage.upload({ key: "products/items/one.png", body: Buffer.from("media"), contentType: "image/png", metadata: { alt: "sample" } });
+  const downloaded = await storage.get("products/items/one.png"); await storage.delete(downloaded.key);
+  assert.equal(downloaded.body.toString(), "media"); assert.ok(commands[0] instanceof PutObjectCommand); assert.ok(commands[1] instanceof GetObjectCommand); assert.ok(commands[2] instanceof DeleteObjectCommand);
+  await assert.rejects(() => storage.get("../secret"), ProviderError);
+  await assert.rejects(() => storage.get("products//items/a.png"), ProviderError);
+  await assert.rejects(() => new R2ObjectStorage({}).upload({ key: "products/a.png", body: Buffer.alloc(0), contentType: "image/png" }), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
+  const failing = new R2ObjectStorage({ bucket: "media" }, { send: async () => { throw new Error("secret endpoint"); } } as never);
+  await assert.rejects(() => failing.delete("products/a.png"), (e: unknown) => e instanceof ProviderError && !e.message.includes("secret"));
+});
