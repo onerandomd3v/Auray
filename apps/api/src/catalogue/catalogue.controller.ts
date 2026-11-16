@@ -1,0 +1,125 @@
+import { BadRequestException, Body, Controller, Get, Inject, Param, Patch, Post, Put, Query, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
+import { CatalogueService } from "./catalogue.service.js";
+import { CatalogueOwnerGuard } from "./owner-auth.js";
+import { ApiExceptionFilter } from "../http/api-exception.filter.js";
+
+class CreateCategoryDto {
+  @IsString() @MinLength(1) @MaxLength(160) name!: string;
+  @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(160) slug!: string;
+  @IsOptional() @IsString() description?: string | null;
+  @IsOptional() @IsUUID("all") parentId?: string | null;
+  @IsOptional() @IsInt() @Min(-2_147_483_648) @Max(2_147_483_647) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+class UpdateCategoryDto {
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(160) name?: string;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(160) slug?: string;
+  @IsOptional() @IsString() description?: string | null;
+  @IsOptional() @IsUUID("all") parentId?: string | null;
+  @IsOptional() @IsInt() @Min(-2_147_483_648) @Max(2_147_483_647) sortOrder?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+class CreateProductDto {
+  @IsUUID("all") categoryId!: string;
+  @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(180) slug!: string;
+  @IsString() @MinLength(1) @MaxLength(240) name!: string;
+  @IsOptional() @IsString() description?: string | null;
+}
+class UpdateProductDto {
+  @IsOptional() @IsUUID("all") categoryId?: string;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(180) slug?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(240) name?: string;
+  @IsOptional() @IsString() description?: string | null;
+}
+class ProductStatusDto {
+  @IsString() @IsIn(["draft","published","archived"]) status!: string;
+}
+class CreateVariantDto {
+  @IsString() @MinLength(1) @MaxLength(100) sku!: string;
+  @IsString() @MinLength(1) @MaxLength(80) size!: string;
+  @IsString() @MinLength(1) @MaxLength(100) color!: string;
+  @IsOptional() @IsString() @MaxLength(16) colorCode?: string | null;
+  @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) priceKobo!: number;
+}
+class UpdateVariantDto {
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(100) sku?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(80) size?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(100) color?: string;
+  @IsOptional() @IsString() @MaxLength(16) colorCode?: string | null;
+  @IsOptional() @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) priceKobo?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsInt() @Min(0) @Max(2_147_483_647) onHand?: number;
+}
+
+// `expectedType` makes DTO validation explicit when tsx does not emit
+// design:paramtypes metadata for decorated controller parameters.
+function dtoBody(expectedType: Type<unknown>): ValidationPipe {
+  return new ValidationPipe({
+    expectedType,
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    forbidUnknownValues: true,
+    transformOptions: { enableImplicitConversion: false },
+    exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
+  });
+}
+
+@Controller("catalog")
+export class CatalogueController {
+  constructor(@Inject(CatalogueService) private readonly catalogue: CatalogueService) {}
+
+  @Get("categories")
+  async categories(@Query() query: unknown) {
+    const result=await this.catalogue.categoriesPublic(parseCatalogueQuery(query,["limit","cursor"]));
+    return { data: result.data, meta: { nextCursor: result.nextCursor } };
+  }
+
+  @Get("products")
+  async products(@Query() query: unknown) {
+    const parsed = parseCatalogueQuery(query,["limit","cursor","q","category","size","color","inStock","sort"]);
+    const result = await this.catalogue.productsPublic(parsed);
+    return { data: result.data, meta: { nextCursor: result.nextCursor } };
+  }
+
+  @Get("products/:slug")
+  async product(@Param("slug") slug: string) { return { data: await this.catalogue.productPublic(slug) }; }
+}
+
+@Controller("admin/catalog")
+@UseGuards(CatalogueOwnerGuard)
+export class AdminCatalogueController {
+  constructor(@Inject(CatalogueService) private readonly catalogue: CatalogueService) {}
+
+  @Get("categories") async categories() { return { data: await this.catalogue.adminCategories() }; }
+  @Post("categories") async createCategory(@Body(dtoBody(CreateCategoryDto)) body: CreateCategoryDto) { return { data: await this.catalogue.adminCategoryCreate(bodyRecord(body)) }; }
+  @Get("categories/:id") async category(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminCategory(id) }; }
+  @Put("categories/:id") async updateCategory(@Param("id") id: string,@Body(dtoBody(UpdateCategoryDto)) body: UpdateCategoryDto) { return { data: await this.catalogue.adminCategoryUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+
+  @Get("products") async products(@Query() query:unknown) { const result=await this.catalogue.adminProducts(parseCatalogueQuery(query,["limit","cursor","q","categoryId","status"])); return { data:result.data,meta:{nextCursor:result.nextCursor} }; }
+  @Post("products") async createProduct(@Body(dtoBody(CreateProductDto)) body: CreateProductDto) { return { data: await this.catalogue.adminProductCreate(bodyRecord(body)) }; }
+  @Get("products/:id") async product(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminProduct(id) }; }
+  @Put("products/:id") async updateProduct(@Param("id") id: string,@Body(dtoBody(UpdateProductDto)) body: UpdateProductDto) { return { data: await this.catalogue.adminProductUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Patch("products/:id/status") async productStatus(@Param("id") id: string,@Body(dtoBody(ProductStatusDto)) body: ProductStatusDto) { return { data: await this.catalogue.adminProductStatus(requirePathUuid(id),body.status) }; }
+
+  @Get("products/:productId/variants") async variants(@Param("productId") id: string) { return { data: await this.catalogue.adminVariants(requirePathUuid(id)) }; }
+  @Post("products/:productId/variants") async createVariant(@Param("productId") id: string,@Body(dtoBody(CreateVariantDto)) body: CreateVariantDto) { return { data: await this.catalogue.adminVariantCreate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Get("variants/:id") async variant(@Param("id") id: string) { return { data: await this.catalogue.adminVariant(requirePathUuid(id)) }; }
+  @Put("variants/:id") async updateVariant(@Param("id") id: string,@Body(dtoBody(UpdateVariantDto)) body: UpdateVariantDto) { return { data: await this.catalogue.adminVariantUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+}
+
+export function parseCatalogueQuery(input: unknown,allowed: readonly string[]): Record<string,string> {
+  if(typeof input!=="object"||input===null||Array.isArray(input)) throw new BadRequestException();
+  const values=input as Record<string,unknown>;
+  const out: Record<string,string> = {};
+  for (const [key,value] of Object.entries(values)) {
+    if(!allowed.includes(key)) throw new BadRequestException();
+    if(typeof value!=="string") throw new BadRequestException();
+    out[key]=value;
+  }
+  return out;
+}
+
+function requirePathUuid(value:string):string { if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) throw new BadRequestException(); return value; }
+function bodyRecord(value:object):Record<string,unknown> { return value as Record<string,unknown>; }

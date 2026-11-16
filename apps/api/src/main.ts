@@ -25,6 +25,7 @@ export async function createApiApplication(module: Type<unknown> = AppModule): P
     exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
   }));
   app.useGlobalFilters(new ApiExceptionFilter());
+  if (module === AppModule) app.setGlobalPrefix("v1", { exclude: ["health", "ready"] });
   app.enableShutdownHooks();
   return app;
 }
