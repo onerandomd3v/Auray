@@ -1,0 +1,2014 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Auray Public Commerce API",
+    "version": "1.0.0",
+    "description": "Contract only. Routes are not necessarily implemented. NGN amounts are integer kobo; checkout price and stock are server authoritative."
+  },
+  "servers": [
+    {
+      "url": "/v1"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Catalogue"
+    },
+    {
+      "name": "Policies"
+    },
+    {
+      "name": "Checkout"
+    },
+    {
+      "name": "Guest orders"
+    }
+  ],
+  "paths": {
+    "/catalog/categories": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "operationId": "listCategories",
+        "summary": "List active public categories",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active categories",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryPage"
+                },
+                "examples": {
+                  "page": {
+                    "$ref": "#/components/examples/CategoryPage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        },
+        "description": "Ordered by sortOrder ascending, then slug ascending. Uses opaque cursor pagination."
+      }
+    },
+    "/catalog/products": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "operationId": "listProducts",
+        "summary": "Search published products",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "description": "Text search on published product names."
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 160
+            },
+            "description": "Published category slug."
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "description": "Match an active variant; when combined, all variant filters must match the same variant."
+          },
+          {
+            "name": "color",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "description": "Match an active variant; when combined, all variant filters must match the same variant."
+          },
+          {
+            "name": "inStock",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            },
+            "description": "Filter using per-variant in_stock/out_of_stock state; no inventory quantity is exposed."
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Default relevance with q, otherwise newest. Relevance orders exact name, prefix, then substring; ties use newest publication then slug. Price sorts use the lowest listed price among active variants. Name sort is case-insensitive. All orders end with slug ascending.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "relevance",
+                "newest",
+                "price_asc",
+                "price_desc",
+                "name_asc"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product page",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductPage"
+                },
+                "examples": {
+                  "page": {
+                    "$ref": "#/components/examples/ProductPage"
+                  },
+                  "emptyPage": {
+                    "$ref": "#/components/examples/EmptyProductPage"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/catalog/products/{slug}": {
+      "get": {
+        "tags": [
+          "Catalogue"
+        ],
+        "operationId": "getProduct",
+        "summary": "Get a published product and its active variants",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 180
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published product",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductEnvelope"
+                },
+                "examples": {
+                  "inStock": {
+                    "$ref": "#/components/examples/ProductDetail"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/policies/current": {
+      "get": {
+        "tags": [
+          "Policies"
+        ],
+        "operationId": "getCurrentPolicy",
+        "summary": "Get the active published policy version",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current immutable published policy",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyEnvelope"
+                },
+                "examples": {
+                  "current": {
+                    "$ref": "#/components/examples/CurrentPolicy"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/checkouts/preview": {
+      "post": {
+        "tags": [
+          "Checkout"
+        ],
+        "operationId": "previewCheckout",
+        "summary": "Reprice cart and report current variant availability without reserving stock",
+        "description": "Preview is advisory and non-binding. Checkout revalidates price, policy and inventory transactionally.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CartRequest"
+              },
+              "examples": {
+                "cart": {
+                  "$ref": "#/components/examples/CartRequest"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authoritative current prices and availability",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewEnvelope"
+                },
+                "examples": {
+                  "preview": {
+                    "$ref": "#/components/examples/Preview"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/checkouts": {
+      "post": {
+        "tags": [
+          "Checkout"
+        ],
+        "operationId": "createCheckout",
+        "summary": "Create a guest order and initiate product payment",
+        "description": "Requires explicit current-policy acceptance. Server prices and reserves inventory, then initializes product payment through the configured Bachs adapter using only methods/currencies verified and enabled in the merchant account. The public API defines no payment-method or currency selector and does not advertise unverified international methods. First successful response returns a read-only bearer token once; idempotent replay never returns it. Redirect completion is not proof of payment. Delivery is excluded and paid offline. The guestAccessToken is returned only in the initial 201 JSON body. The storefront constructs the private receipt URL from its configured fixed origin as /receipt#guestAccessToken=<encoded-token>; the token never appears in a URL path or query. Read and immediately remove the fragment, then send the token only as an Authorization bearer header.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              },
+              "examples": {
+                "checkout": {
+                  "$ref": "#/components/examples/CheckoutRequest"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay; contains only order reference and support recovery marker",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutReplayEnvelope"
+                },
+                "examples": {
+                  "replay": {
+                    "$ref": "#/components/examples/CheckoutReplay"
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New order created; token is present only in the initial response",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-referrer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutCreatedEnvelope"
+                },
+                "examples": {
+                  "created": {
+                    "$ref": "#/components/examples/CheckoutCreated"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/guest/orders/{orderReference}": {
+      "get": {
+        "tags": [
+          "Guest orders"
+        ],
+        "operationId": "getGuestOrder",
+        "summary": "Read a private order receipt and current status",
+        "description": "Read-only. The order reference alone is not authorization. Invalid, mismatched, expired and revoked credentials all return the same 404. Responses, including errors, must be private and uncacheable.",
+        "security": [
+          {
+            "GuestOrderToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CorrelationId"
+          },
+          {
+            "name": "orderReference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Safe read-only order projection",
+            "headers": {
+              "X-Correlation-ID": {
+                "$ref": "#/components/headers/CorrelationId"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-referrer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuestOrderEnvelope"
+                },
+                "examples": {
+                  "pending": {
+                    "$ref": "#/components/examples/GuestOrderPending"
+                  },
+                  "paid": {
+                    "$ref": "#/components/examples/GuestOrderPaid"
+                  },
+                  "paymentFailed": {
+                    "$ref": "#/components/examples/GuestOrderPaymentFailed"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/PrivateNotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/PrivateRateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/PrivateServerError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "GuestOrderToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque 256-bit token; read-only; 90-day expiry; revocable"
+      }
+    },
+    "parameters": {
+      "CorrelationId": {
+        "name": "X-Correlation-ID",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 24
+        }
+      },
+      "Cursor": {
+        "name": "cursor",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[!-~]+$"
+        }
+      }
+    },
+    "headers": {
+      "CorrelationId": {
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "RetryAfter": {
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed request or query",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Public resource not found",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PrivateNotFound": {
+        "description": "Order missing or guest token invalid, expired, revoked, or mismatched",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          },
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            }
+          },
+          "Referrer-Policy": {
+            "schema": {
+              "type": "string",
+              "const": "no-referrer"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "examples": {
+              "privateNotFound": {
+                "$ref": "#/components/examples/PrivateNotFound"
+              }
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Policy, price, availability, idempotency, or checkout state conflict; `code` is stable and specific",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "examples": {
+              "policyStale": {
+                "$ref": "#/components/examples/PolicyStale"
+              },
+              "availabilityChanged": {
+                "$ref": "#/components/examples/AvailabilityChanged"
+              },
+              "checkoutInProgress": {
+                "$ref": "#/components/examples/CheckoutInProgress"
+              }
+            }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Semantically invalid guest input",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "examples": {
+              "validation": {
+                "$ref": "#/components/examples/ValidationError"
+              }
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "Request rate exceeded",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "Checkout/payment initiation temporarily unavailable; no paid outcome is implied",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "Unexpected public API error",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PrivateServerError": {
+        "description": "Unexpected private API error",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          },
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            }
+          },
+          "Referrer-Policy": {
+            "schema": {
+              "type": "string",
+              "const": "no-referrer"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "PrivateRateLimited": {
+        "description": "Private request rate exceeded",
+        "headers": {
+          "X-Correlation-ID": {
+            "$ref": "#/components/headers/CorrelationId"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          },
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            }
+          },
+          "Referrer-Policy": {
+            "schema": {
+              "type": "string",
+              "const": "no-referrer"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Money": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "amountKobo",
+          "currency"
+        ],
+        "properties": {
+          "amountKobo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "currency": {
+            "type": "string",
+            "const": "NGN"
+          }
+        }
+      },
+      "PageMeta": {
+        "type": "object",
+        "required": [
+          "nextCursor"
+        ],
+        "properties": {
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "Category": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "slug",
+          "name"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentSlug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CategoryPage": {
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Category"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Image": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "url",
+          "altText",
+          "position"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "altText": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Variant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "size",
+          "color",
+          "price",
+          "availability"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "size": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "colorCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "availability": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "in_stock",
+                  "out_of_stock"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "Product": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "category",
+          "images",
+          "variants"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Image"
+            }
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Variant"
+            }
+          }
+        }
+      },
+      "ProductPage": {
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Product"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProductEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Product"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Policy": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "versionId",
+          "version",
+          "publishedAt",
+          "content"
+        ],
+        "properties": {
+          "versionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      },
+      "PolicyEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Policy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CartLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variantId",
+          "quantity"
+        ],
+        "properties": {
+          "variantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          }
+        }
+      },
+      "CartRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/CartLine"
+            }
+          }
+        }
+      },
+      "PreviewLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "variantId",
+          "quantity",
+          "unitPrice",
+          "lineTotal",
+          "availability"
+        ],
+        "properties": {
+          "variantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unitPrice": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "lineTotal": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "available"
+            ]
+          }
+        }
+      },
+      "PreviewEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "items",
+              "productTotal",
+              "deliveryChargeExcluded",
+              "deliveryDisclosure"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PreviewLine"
+                }
+              },
+              "productTotal": {
+                "$ref": "#/components/schemas/Money"
+              },
+              "deliveryChargeExcluded": {
+                "type": "boolean",
+                "const": true
+              },
+              "deliveryDisclosure": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "GuestDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "email",
+          "phone",
+          "deliveryAddress"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 320
+          },
+          "phone": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 40
+          },
+          "deliveryAddress": {
+            "$ref": "#/components/schemas/DeliveryAddress"
+          }
+        }
+      },
+      "CheckoutRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "customer",
+          "acceptedPolicyVersionId",
+          "policyAccepted"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/CartLine"
+            }
+          },
+          "customer": {
+            "$ref": "#/components/schemas/GuestDetails"
+          },
+          "acceptedPolicyVersionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "policyAccepted": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "CheckoutData": {
+        "type": "object",
+        "required": [
+          "orderReference",
+          "orderStatus",
+          "productTotal",
+          "deliveryChargeExcluded",
+          "deliveryDisclosure",
+          "productPayment",
+          "guestAccessToken"
+        ],
+        "properties": {
+          "orderReference": {
+            "type": "string"
+          },
+          "orderStatus": {
+            "type": "string",
+            "enum": [
+              "pending_payment",
+              "paid",
+              "on_hold",
+              "cancelled",
+              "completed"
+            ]
+          },
+          "productTotal": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "deliveryChargeExcluded": {
+            "type": "boolean",
+            "const": true
+          },
+          "deliveryDisclosure": {
+            "type": "string"
+          },
+          "productPayment": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "checkoutUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "guestAccessToken": {
+            "type": "string",
+            "minLength": 32,
+            "description": "Opaque read-only secret, initial 201 response only. Construct a fragment on the fixed storefront origin; never place in URL path/query; immediately remove fragment and send only as Authorization bearer. Never log or persist in analytics."
+          }
+        },
+        "description": "The guest token is present only in the first 201 response. Never replay it.",
+        "additionalProperties": false
+      },
+      "CheckoutCreatedEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CheckoutData"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutReplayEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "orderReference",
+              "recovery"
+            ],
+            "properties": {
+              "orderReference": {
+                "type": "string"
+              },
+              "recovery": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "method"
+                ],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "const": "support"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "PaymentStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "created",
+              "pending",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "disputed",
+              "underpaid",
+              "on_hold"
+            ]
+          }
+        }
+      },
+      "GuestOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "orderReference",
+          "orderStatus",
+          "items",
+          "productTotal",
+          "productPayment",
+          "deliveryPayment",
+          "fulfilmentStatus",
+          "createdAt"
+        ],
+        "properties": {
+          "orderReference": {
+            "type": "string"
+          },
+          "orderStatus": {
+            "type": "string",
+            "enum": [
+              "pending_payment",
+              "paid",
+              "on_hold",
+              "cancelled",
+              "completed"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "productName",
+                "sku",
+                "size",
+                "color",
+                "quantity",
+                "unitPrice",
+                "lineTotal"
+              ],
+              "properties": {
+                "productName": {
+                  "type": "string"
+                },
+                "sku": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "string"
+                },
+                "color": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "unitPrice": {
+                  "$ref": "#/components/schemas/Money"
+                },
+                "lineTotal": {
+                  "$ref": "#/components/schemas/Money"
+                }
+              }
+            }
+          },
+          "productTotal": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "productPayment": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "deliveryPayment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "unpaid",
+                      "paid",
+                      "waived",
+                      "refunded"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "fulfilmentStatus": {
+            "type": "string",
+            "enum": [
+              "unfulfilled",
+              "processing",
+              "dispatched",
+              "delivered",
+              "returned"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "GuestOrderEnvelope": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GuestOrder"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FieldError": {
+        "type": "object",
+        "required": [
+          "path",
+          "code"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "variantId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Present for variant-specific availability conflicts."
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "correlationId"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "format": "uri-reference"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "correlationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "fieldErrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            }
+          },
+          "currentPolicy": {
+            "type": "object",
+            "properties": {
+              "versionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "version": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "description": "RFC 9457 Problem Details. Do not include secrets, PII, internal IDs, SQL, provider payloads or stack traces."
+      },
+      "DeliveryAddress": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "line1",
+          "city",
+          "state",
+          "country"
+        ],
+        "properties": {
+          "line1": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "line2": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 240
+          },
+          "city": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "postalCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 24
+          },
+          "country": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$",
+            "description": "ISO 3166-1 alpha-2 country code."
+          }
+        }
+      }
+    },
+    "examples": {
+      "CategoryPage": {
+        "value": {
+          "data": [
+            {
+              "slug": "shirts",
+              "name": "Shirts",
+              "description": "Everyday styles",
+              "parentSlug": null
+            }
+          ],
+          "meta": {
+            "nextCursor": null
+          }
+        }
+      },
+      "ProductPage": {
+        "value": {
+          "data": [
+            {
+              "slug": "cotton-shirt",
+              "name": "Cotton Shirt",
+              "description": "Lightweight cotton",
+              "category": {
+                "slug": "shirts",
+                "name": "Shirts",
+                "description": null,
+                "parentSlug": null
+              },
+              "images": [
+                {
+                  "url": "https://media.example.invalid/products/sample-front.webp",
+                  "altText": "Blue cotton shirt, front view",
+                  "position": 0
+                }
+              ],
+              "variants": [
+                {
+                  "id": "350e8400-e29b-41d4-a716-446655440002",
+                  "size": "M",
+                  "color": "Blue",
+                  "colorCode": "#245A9C",
+                  "price": {
+                    "amountKobo": 1250000,
+                    "currency": "NGN"
+                  },
+                  "availability": {
+                    "status": "in_stock"
+                  }
+                }
+              ]
+            }
+          ],
+          "meta": {
+            "nextCursor": null
+          }
+        }
+      },
+      "ProductDetail": {
+        "value": {
+          "data": {
+            "slug": "cotton-shirt",
+            "name": "Cotton Shirt",
+            "description": "Lightweight cotton",
+            "category": {
+              "slug": "shirts",
+              "name": "Shirts",
+              "description": null,
+              "parentSlug": null
+            },
+            "images": [
+              {
+                "url": "https://media.example.invalid/products/sample-front.webp",
+                "altText": "Blue cotton shirt, front view",
+                "position": 0
+              }
+            ],
+            "variants": [
+              {
+                "id": "350e8400-e29b-41d4-a716-446655440002",
+                "size": "M",
+                "color": "Blue",
+                "colorCode": "#245A9C",
+                "price": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "availability": {
+                  "status": "in_stock"
+                }
+              },
+              {
+                "id": "350e8400-e29b-41d4-a716-446655440003",
+                "size": "L",
+                "color": "Blue",
+                "colorCode": "#245A9C",
+                "price": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "availability": {
+                  "status": "out_of_stock"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "CurrentPolicy": {
+        "value": {
+          "data": {
+            "versionId": "350e8400-e29b-41d4-a716-446655440004",
+            "version": 3,
+            "publishedAt": "2026-11-01T12:00:00Z",
+            "content": "Synthetic policy fixture. See current published policy in production."
+          }
+        }
+      },
+      "CartRequest": {
+        "value": {
+          "items": [
+            {
+              "variantId": "350e8400-e29b-41d4-a716-446655440002",
+              "quantity": 2
+            }
+          ]
+        }
+      },
+      "Preview": {
+        "value": {
+          "data": {
+            "items": [
+              {
+                "variantId": "350e8400-e29b-41d4-a716-446655440002",
+                "quantity": 2,
+                "unitPrice": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "lineTotal": {
+                  "amountKobo": 2500000,
+                  "currency": "NGN"
+                },
+                "availability": "available"
+              }
+            ],
+            "productTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "deliveryChargeExcluded": true,
+            "deliveryDisclosure": "Delivery is quoted and paid separately outside this website."
+          }
+        }
+      },
+      "CheckoutRequest": {
+        "value": {
+          "items": [
+            {
+              "variantId": "350e8400-e29b-41d4-a716-446655440002",
+              "quantity": 2
+            }
+          ],
+          "customer": {
+            "name": "Sample Guest",
+            "email": "guest@example.invalid",
+            "phone": "+2348000000000",
+            "deliveryAddress": {
+              "line1": "10 Sample Road",
+              "city": "Lagos",
+              "state": "Lagos",
+              "country": "NG"
+            }
+          },
+          "acceptedPolicyVersionId": "350e8400-e29b-41d4-a716-446655440004",
+          "policyAccepted": true
+        }
+      },
+      "CheckoutCreated": {
+        "value": {
+          "data": {
+            "orderReference": "AUR-SAMPLE-0001",
+            "orderStatus": "pending_payment",
+            "productTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "deliveryChargeExcluded": true,
+            "deliveryDisclosure": "Delivery is quoted and paid separately outside this website.",
+            "productPayment": {
+              "status": "pending"
+            },
+            "checkoutUrl": "https://payments.example.invalid/checkout/sample",
+            "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000"
+          }
+        }
+      },
+      "CheckoutReplay": {
+        "value": {
+          "data": {
+            "orderReference": "AUR-SAMPLE-0001",
+            "recovery": {
+              "method": "support"
+            }
+          }
+        }
+      },
+      "GuestOrderPending": {
+        "value": {
+          "data": {
+            "orderReference": "AUR-SAMPLE-0001",
+            "orderStatus": "pending_payment",
+            "items": [
+              {
+                "productName": "Cotton Shirt",
+                "sku": "SAMPLE-SHIRT-M-BL",
+                "size": "M",
+                "color": "Blue",
+                "quantity": 2,
+                "unitPrice": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "lineTotal": {
+                  "amountKobo": 2500000,
+                  "currency": "NGN"
+                }
+              }
+            ],
+            "productTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "productPayment": {
+              "status": "pending"
+            },
+            "deliveryPayment": null,
+            "fulfilmentStatus": "unfulfilled",
+            "createdAt": "2026-11-16T10:00:00Z"
+          }
+        }
+      },
+      "GuestOrderPaid": {
+        "value": {
+          "data": {
+            "orderReference": "AUR-SAMPLE-0001",
+            "orderStatus": "paid",
+            "items": [
+              {
+                "productName": "Cotton Shirt",
+                "sku": "SAMPLE-SHIRT-M-BL",
+                "size": "M",
+                "color": "Blue",
+                "quantity": 2,
+                "unitPrice": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "lineTotal": {
+                  "amountKobo": 2500000,
+                  "currency": "NGN"
+                }
+              }
+            ],
+            "productTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "productPayment": {
+              "status": "succeeded"
+            },
+            "deliveryPayment": {
+              "status": "unpaid"
+            },
+            "fulfilmentStatus": "processing",
+            "createdAt": "2026-11-16T10:00:00Z"
+          }
+        }
+      },
+      "PrivateNotFound": {
+        "value": {
+          "type": "about:blank",
+          "title": "Order not found",
+          "status": 404,
+          "code": "GUEST_ORDER_NOT_FOUND",
+          "correlationId": "350e8400-e29b-41d4-a716-446655440005"
+        }
+      },
+      "PolicyStale": {
+        "value": {
+          "type": "about:blank",
+          "title": "Policy changed",
+          "status": 409,
+          "code": "POLICY_VERSION_STALE",
+          "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+          "currentPolicy": {
+            "versionId": "350e8400-e29b-41d4-a716-446655440006",
+            "version": 4
+          }
+        }
+      },
+      "AvailabilityChanged": {
+        "value": {
+          "type": "about:blank",
+          "title": "Cart availability changed",
+          "status": 409,
+          "code": "AVAILABILITY_CHANGED",
+          "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+          "fieldErrors": [
+            {
+              "path": "items[0].variantId",
+              "code": "OUT_OF_STOCK",
+              "variantId": "350e8400-e29b-41d4-a716-446655440002"
+            }
+          ]
+        }
+      },
+      "ValidationError": {
+        "value": {
+          "type": "about:blank",
+          "title": "Invalid checkout details",
+          "status": 422,
+          "code": "VALIDATION_FAILED",
+          "correlationId": "350e8400-e29b-41d4-a716-446655440005",
+          "fieldErrors": [
+            {
+              "path": "customer.email",
+              "code": "INVALID_EMAIL",
+              "message": "Enter a valid email address."
+            }
+          ]
+        }
+      },
+      "CheckoutInProgress": {
+        "value": {
+          "type": "about:blank",
+          "title": "Checkout already in progress",
+          "status": 409,
+          "code": "CHECKOUT_ALREADY_IN_PROGRESS",
+          "correlationId": "350e8400-e29b-41d4-a716-446655440005"
+        }
+      },
+      "EmptyProductPage": {
+        "value": {
+          "data": [],
+          "meta": {
+            "nextCursor": null
+          }
+        }
+      },
+      "GuestOrderPaymentFailed": {
+        "value": {
+          "data": {
+            "orderReference": "AUR-SAMPLE-0001",
+            "orderStatus": "pending_payment",
+            "items": [
+              {
+                "productName": "Cotton Shirt",
+                "sku": "SAMPLE-SHIRT-M-BL",
+                "size": "M",
+                "color": "Blue",
+                "quantity": 2,
+                "unitPrice": {
+                  "amountKobo": 1250000,
+                  "currency": "NGN"
+                },
+                "lineTotal": {
+                  "amountKobo": 2500000,
+                  "currency": "NGN"
+                }
+              }
+            ],
+            "productTotal": {
+              "amountKobo": 2500000,
+              "currency": "NGN"
+            },
+            "productPayment": {
+              "status": "failed"
+            },
+            "deliveryPayment": null,
+            "fulfilmentStatus": "unfulfilled",
+            "createdAt": "2026-11-16T10:00:00Z"
+          }
+        }
+      }
+    }
+  }
+}
