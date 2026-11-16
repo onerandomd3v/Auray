@@ -72,6 +72,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "negative stock must be rejected",
   );
   await pool.query("insert into variant_stock (variant_id, on_hand, reserved) values ($1, 5, 1)", [variantRows[0]!.id]);
+  const { rows: reservationCheckoutRows } = await pool.query<{ id: string }>(
+    "insert into checkout_attempts (idempotency_key, status, policy_version_id, product_total_kobo) values ('catalogue-reservation-guard', 'priced', $1, 2500) returning id",
+    [policyId],
+  );
+  await pool.query(
+    "insert into stock_reservations (checkout_attempt_id, variant_id, quantity, status) values ($1, $2, 1, 'active')",
+    [reservationCheckoutRows[0]!.id, variantRows[0]!.id],
+  );
+  const reservationsBeforeCatalogue = (await pool.query("select * from stock_reservations order by id")).rows;
 
   const catalogue = new CatalogueService(drizzle(pool, { schema: commerceSchema }));
   await assert.rejects(catalogue.adminVariantUpdate(variantRows[0]!.id, { sku: "TEST-RENAMED" }), (error: unknown) =>
@@ -86,7 +95,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await catalogue.adminVariantUpdate(variantRows[0]!.id, { onHand: 6 });
   assert.equal((await pool.query("select on_hand,reserved from variant_stock where variant_id=$1", [variantRows[0]!.id])).rows[0]!.reserved, 1,
     "accepted stock adjustments preserve reserved quantity");
-  const reservationCountBefore = (await pool.query("select count(*)::int as count from stock_reservations")).rows[0]!.count;
 
   const childCategory = await catalogue.adminCategoryCreate({ slug: "test-child-category", name: "Test child category", parentId: categoryRows[0]!.id });
   await catalogue.adminCategoryUpdate(childCategory.id as string, { name: "Updated child category" });
@@ -143,8 +151,20 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const productPage1 = await catalogue.productsPublic({ limit: "1", sort: "price_asc" });
   assert.ok(productPage1.nextCursor);
   assert.ok(productPage1.nextCursor.length<=512);
+  assert.equal(JSON.parse(Buffer.from(productPage1.nextCursor!,"base64url").toString("utf8")).minPrice,"1800");
+  await pool.query("update product_variants set price_kobo=3500 where id=$1", [secondVariant.id]);
   const productPage2 = await catalogue.productsPublic({ limit: "1", sort: "price_asc", cursor: productPage1.nextCursor! });
-  assert.notEqual(productPage1.data[0]!.slug, productPage2.data[0]!.slug);
+  assert.equal(productPage2.data[0]!.slug,"test-product",
+    "price pagination continues from the observed boundary after its product price changes");
+  const stockPage1=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true"});
+  assert.ok(stockPage1.nextCursor);
+  const stockBoundarySlug=stockPage1.data[0]!.slug;
+  await pool.query(`update variant_stock set on_hand=reserved where variant_id in
+    (select v.id from product_variants v join products p on p.id=v.product_id where p.slug=$1)`,[stockBoundarySlug]);
+  const stockPage2=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true",cursor:stockPage1.nextCursor!});
+  assert.ok(stockPage2.data.length>0);
+  assert.notEqual(stockBoundarySlug,stockPage2.data[0]!.slug,
+    "availability pagination continues after the boundary product sells out");
   assert.equal((await catalogue.productsPublic({ size: "M", color: "Blue", inStock: "true" })).data.length, 0,
     "size, color and availability filters must match the same active variant");
   const visibleProduct = await catalogue.productPublic("test-product");
@@ -205,8 +225,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     { code: "55000" },
     "order item snapshots must be immutable",
   );
-  assert.equal((await pool.query("select count(*)::int as count from stock_reservations")).rows[0]!.count,reservationCountBefore,
-    "catalogue management must not create, release, or mutate stock reservations");
+  const reservationsAfterCatalogue = (await pool.query("select * from stock_reservations order by id")).rows;
+  assert.deepEqual(reservationsAfterCatalogue,reservationsBeforeCatalogue,
+    "catalogue management must preserve every stock reservation field and row identity");
   await assert.rejects(
     pool.query("update policy_versions set content = 'changed' where id = $1", [policyId]),
     { code: "55000" },

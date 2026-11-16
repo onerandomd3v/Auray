@@ -92,12 +92,23 @@ export class CatalogueService {
       const encoded=query.cursor!;
       if(!encoded||encoded.includes("\0")||encoded.length>512||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
       try { const raw=Buffer.from(encoded,"base64url"); if(raw.toString("base64url")!==encoded) throw new Error(); cursor=JSON.parse(raw.toString("utf8")) as Record<string,unknown>; } catch { throw new BadRequestException(); }
-      if(!cursor||Object.keys(cursor).sort().join(",")!=="filterHash,slug,sort"||cursor.sort!==sort||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180)) throw new BadRequestException();
+      const cursorKeys=sort==="newest"?"filterHash,publishedAt,slug,sort":ranked?"filterHash,publishedAt,rank,slug,sort":sort==="name_asc"?"filterHash,normalizedName,slug,sort":sort.startsWith("price_")?(cursor?.priceNull===true?"filterHash,priceNull,slug,sort":"filterHash,minPrice,priceNull,slug,sort"):"";
+      const commonInvalid=!cursor||Object.keys(cursor).sort().join(",")!==cursorKeys||cursor.sort!==sort||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180);
+      const timestampInvalid=(sort==="newest"||ranked)&&(
+        typeof cursor?.publishedAt!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.publishedAt)||Number.isNaN(Date.parse(cursor.publishedAt))
+      );
+      const rankInvalid=ranked&&(!Number.isInteger(cursor?.rank)||(cursor!.rank as number)<0||(cursor!.rank as number)>3);
+      const nameInvalid=sort==="name_asc"&&(typeof cursor?.normalizedName!=="string"||cursor.normalizedName.length>240);
+      const priceInvalid=sort.startsWith("price_")&&(
+        typeof cursor?.priceNull!=="boolean"||
+        (cursor?.priceNull===true?Object.hasOwn(cursor,"minPrice"):typeof cursor?.minPrice!=="string"||!/^\d{1,16}$/.test(cursor.minPrice))
+      );
+      if(commonInvalid||timestampInvalid||rankInvalid||nameInvalid||priceInvalid) throw new BadRequestException();
     }
     const baseParams:unknown[]=[normalized.q,normalized.category,normalized.size,normalized.color,query.inStock===undefined?null:query.inStock==="true"];
     const candidatesSql=`with candidates as (
       select p.id,p.slug,p.name,p.description,coalesce(p.published_at,p.created_at) as published_sort_at,
-        coalesce(p.published_at,p.created_at)::text as cursor_published_at,
+        to_char(coalesce(p.published_at,p.created_at) at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_published_at,
         c.slug as category_slug,c.name as category_name,c.description as category_description,
         case when pc.is_active=true then pc.slug else null end as parent_slug,
         min(v.price_kobo) as min_price,(min(v.price_kobo) is null) as price_null,lower(btrim(p.name)) as normalized_name,
@@ -108,26 +119,23 @@ export class CatalogueService {
        and (($3::text is null and $4::text is null and $5::boolean is null) or exists(select 1 from product_variants x left join variant_stock xs on xs.variant_id=x.id where x.product_id=p.id and x.is_active=true and ($3::text is null or x.size=$3) and ($4::text is null or x.color=$4) and ($5::boolean is null or (coalesce(xs.on_hand,0)>coalesce(xs.reserved,0))=$5)))
       group by p.id,c.id,pc.id
     )`;
-    let anchor:Row|undefined;
-    if(cursor) anchor=await this.one(`${candidatesSql} select * from candidates where slug=$6`,[...baseParams,cursor.slug]);
-    if(cursor&&!anchor) throw new BadRequestException();
     const params:unknown[]=[...baseParams];
     const where:string[]=[];
     const cursorVal=(value:unknown)=>{params.push(value);return `$${params.length}`;};
     if(cursor) {
-      const slug=cursorVal(anchor!.slug);
+      const slug=cursorVal(cursor.slug);
       if(sort==="newest") {
-        const ts=cursorVal(anchor!.cursor_published_at);
+        const ts=cursorVal(cursor.publishedAt);
         where.push(`(candidates.published_sort_at<${ts}::timestamptz or (candidates.published_sort_at=${ts}::timestamptz and candidates.slug>${slug}))`);
       } else if(ranked) {
-        const rank=cursorVal(anchor!.rank); const ts=cursorVal(anchor!.cursor_published_at);
+        const rank=cursorVal(cursor.rank); const ts=cursorVal(cursor.publishedAt);
         where.push(`(candidates.rank>${rank} or (candidates.rank=${rank} and (candidates.published_sort_at<${ts}::timestamptz or (candidates.published_sort_at=${ts}::timestamptz and candidates.slug>${slug}))))`);
       } else if(sort==="name_asc") {
-        const name=cursorVal(anchor!.normalized_name);where.push(`(candidates.normalized_name>${name} or (candidates.normalized_name=${name} and candidates.slug>${slug}))`);
+        const name=cursorVal(cursor.normalizedName);where.push(`(candidates.normalized_name>${name} or (candidates.normalized_name=${name} and candidates.slug>${slug}))`);
       } else {
-        const bucket=cursorVal(anchor!.price_null);
-        if(anchor!.price_null===true) where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and candidates.slug>${slug}))`);
-        else {const price=cursorVal(String(anchor!.min_price));const cmp=sort==="price_asc"?">":"<";where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and (candidates.min_price ${cmp} ${price} or (candidates.min_price=${price} and candidates.slug>${slug}))))`);}
+        const bucket=cursorVal(cursor.priceNull);
+        if(cursor.priceNull===true) where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and candidates.slug>${slug}))`);
+        else {const price=cursorVal(cursor.minPrice);const cmp=sort==="price_asc"?">":"<";where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and (candidates.min_price ${cmp} ${price} or (candidates.min_price=${price} and candidates.slug>${slug}))))`);}
       }
     }
     const limitParam=cursorVal(limit+1);
@@ -137,7 +145,11 @@ export class CatalogueService {
     const more=result.length>limit; const selected=result.slice(0,limit); const data=await this.projectProducts(selected);
     const last=selected.at(-1); let nextCursor:string|null=null;
     if(more&&last) {
-      const payload={sort,filterHash:fingerprint,slug:last.slug};
+      const payload:Record<string,unknown>={sort,filterHash:fingerprint,slug:last.slug};
+      if(sort==="newest") payload.publishedAt=last.cursor_published_at;
+      else if(ranked) { payload.rank=last.rank; payload.publishedAt=last.cursor_published_at; }
+      else if(sort==="name_asc") payload.normalizedName=last.normalized_name;
+      else { payload.priceNull=last.price_null; if(last.price_null!==true) payload.minPrice=String(last.min_price); }
       nextCursor=Buffer.from(JSON.stringify(payload)).toString("base64url");
     }
     return {data,nextCursor};
@@ -192,7 +204,7 @@ export class CatalogueService {
       const encoded=query.cursor!;
       if(!encoded||encoded.includes("\0")||encoded.length>512||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
       try { const raw=Buffer.from(encoded,"base64url");if(raw.toString("base64url")!==encoded) throw new Error();cursor=JSON.parse(raw.toString("utf8")) as {slug:string;filterHash:string}; } catch { throw new BadRequestException(); }
-      if(!cursor||Object.keys(cursor).sort().join(",")!=="filterHash,slug"||cursor.filterHash!==fingerprint||!isSlug(cursor.slug,180)) throw new BadRequestException();
+      if(!cursor||Object.keys(cursor).sort().join(",")!=="filterHash,slug"||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180)) throw new BadRequestException();
     }
     const params:unknown[]=[filters.q,filters.categoryId,filters.status];
     let after="";
