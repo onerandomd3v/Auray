@@ -190,6 +190,8 @@ test("checkout token is one-time; idempotent replay contains only order referenc
   assert.equal(checkout.responses["201"].headers["Cache-Control"].schema.const, "no-store");
   assert.equal(checkout.responses["201"].headers["Referrer-Policy"].schema.const, "no-referrer");
   assert.match(spec.components.schemas.CheckoutData.properties.guestAccessToken.description, /fragment/);
+  assert.match(checkout.description, /\/receipt\/<orderReference>#guestAccessToken=/);
+  assert.match(spec.components.schemas.CheckoutData.properties.orderReference.description, /does not authorize access/);
   assert.match(checkout.description, /never appears in a URL path or query/);
   const replay = spec.components.schemas.CheckoutReplayEnvelope.properties.data;
   assert.deepEqual(Object.keys(replay.properties).sort(), ["orderReference", "recovery"]);

@@ -360,7 +360,7 @@
         ],
         "operationId": "createCheckout",
         "summary": "Create a guest order and initiate product payment",
-        "description": "Requires explicit current-policy acceptance. Server prices and reserves inventory, then initializes product payment through the configured Bachs adapter using only methods/currencies verified and enabled in the merchant account. The public API defines no payment-method or currency selector and does not advertise unverified international methods. First successful response returns a read-only bearer token once; idempotent replay never returns it. Redirect completion is not proof of payment. Delivery is excluded and paid offline. The guestAccessToken is returned only in the initial 201 JSON body. The storefront constructs the private receipt URL from its configured fixed origin as /receipt#guestAccessToken=<encoded-token>; the token never appears in a URL path or query. Read and immediately remove the fragment, then send the token only as an Authorization bearer header.",
+        "description": "Requires explicit current-policy acceptance. Server prices and reserves inventory, then initializes product payment through the configured Bachs adapter using only methods/currencies verified and enabled in the merchant account. The public API defines no payment-method or currency selector and does not advertise unverified international methods. First successful response returns a read-only bearer token once; idempotent replay never returns it. Redirect completion is not proof of payment. Delivery is excluded and paid offline. The guestAccessToken is returned only in the initial 201 JSON body alongside the non-secret orderReference needed to call the private read endpoint. The storefront constructs the private receipt URL from its configured fixed origin as /receipt/<orderReference>#guestAccessToken=<encoded-token>; the reference is a locator only, while the token never appears in a URL path or query. Read and immediately remove the fragment, then send the token only as an Authorization bearer header together with the order reference in GET /guest/orders/{orderReference}.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CorrelationId"
@@ -487,8 +487,10 @@
             "required": true,
             "schema": {
               "type": "string",
-              "maxLength": 40
-            }
+              "maxLength": 40,
+              "pattern": "^[A-Za-z0-9-]{1,40}$"
+            },
+            "description": "Public non-secret order locator; it does not authorize access."
           }
         ],
         "responses": {
@@ -1265,7 +1267,10 @@
         ],
         "properties": {
           "orderReference": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^[A-Za-z0-9-]{1,40}$",
+            "description": "Public non-secret order locator; it does not authorize access."
           },
           "orderStatus": {
             "type": "string",
