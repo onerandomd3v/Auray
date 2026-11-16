@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { config as loadEnv } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -11,6 +12,7 @@ import { test } from "node:test";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
+import { PolicyService, type PolicyTransaction } from "../src/policies/policy.service.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
@@ -45,7 +47,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   context.after(async () => pool.end());
   const readiness = new DatabaseReadinessService(pool);
   assert.equal(await readiness.isReady(), true, "readiness should succeed against the isolated PostgreSQL test database");
-  const db = drizzle(pool);
+  const db = drizzle(pool, { schema: commerceSchema });
   const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
   await migrate(db, { migrationsFolder });
@@ -68,11 +70,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     ["schema-test@example.invalid", "test-hash"],
   );
   const adminId = adminRows[0]!.id;
-  const { rows: policyRows } = await pool.query<{ id: string }>(
-    "insert into policy_versions (version_number, content, content_sha256, published_by) values (1, 'test policy', $1, $2) returning id",
-    ["a".repeat(64), adminId],
-  );
-  const policyId = policyRows[0]!.id;
+  const policyService = new PolicyService(db);
+  const approvedPolicyContent = await readFile(new URL("../../../docs/business-policy.md", import.meta.url), "utf8");
+  const initialActivations = await Promise.all([
+    policyService.activateInitialPolicy(approvedPolicyContent),
+    policyService.activateInitialPolicy(approvedPolicyContent),
+  ]);
+  assert.equal(initialActivations.filter((result) => result.outcome === "activated").length, 1,
+    "concurrent initial activations publish version 1 once");
+  assert.equal(initialActivations[0]!.versionId, initialActivations[1]!.versionId);
+  const policyId = initialActivations[0]!.versionId;
+  assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 1);
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), 2);
+  await assert.rejects(policyService.activateInitialPolicy(`${approvedPolicyContent}Changed`), { status: 409 });
   const { rows: categoryRows } = await pool.query<{ id: string }>(
     "insert into product_categories (slug, name) values ('test-category', 'Test category') returning id",
   );
@@ -346,11 +356,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   );
   const previousDatabaseUrl=process.env.DATABASE_URL;
   process.env.DATABASE_URL=connectionString;
+  await pool.query("insert into policy_drafts(id, content) values (1, 'Draft-only policy text')");
   const api=await createApiApplication(AppModule);
   try {
     await api.listen(0,"127.0.0.1");
     const address=api.getHttpServer().address() as AddressInfo;
     const base=`http://127.0.0.1:${address.port}`;
+    const policyResponse = await fetch(`${base}/v1/policies/current`);
+    assert.equal(policyResponse.status, 200, "active published policy is publicly readable without an admin session");
+    const policyPayload = await policyResponse.json() as { data: Record<string, unknown> };
+    assert.deepEqual(Object.keys(policyPayload.data).sort(), ["content", "publishedAt", "version", "versionId"]);
+    assert.equal(policyPayload.data.version, 1);
+    assert.equal(policyPayload.data.versionId, policyId);
+    assert.equal(policyPayload.data.content, approvedPolicyContent.replace(/\r\n/g, "\n"));
+    assert.notEqual(policyPayload.data.content, "Draft-only policy text");
+    await pool.query("delete from active_policy where id = 1");
+    assert.equal((await fetch(`${base}/v1/policies/current`)).status, 404,
+      "public policy retrieval fails safely before initial activation");
+    await pool.query("insert into active_policy(id, policy_version_id) values (1, $1)", [policyId]);
     const categoriesResponse=await fetch(`${base}/v1/catalog/categories?limit=1`);
     assert.equal(categoriesResponse.status,200);
     const categoriesPayload=await categoriesResponse.json() as {data:Array<Record<string,unknown>>;meta:{nextCursor:string|null}};
@@ -981,6 +1004,209 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 1 });
       assert.equal((await pool.query("select status from payment_attempts where id=$1", [paymentAttemptId])).rows[0]!.status, "succeeded");
       assert.equal((await pool.query("select status from stock_reservations where checkout_attempt_id=$1", [checkoutAttemptId])).rows[0]!.status, "active");
+    });
+
+    await t.test("policy acceptance snapshots are validated and immutable", async () => {
+      const makePolicyCheckout = async () => {
+        const { rows } = await pool.query<{ id: string }>(
+          "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'priced',$2,2500) returning id",
+          [`policy-${randomUUID()}`, policyId],
+        );
+        return rows[0]!.id;
+      };
+      const insertOrder = async (tx: PolicyTransaction, checkoutId: string, snapshot: {
+        versionId: string; content: string; acceptedAt: Date;
+      }) => {
+        await tx.execute(sql`
+          insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,
+            product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+          values(${checkoutId},${`POL-${randomUUID()}`},'Policy Test','policy@example.invalid','+2348000000000',
+            '{"city":"Lagos"}'::jsonb,2500,${snapshot.versionId},${snapshot.content},${snapshot.acceptedAt})
+        `);
+      };
+
+      await assert.rejects(
+        db.transaction((tx) => policyService.validateCheckoutAcceptance(tx, { acceptedPolicyVersionId: policyId, policyAccepted: false })),
+        (error: unknown) => statusCode(error) === 422,
+        "unchecked acceptance must be rejected",
+      );
+      await assert.rejects(
+        db.transaction((tx) => policyService.validateCheckoutAcceptance(tx, { acceptedPolicyVersionId: undefined, policyAccepted: true })),
+        (error: unknown) => statusCode(error) === 422,
+        "missing policy version must be rejected",
+      );
+      await assert.rejects(
+        db.transaction((tx) => policyService.validateCheckoutAcceptance(tx, { acceptedPolicyVersionId: "not-a-uuid", policyAccepted: true })),
+        (error: unknown) => statusCode(error) === 422,
+        "invalid policy version identifier must be rejected",
+      );
+
+      const rollbackCheckout = await makePolicyCheckout();
+      await assert.rejects(db.transaction(async (tx) => {
+        const snapshot = await policyService.validateCheckoutAcceptance(tx, {
+          acceptedPolicyVersionId: policyId,
+          policyAccepted: true,
+        });
+        await insertOrder(tx, rollbackCheckout, snapshot);
+        throw new Error("rollback accepted order");
+      }), /rollback accepted order/);
+      assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [rollbackCheckout])).rows[0]!.count), 0,
+        "policy acceptance and order creation roll back together");
+
+      const checkoutId = await makePolicyCheckout();
+      const snapshot = await db.transaction(async (tx) => {
+        const accepted = await policyService.validateCheckoutAcceptance(tx, {
+          acceptedPolicyVersionId: policyId,
+          policyAccepted: true,
+        });
+        await insertOrder(tx, checkoutId, accepted);
+        return accepted;
+      });
+      assert.equal(snapshot.versionId, policyId);
+      assert.equal(snapshot.content, approvedPolicyContent.replace(/\r\n/g, "\n"));
+      assert.ok(snapshot.acceptedAt instanceof Date);
+      await assert.rejects(
+        pool.query("update orders set accepted_policy_content = 'rewritten' where checkout_attempt_id = $1", [checkoutId]),
+        { code: "55000" },
+        "accepted policy text cannot be changed after order creation",
+      );
+
+      const secondPolicy = await db.transaction((tx) => policyService.publishVersionInTransaction(tx, "Revised policy version 2", adminId));
+      assert.equal(secondPolicy.version, 2);
+      const auditCountBeforeSeedReplay = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count);
+      const seedReplay = await policyService.activateInitialPolicy(approvedPolicyContent);
+      assert.equal(seedReplay.outcome, "already_published_superseded");
+      assert.equal((await policyService.current()).versionId, secondPolicy.versionId,
+        "repeating initial activation never re-points a later active policy to version 1");
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where version_number = 1")).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), auditCountBeforeSeedReplay,
+        "an idempotent seed replay writes no duplicate audit events");
+      const storedSnapshot = (await pool.query<{ accepted_policy_version_id: string; accepted_policy_content: string; policy_accepted_at: Date }>(
+        "select accepted_policy_version_id,accepted_policy_content,policy_accepted_at from orders where checkout_attempt_id=$1",
+        [checkoutId],
+      )).rows[0]!;
+      assert.equal(storedSnapshot.accepted_policy_version_id, policyId);
+      assert.equal(storedSnapshot.accepted_policy_content, snapshot.content);
+      assert.equal(storedSnapshot.policy_accepted_at.getTime(), snapshot.acceptedAt.getTime());
+      await assert.rejects(
+        db.transaction((tx) => policyService.validateCheckoutAcceptance(tx, { acceptedPolicyVersionId: policyId, policyAccepted: true })),
+        (error: unknown) => statusCode(error) === 409 &&
+          JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes(secondPolicy.versionId),
+        "stale acceptance is rejected with the current published version",
+      );
+      await pool.query("update orders set order_status = 'cancelled' where checkout_attempt_id = $1", [checkoutId]);
+      await assert.rejects(
+        pool.query("delete from orders where checkout_attempt_id = $1", [checkoutId]),
+        { code: "55000" },
+        "historical order policy snapshot cannot be deleted",
+      );
+      assert.equal(Number((await pool.query("select count(*)::int as count from active_policy")).rows[0]!.count), 1,
+        "the active pointer remains a singleton");
+    });
+
+    await t.test("checkout and policy publication serialize across the order transaction", async () => {
+      const makePolicyCheckout = async () => {
+        const { rows } = await pool.query<{ id: string }>(
+          "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'priced',$2,2500) returning id",
+          [`policy-race-${randomUUID()}`, policyId],
+        );
+        return rows[0]!.id;
+      };
+      const insertPolicyOrder = async (tx: PolicyTransaction, checkoutId: string, snapshot: {
+        versionId: string; content: string; acceptedAt: Date;
+      }) => {
+        await tx.execute(sql`
+          insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,
+            product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+          values(${checkoutId},${`POL-${randomUUID()}`},'Policy Race','policy-race@example.invalid','+2348000000000',
+            '{"city":"Lagos"}'::jsonb,2500,${snapshot.versionId},${snapshot.content},${snapshot.acceptedAt})
+        `);
+      };
+      const current = await policyService.current();
+      assert.equal(current.version, 2);
+
+      const checkoutId = await makePolicyCheckout();
+      let markCheckoutReady!: () => void;
+      let allowCheckoutCommit!: () => void;
+      const checkoutReady = new Promise<void>((resolveReady) => { markCheckoutReady = resolveReady; });
+      const checkoutMayCommit = new Promise<void>((resolveCommit) => { allowCheckoutCommit = resolveCommit; });
+      const checkoutFirst = db.transaction(async (tx) => {
+        const accepted = await policyService.validateCheckoutAcceptance(tx, {
+          acceptedPolicyVersionId: current.versionId,
+          policyAccepted: true,
+        });
+        await insertPolicyOrder(tx, checkoutId, accepted);
+        markCheckoutReady();
+        await checkoutMayCommit;
+        return accepted;
+      });
+      await checkoutReady;
+      let markFirstPublicationReady!: () => void;
+      let allowFirstPublicationCommit!: () => void;
+      const publicationReady = new Promise<void>((resolveReady) => { markFirstPublicationReady = resolveReady; });
+      const publicationMayCommit = new Promise<void>((resolveCommit) => { allowFirstPublicationCommit = resolveCommit; });
+      const publisherWaiting = db.transaction(async (tx) => {
+        const published = await policyService.publishVersionInTransaction(tx, "Revised policy version 3", adminId);
+        markFirstPublicationReady();
+        await publicationMayCommit;
+        return published;
+      });
+      try {
+        await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
+        assert.equal((await policyService.current()).versionId, current.versionId,
+          "the publisher cannot change the pointer while an accepting checkout holds FOR SHARE");
+      } finally {
+        allowCheckoutCommit();
+      }
+      const checkoutSnapshot = await checkoutFirst;
+      await publicationReady;
+      allowFirstPublicationCommit();
+      const checkoutFirstPublication = await publisherWaiting;
+      assert.equal(checkoutSnapshot.versionId, current.versionId);
+      assert.equal(checkoutFirstPublication.version, 3);
+      assert.equal((await pool.query("select accepted_policy_version_id from orders where checkout_attempt_id=$1", [checkoutId])).rows[0]!.accepted_policy_version_id,
+        current.versionId, "checkout that locked first commits its accepted version before publication");
+
+      const beforePublishFirst = await policyService.current();
+      const publisherReady = new Promise<void>((resolveReady) => { markFirstPublicationReady = resolveReady; });
+      const publisherCanCommit = new Promise<void>((resolveCommit) => { allowFirstPublicationCommit = resolveCommit; });
+      const publisherFirst = db.transaction(async (tx) => {
+        const published = await policyService.publishVersionInTransaction(tx, "Revised policy version 4", adminId);
+        markFirstPublicationReady();
+        await publisherCanCommit;
+        return published;
+      });
+      await publisherReady;
+      const staleCheckoutId = await makePolicyCheckout();
+      const staleCheckout = db.transaction(async (tx) => {
+        const accepted = await policyService.validateCheckoutAcceptance(tx, {
+          acceptedPolicyVersionId: beforePublishFirst.versionId,
+          policyAccepted: true,
+        });
+        await insertPolicyOrder(tx, staleCheckoutId, accepted);
+      });
+      try {
+        await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for share");
+      } finally {
+        allowFirstPublicationCommit();
+      }
+      const fourthPolicy = await publisherFirst;
+      await assert.rejects(staleCheckout, (error: unknown) => statusCode(error) === 409 &&
+        JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes(fourthPolicy.versionId),
+      "checkout waiting behind publication must reject its stale version");
+      assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [staleCheckoutId])).rows[0]!.count), 0,
+        "stale checkout cannot persist an order");
+
+      await assert.rejects(db.transaction(async (tx) => {
+        await policyService.publishVersionInTransaction(tx, "Rolled back policy version", adminId);
+        throw new Error("rollback policy publication");
+      }), /rollback policy publication/);
+      assert.equal((await policyService.current()).versionId, fourthPolicy.versionId,
+        "failed publication rolls back the active pointer");
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 4,
+        "failed publication leaves no phantom history row");
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), 8,
+        "publication and activation audit history is append-only and complete");
     });
   });
 });
