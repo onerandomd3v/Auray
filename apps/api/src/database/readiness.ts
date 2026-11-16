@@ -1,5 +1,5 @@
-import { Inject, Injectable, OnModuleDestroy } from "@nestjs/common";
-import { Pool } from "pg";
+import { Inject, Injectable } from "@nestjs/common";
+import { Pool, type QueryConfig } from "pg";
 
 export const DATABASE_POOL = Symbol("DATABASE_POOL");
 export const READINESS_TIMEOUT_MS = 1_000;
@@ -24,14 +24,6 @@ export function attachDatabasePoolErrorHandler(
   });
 }
 
-export function createReadinessPool(): Pool | undefined {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) return undefined;
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: 1_000, query_timeout: 1_000 });
-  attachDatabasePoolErrorHandler(pool);
-  return pool;
-}
-
 export async function runReadinessQuery(query: () => Promise<unknown>, timeoutMs = READINESS_TIMEOUT_MS): Promise<boolean> {
   let timeout: NodeJS.Timeout | undefined;
   try {
@@ -50,15 +42,13 @@ export async function runReadinessQuery(query: () => Promise<unknown>, timeoutMs
 }
 
 @Injectable()
-export class DatabaseReadinessService implements OnModuleDestroy {
+export class DatabaseReadinessService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
   async isReady(): Promise<boolean> {
     if (!this.pool) return false;
-    return runReadinessQuery(() => this.pool!.query("select 1"));
+    const probe = { text: "select 1", query_timeout: READINESS_TIMEOUT_MS } as QueryConfig & { query_timeout: number };
+    return runReadinessQuery(() => this.pool!.query(probe));
   }
 
-  async onModuleDestroy(): Promise<void> {
-    await this.pool?.end();
-  }
 }

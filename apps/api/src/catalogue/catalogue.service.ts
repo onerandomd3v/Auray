@@ -1,0 +1,286 @@
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, InternalServerErrorException } from "@nestjs/common";
+import { sql, type SQL } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { DATABASE, type Database } from "../database/database.module.js";
+
+type Row = Record<string, unknown>;
+const SAFE_MAX = Number.MAX_SAFE_INTEGER;
+export const PRODUCT_CURSOR_MAX_LENGTH = 16_384;
+
+@Injectable()
+export class CatalogueService {
+  constructor(@Inject(DATABASE) private readonly database: Database | undefined) {}
+
+  private db(): Database {
+    if (!this.database) throw new InternalServerErrorException();
+    return this.database;
+  }
+
+  private async execute(executor: Pick<Database,"execute">, text: string, values: unknown[] = []): Promise<Row[]> {
+    return (await executor.execute(bindSql(text,values))).rows as Row[];
+  }
+
+  private async one(text: string, values: unknown[] = []): Promise<Row | undefined> {
+    return (await this.execute(this.db(),text,values))[0];
+  }
+
+  private async rows(text: string, values: unknown[] = []): Promise<Row[]> {
+    return this.execute(this.db(),text,values);
+  }
+
+  async categoriesPublic(query: Record<string,string>): Promise<{data:Row[];nextCursor:string|null}> {
+    for (const key of Object.keys(query)) if (!["limit","cursor"].includes(key)) throw new BadRequestException();
+    const limit=query.limit===undefined?24:parseLimit(query.limit);
+    if(!Number.isInteger(limit)||limit<1||limit>100) throw new BadRequestException();
+    let cursor:{sortOrder:number;slug:string}|undefined;
+    if(Object.hasOwn(query,"cursor")) { if(!query.cursor||query.cursor.includes("\0")||query.cursor.length>512||!/^[A-Za-z0-9_-]+$/.test(query.cursor)) throw new BadRequestException(); try { const raw=Buffer.from(query.cursor,"base64url"); if(raw.toString("base64url")!==query.cursor) throw new Error(); cursor=JSON.parse(raw.toString("utf8")) as {sortOrder:number;slug:string}; } catch { throw new BadRequestException(); } if(!cursor||Object.keys(cursor).sort().join(",")!=="slug,sortOrder"||!Number.isInteger(cursor.sortOrder)||cursor.sortOrder < -2_147_483_648||cursor.sortOrder>2_147_483_647||typeof cursor.slug!=="string"||!isSlug(cursor.slug,160)) throw new BadRequestException(); }
+    const rows=await this.rows(`select c.slug,c.name,c.description,case when p.is_active=true then p.slug else null end as "parentSlug",c.sort_order as "sortOrder" from product_categories c
+      left join product_categories p on p.id=c.parent_id where c.is_active=true and ($1::integer is null or (c.sort_order,c.slug)>($1,$2)) order by c.sort_order,c.slug limit $3`,[cursor?.sortOrder??null,cursor?.slug??null,limit+1]);
+    const more=rows.length>limit; const data=rows.slice(0,limit).map((category)=>({slug:category.slug,name:category.name,description:category.description,parentSlug:category.parentSlug}));
+    const last=rows[Math.min(limit,rows.length)-1];
+    return {data,nextCursor:more&&last?Buffer.from(JSON.stringify({sortOrder:last.sortOrder,slug:last.slug})).toString("base64url"):null};
+  }
+
+  async productPublic(slug: string): Promise<Row> {
+    if(slug.length>180||! /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new NotFoundException();
+    const product = await this.one(`select p.id,p.slug,p.name,p.description,c.slug as category_slug,c.name as category_name,
+      c.description as category_description,case when pc.is_active=true then pc.slug else null end as parent_slug
+      from products p join product_categories c on c.id=p.category_id left join product_categories pc on pc.id=c.parent_id
+      where p.slug=$1 and p.status='published' and c.is_active=true`, [slug]);
+    if (!product) throw new NotFoundException();
+    return (await this.projectProducts([product]))[0]!;
+  }
+
+  private async projectProducts(products: Row[]): Promise<Row[]> {
+    if(!products.length) return [];
+    const ids=products.map((p)=>p.id);
+    const [images,variants]=await Promise.all([
+      this.rows(`select product_id,public_url as url,alt_text as "altText",sort_order as position from product_media where product_id=any($1::uuid[]) order by product_id,sort_order,id`,[ids]),
+      this.rows(`select v.product_id,v.id,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as price,
+        coalesce(s.on_hand,0)>coalesce(s.reserved,0) as available from product_variants v left join variant_stock s on s.variant_id=v.id
+        where v.product_id=any($1::uuid[]) and v.is_active=true order by v.product_id,v.size,v.color,v.id`,[ids]),
+    ]);
+    const byProductImages=new Map<string,Row[]>(); const byProductVariants=new Map<string,Row[]>();
+    for(const image of images) { const key=String(image.product_id); const list=byProductImages.get(key)??[]; list.push(image); byProductImages.set(key,list); }
+    for(const variant of variants) { const key=String(variant.product_id); const list=byProductVariants.get(key)??[]; list.push(variant); byProductVariants.set(key,list); }
+    return products.map((p)=>({
+      slug:p.slug,name:p.name,description:p.description,
+      category:{slug:p.category_slug,name:p.category_name,description:p.category_description,parentSlug:p.parent_slug},
+      images:(byProductImages.get(String(p.id))??[]).map((i)=>({url:i.url,altText:i.altText,position:i.position})),
+      variants:(byProductVariants.get(String(p.id))??[]).map((v)=>{
+        const price=BigInt(String(v.price)); if(price<0n||price>BigInt(SAFE_MAX)) throw new InternalServerErrorException();
+        return {id:v.id,size:v.size,color:v.color,...(v.colorCode?{colorCode:v.colorCode}:{}),price:{amountKobo:Number(price),currency:"NGN"},availability:{status:v.available?"in_stock":"out_of_stock"}};
+      }),
+    }));
+  }
+
+  async productsPublic(query: Record<string, string>): Promise<{ data: Row[]; nextCursor: string | null }> {
+    const limit = query.limit === undefined ? 24 : parseLimit(query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException();
+    for (const key of Object.keys(query)) if (!["limit", "cursor", "q", "category", "size", "color", "inStock", "sort"].includes(key)) throw new BadRequestException();
+    const normalizedQuery=(query.q??"").trim();
+    const requestedSort = query.sort ?? (normalizedQuery ? "relevance" : "newest");
+    const sort = requestedSort === "relevance" && !normalizedQuery ? "newest" : requestedSort;
+    if (!["relevance", "newest", "price_asc", "price_desc", "name_asc"].includes(sort)) throw new BadRequestException();
+    if ((query.q?.length??0)>120||(query.category?.length??0)>160||(query.size?.length??0)>80||(query.color?.length??0)>100||(query.cursor?.length??0)>PRODUCT_CURSOR_MAX_LENGTH) throw new BadRequestException();
+    if([query.q,query.category,query.size,query.color].some((value)=>value?.includes("\0"))||(query.category!==undefined&&!isSlug(query.category,160))) throw new BadRequestException();
+    if (query.inStock !== undefined && query.inStock !== "true" && query.inStock !== "false") throw new BadRequestException();
+    const normalized={sort,q:normalizedQuery,category:query.category??null,size:query.size??null,color:query.color??null,inStock:query.inStock??null};
+    const fingerprint=filterHash(normalized);
+    const ranked=sort==="relevance"&&normalized.q!=="";
+    let cursor: Record<string,unknown>|undefined;
+    if(Object.hasOwn(query,"cursor")) {
+      const encoded=query.cursor!;
+      if(!encoded||encoded.includes("\0")||encoded.length>PRODUCT_CURSOR_MAX_LENGTH||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
+      try { const raw=Buffer.from(encoded,"base64url"); if(raw.toString("base64url")!==encoded) throw new Error(); cursor=JSON.parse(raw.toString("utf8")) as Record<string,unknown>; } catch { throw new BadRequestException(); }
+      const cursorKeys=sort==="newest"?"filterHash,publishedAt,slug,sort":ranked?"filterHash,publishedAt,rank,slug,sort":sort==="name_asc"?"filterHash,normalizedName,slug,sort":sort.startsWith("price_")?(cursor?.priceNull===true?"filterHash,priceNull,slug,sort":"filterHash,minPrice,priceNull,slug,sort"):"";
+      const commonInvalid=!cursor||Object.keys(cursor).sort().join(",")!==cursorKeys||cursor.sort!==sort||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180);
+      const timestampInvalid=(sort==="newest"||ranked)&&(
+        typeof cursor?.publishedAt!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(cursor.publishedAt)||Number.isNaN(Date.parse(cursor.publishedAt))
+      );
+      const rankInvalid=ranked&&(!Number.isInteger(cursor?.rank)||(cursor!.rank as number)<0||(cursor!.rank as number)>3);
+      const nameInvalid=sort==="name_asc"&&(typeof cursor?.normalizedName!=="string"||cursor.normalizedName.length>240);
+      const priceInvalid=sort.startsWith("price_")&&(
+        typeof cursor?.priceNull!=="boolean"||
+        (cursor?.priceNull===true?Object.hasOwn(cursor,"minPrice"):typeof cursor?.minPrice!=="string"||!/^\d{1,16}$/.test(cursor.minPrice))
+      );
+      if(commonInvalid||timestampInvalid||rankInvalid||nameInvalid||priceInvalid) throw new BadRequestException();
+    }
+    const baseParams:unknown[]=[normalized.q,normalized.category,normalized.size,normalized.color,query.inStock===undefined?null:query.inStock==="true"];
+    const candidatesSql=`with candidates as (
+      select p.id,p.slug,p.name,p.description,coalesce(p.published_at,p.created_at) as published_sort_at,
+        to_char(coalesce(p.published_at,p.created_at) at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_published_at,
+        c.slug as category_slug,c.name as category_name,c.description as category_description,
+        case when pc.is_active=true then pc.slug else null end as parent_slug,
+        min(v.price_kobo) as min_price,(min(v.price_kobo) is null) as price_null,lower(btrim(p.name)) as normalized_name,
+        case when lower(btrim(p.name))=lower($1) then 0 when left(lower(btrim(p.name)),char_length(lower($1)))=lower($1) then 1 when position(lower($1) in lower(btrim(p.name)))>0 then 2 else 3 end as rank
+      from products p join product_categories c on c.id=p.category_id left join product_categories pc on pc.id=c.parent_id
+      left join product_variants v on v.product_id=p.id and v.is_active=true
+      where p.status='published' and c.is_active=true and ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::text is null or c.slug=$2)
+       and (($3::text is null and $4::text is null and $5::boolean is null) or exists(select 1 from product_variants x left join variant_stock xs on xs.variant_id=x.id where x.product_id=p.id and x.is_active=true and ($3::text is null or x.size=$3) and ($4::text is null or x.color=$4) and ($5::boolean is null or (coalesce(xs.on_hand,0)>coalesce(xs.reserved,0))=$5)))
+      group by p.id,c.id,pc.id
+    )`;
+    const params:unknown[]=[...baseParams];
+    const where:string[]=[];
+    const cursorVal=(value:unknown)=>{params.push(value);return `$${params.length}`;};
+    if(cursor) {
+      const slug=cursorVal(cursor.slug);
+      if(sort==="newest") {
+        const ts=cursorVal(cursor.publishedAt);
+        where.push(`(candidates.published_sort_at<${ts}::timestamptz or (candidates.published_sort_at=${ts}::timestamptz and candidates.slug>${slug}))`);
+      } else if(ranked) {
+        const rank=cursorVal(cursor.rank); const ts=cursorVal(cursor.publishedAt);
+        where.push(`(candidates.rank>${rank} or (candidates.rank=${rank} and (candidates.published_sort_at<${ts}::timestamptz or (candidates.published_sort_at=${ts}::timestamptz and candidates.slug>${slug}))))`);
+      } else if(sort==="name_asc") {
+        const name=cursorVal(cursor.normalizedName);where.push(`(candidates.normalized_name>${name} or (candidates.normalized_name=${name} and candidates.slug>${slug}))`);
+      } else {
+        const bucket=cursorVal(cursor.priceNull);
+        if(cursor.priceNull===true) where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and candidates.slug>${slug}))`);
+        else {const price=cursorVal(cursor.minPrice);const cmp=sort==="price_asc"?">":"<";where.push(`(candidates.price_null>${bucket} or (candidates.price_null=${bucket} and (candidates.min_price ${cmp} ${price} or (candidates.min_price=${price} and candidates.slug>${slug}))))`);}
+      }
+    }
+    const limitParam=cursorVal(limit+1);
+    const order=ranked?"rank asc,published_sort_at desc,slug asc":sort==="newest"||sort==="relevance"?"published_sort_at desc,slug asc":sort==="name_asc"?"normalized_name asc,slug asc":`price_null asc,min_price ${sort==="price_desc"?"desc":"asc"} nulls last,slug asc`;
+    const outer=where.length?`where ${where.join(" and ")}`:"";
+    const result=await this.rows(`${candidatesSql} select * from candidates ${outer} order by ${order} limit ${limitParam}`,params);
+    const more=result.length>limit; const selected=result.slice(0,limit); const data=await this.projectProducts(selected);
+    const last=selected.at(-1); let nextCursor:string|null=null;
+    if(more&&last) {
+      const payload:Record<string,unknown>={sort,filterHash:fingerprint,slug:last.slug};
+      if(sort==="newest") payload.publishedAt=last.cursor_published_at;
+      else if(ranked) { payload.rank=last.rank; payload.publishedAt=last.cursor_published_at; }
+      else if(sort==="name_asc") payload.normalizedName=last.normalized_name;
+      else { payload.priceNull=last.price_null; if(last.price_null!==true) payload.minPrice=String(last.min_price); }
+      nextCursor=Buffer.from(JSON.stringify(payload)).toString("base64url");
+    }
+    return {data,nextCursor};
+  }
+
+  async adminCategoryCreate(b: Row): Promise<Row> {
+    const parentId = b.parentId ?? null;
+    if (parentId !== null) requireUuid(parentId);
+    const name = requiredText(b.name, 160); const slug = requiredSlug(b.slug,160);
+    try { return await this.one(`insert into product_categories(name,slug,description,parent_id,sort_order,is_active) values($1,$2,$3,$4,$5,$6) returning id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"`, [name,slug,optionalText(b.description),parentId,int4(b.sortOrder ?? 0),bool(b.isActive ?? true)]) as Row; }
+    catch(e) { return this.mapWriteError(e); }
+  }
+  async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories order by sort_order,slug`); }
+  async adminCategory(id: string): Promise<Row> { requireUuid(id); const x=await this.one(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
+  async adminCategoryUpdate(id: string,b: Row): Promise<Row> {
+    requireUuid(id);
+    try { return await this.db().transaction(async(tx)=>{
+      await this.execute(tx,"select pg_advisory_xact_lock(738192)");
+      const current=(await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1 for update`,[id]))[0];
+      if(!current) throw new NotFoundException();
+      const parentId=b.parentId===undefined?current.parentId:b.parentId;
+      if(parentId!==null&&parentId!==undefined) requireUuid(parentId);
+      if(parentId===id) throw new BadRequestException();
+      if(parentId) {
+        const ancestor=await this.execute(tx,`with recursive tree as(select id,parent_id from product_categories where id=$1 union all select c.id,c.parent_id from product_categories c join tree t on c.id=t.parent_id) select 1 from tree where id=$2`,[parentId,id]);
+        if(ancestor.length) throw new BadRequestException();
+      }
+      const fields: string[]=[]; const values: unknown[]=[id];
+      const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);};
+      if(b.name!==undefined) put("name",requiredText(b.name,160));
+      if(b.slug!==undefined) put("slug",requiredSlug(b.slug,160));
+      if(b.description!==undefined) put("description",optionalText(b.description));
+      if(b.parentId!==undefined) put("parent_id",parentId);
+      if(b.sortOrder!==undefined) put("sort_order",int4(b.sortOrder));
+      if(b.isActive!==undefined) put("is_active",bool(b.isActive));
+      if(fields.length) await this.execute(tx,`update product_categories set ${fields.join(",")},updated_at=now() where id=$1`,values);
+      return (await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]))[0]!;
+    }); } catch(e) { return this.mapWriteError(e); }
+  }
+  async adminProductCreate(b:Row):Promise<Row> { try { const x=await this.one(`insert into products(category_id,slug,name,description) values($1,$2,$3,$4) returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[requireUuid(b.categoryId),requiredSlug(b.slug,180),requiredText(b.name,240),optionalText(b.description)]); return x!; } catch(e) { return this.mapWriteError(e); } }
+  async adminProducts(query:Record<string,string>):Promise<{data:Row[];nextCursor:string|null}> {
+    const limit=query.limit===undefined?24:parseLimit(query.limit);
+    if(limit>100) throw new BadRequestException();
+    for(const key of Object.keys(query)) if(!["limit","cursor","q","categoryId","status"].includes(key)) throw new BadRequestException();
+    if((query.q?.length??0)>120||query.q?.includes("\0")) throw new BadRequestException();
+    if(query.categoryId!==undefined) requireUuid(query.categoryId);
+    if(query.status!==undefined&&!["draft","published","archived"].includes(query.status)) throw new BadRequestException();
+    const filters={q:(query.q??"").trim(),categoryId:query.categoryId??null,status:query.status??null};
+    const fingerprint=filterHash(filters);
+    let cursor:{slug:string;filterHash:string}|undefined;
+    if(Object.hasOwn(query,"cursor")) {
+      const encoded=query.cursor!;
+      if(!encoded||encoded.includes("\0")||encoded.length>512||!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new BadRequestException();
+      try { const raw=Buffer.from(encoded,"base64url");if(raw.toString("base64url")!==encoded) throw new Error();cursor=JSON.parse(raw.toString("utf8")) as {slug:string;filterHash:string}; } catch { throw new BadRequestException(); }
+      if(!cursor||Object.keys(cursor).sort().join(",")!=="filterHash,slug"||cursor.filterHash!==fingerprint||typeof cursor.slug!=="string"||!isSlug(cursor.slug,180)) throw new BadRequestException();
+    }
+    const params:unknown[]=[filters.q,filters.categoryId,filters.status];
+    let after="";
+    if(cursor) {
+      params.push(cursor.slug);
+      const anchor=(await this.one(`select created_at::text as created_at from products p where p.slug=$4 and ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3)`,params));
+      if(!anchor) throw new BadRequestException();
+      params.push(anchor.created_at);
+      after=`and (p.created_at<$${params.length}::timestamptz or (p.created_at=$${params.length}::timestamptz and p.slug>$4))`;
+    }
+    params.push(limit+1);
+    const rows=await this.rows(`select p.id,p.category_id as "categoryId",p.slug,p.name,p.description,p.status,p.published_at as "publishedAt",p.archived_at as "archivedAt",p.created_at::text as cursor_created_at from products p where ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3) ${after} order by p.created_at desc,p.slug asc limit $${params.length}`,params);
+    const more=rows.length>limit;const data=rows.slice(0,limit).map((row)=>({id:row.id,categoryId:row.categoryId,slug:row.slug,name:row.name,description:row.description,status:row.status,publishedAt:row.publishedAt,archivedAt:row.archivedAt}));
+    const last=rows[Math.min(limit,rows.length)-1];
+    return {data,nextCursor:more&&last?Buffer.from(JSON.stringify({filterHash:fingerprint,slug:last.slug})).toString("base64url"):null};
+  }
+  async adminProduct(id:string):Promise<Row> { requireUuid(id); const x=await this.one(`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
+  async adminProductUpdate(id:string,b:Row):Promise<Row> { requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) put("category_id",requireUuid(b.categoryId)); if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) { await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); return (await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]))[0]!; } return c; }); } catch(e) { return this.mapWriteError(e); } }
+  async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
+  async adminVariants(productId:string):Promise<Row[]> { await this.adminProduct(productId); return this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 order by v.sku`,[productId]); }
+  async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
+  async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=await this.execute(tx,"select id from products where id=$1 for update",[productId]); if(!p.length) throw new NotFoundException(); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapWriteError(e);} }
+  async adminVariantUpdate(id:string,b:Row):Promise<Row> {
+    requireUuid(id);
+    try { return await this.db().transaction(async(tx)=>{
+      const c=(await this.execute(tx,`select * from product_variants where id=$1 for update`,[id]))[0];
+      if(!c) throw new NotFoundException();
+      const stock=(await this.execute(tx,`select on_hand,reserved from variant_stock where variant_id=$1 for update`,[id]))[0];
+      if(!stock) {
+        const activeReservation=await this.execute(tx,`select 1 from stock_reservations where variant_id=$1 and status='active' limit 1`,[id]);
+        if(activeReservation.length) throw new ConflictException();
+      }
+      const reserved=Number(stock?.reserved??0); const currentOnHand=Number(stock?.on_hand??0);
+      const onHand=b.onHand===undefined?currentOnHand:int4(b.onHand);
+      if(onHand<0) throw new BadRequestException();
+      if(onHand<reserved) throw new ConflictException();
+      if(reserved>0&&["sku","size","color","colorCode","priceKobo","isActive"].some((key)=>b[key]!==undefined)) throw new ConflictException();
+      const price=b.priceKobo===undefined?String(c.price_kobo):money(b.priceKobo);
+      if(BigInt(price)>BigInt(SAFE_MAX)) throw new BadRequestException();
+      const v=(await this.execute(tx,`update product_variants set sku=$2,size=$3,color=$4,color_code=$5,price_kobo=$6,is_active=$7,updated_at=now() where id=$1 returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[id,b.sku===undefined?c.sku:requiredText(b.sku,100),b.size===undefined?c.size:requiredText(b.size,80),b.color===undefined?c.color:requiredText(b.color,100),b.colorCode===undefined?c.color_code:optionalText(b.colorCode,16),price,b.isActive===undefined?c.is_active:bool(b.isActive)]))[0]!;
+      if(stock) await this.execute(tx,"update variant_stock set on_hand=$2,updated_at=now() where variant_id=$1",[id,onHand]);
+      else await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,$2,0)",[id,onHand]);
+      return {...v,onHand};
+    }); } catch(e){return this.mapWriteError(e);} }
+  private mapWriteError(e:unknown):never { const code=postgresCode(e); if(code==="23505") throw new ConflictException(); if(code==="23503"||code==="22P02") throw new BadRequestException(); if(e instanceof BadRequestException||e instanceof NotFoundException||e instanceof ConflictException) throw e; throw e; }
+}
+
+function requiredText(v:unknown,max:number):string { if(typeof v!=="string"||!v.trim()||v.length>max||v.includes("\0")) throw new BadRequestException(); return v.trim(); }
+function optionalText(v:unknown,max=Number.MAX_SAFE_INTEGER):string|null { if(v===undefined||v===null) return null; if(typeof v!=="string"||v.length>max||v.includes("\0")) throw new BadRequestException(); return v; }
+function integer(v:unknown):number { if(!Number.isSafeInteger(v)) throw new BadRequestException(); return v as number; }
+function int4(v:unknown):number { const n=integer(v); if(n< -2_147_483_648||n>2_147_483_647) throw new BadRequestException(); return n; }
+function bool(v:unknown):boolean { if(typeof v!=="boolean") throw new BadRequestException(); return v; }
+function money(v:unknown):string { const n=integer(v); if(n<0) throw new BadRequestException(); return String(n); }
+function requireUuid(v:unknown):string { if(typeof v!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)) throw new BadRequestException(); return v; }
+function isSlug(value:string,max:number):boolean { return value.length<=max&&/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value); }
+function requiredSlug(value:unknown,max:number):string { if(typeof value!=="string"||!isSlug(value,max)) throw new BadRequestException(); return value; }
+function parseLimit(value:string):number { if(!/^(?:[1-9][0-9]{0,2})$/.test(value)) throw new BadRequestException(); return Number(value); }
+function filterHash(value:unknown):string { return createHash("sha256").update(JSON.stringify(value)).digest().subarray(0,16).toString("base64url"); }
+function bindSql(text:string,values:unknown[]):SQL {
+  const result=sql.empty(); const pattern=/\$(\d+)/g; let previous=0; let match:RegExpExecArray|null;
+  while((match=pattern.exec(text))!==null) {
+    result.append(sql.raw(text.slice(previous,match.index)));
+    const value=values[Number(match[1])-1];
+    if(value===undefined) throw new Error("Catalogue SQL parameter is missing.");
+    result.append(sql`${sql.param(value)}`); previous=match.index+match[0].length;
+  }
+  result.append(sql.raw(text.slice(previous)));
+  return result;
+}
+function postgresCode(error:unknown):unknown {
+  const visited=new Set<object>(); let current:unknown=error;
+  while(typeof current==="object"&&current!==null&&!visited.has(current)) {
+    visited.add(current);
+    if("code" in current&&typeof (current as {code?:unknown}).code==="string") return (current as {code:string}).code;
+    current=(current as {cause?:unknown}).cause;
+  }
+  return undefined;
+}

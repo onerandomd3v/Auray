@@ -1,12 +1,10 @@
 import { Module } from "@nestjs/common";
 import { AppController } from "./app.controller.js";
-import { DATABASE_POOL, DatabaseReadinessService, createReadinessPool } from "./database/readiness.js";
+import { DatabaseModule } from "./database/database.module.js";
+import { CatalogueModule } from "./catalogue/catalogue.module.js";
 
 @Module({
+  imports: [DatabaseModule, CatalogueModule],
   controllers: [AppController],
-  providers: [
-    { provide: DATABASE_POOL, useFactory: createReadinessPool },
-    DatabaseReadinessService,
-  ],
 })
 export class AppModule {}
