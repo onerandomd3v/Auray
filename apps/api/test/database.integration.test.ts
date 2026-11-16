@@ -156,6 +156,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const productPage2 = await catalogue.productsPublic({ limit: "1", sort: "price_asc", cursor: productPage1.nextCursor! });
   assert.equal(productPage2.data[0]!.slug,"test-product",
     "price pagination continues from the observed boundary after its product price changes");
+  assert.equal((await catalogue.productsPublic({ size: "M", color: "Blue", inStock: "true" })).data.length, 0,
+    "size, color and availability filters must match the same active variant");
+  const visibleProduct = await catalogue.productPublic("test-product");
+  assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "in_stock"), true);
+  assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "out_of_stock"), true);
+  assert.equal((visibleProduct.variants as Array<{id:string;availability:{status:string}}>).find((v)=>v.id===emptyVariant.id)?.availability.status,"out_of_stock");
   const stockPage1=await catalogue.productsPublic({limit:"1",sort:"newest",inStock:"true"});
   assert.ok(stockPage1.nextCursor);
   const stockBoundarySlug=stockPage1.data[0]!.slug;
@@ -165,12 +171,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.ok(stockPage2.data.length>0);
   assert.notEqual(stockBoundarySlug,stockPage2.data[0]!.slug,
     "availability pagination continues after the boundary product sells out");
-  assert.equal((await catalogue.productsPublic({ size: "M", color: "Blue", inStock: "true" })).data.length, 0,
-    "size, color and availability filters must match the same active variant");
-  const visibleProduct = await catalogue.productPublic("test-product");
-  assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "in_stock"), true);
-  assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "out_of_stock"), true);
-  assert.equal((visibleProduct.variants as Array<{id:string;availability:{status:string}}>).find((v)=>v.id===emptyVariant.id)?.availability.status,"out_of_stock");
   await pool.query("insert into products(category_id,slug,name,status,published_at) values($1,'published-without-variants','Published without variants','published',now())", [categoryRows[0]!.id]);
   assert.deepEqual((await catalogue.productPublic("published-without-variants")).variants, []);
   assert.equal((await catalogue.productsPublic({ q: "Published without variants" })).data[0]?.slug, "published-without-variants",
