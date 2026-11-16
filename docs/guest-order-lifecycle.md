@@ -6,7 +6,7 @@ This document records the backend transaction and security boundaries for COD-39
 
 `POST /v1/checkouts/preview` reads current variant prices and requested-quantity availability in one PostgreSQL statement. It does not reserve stock. A preview may become stale before checkout.
 
-`POST /v1/checkouts` uses one `READ COMMITTED` transaction for the checkout attempt, policy snapshot, authoritative catalogue reads, order, item snapshots, stock reservations, initial payment state, guest token, and audit events. No provider or other network call runs inside the transaction. The lock order is:
+`POST /v1/checkouts` uses one `READ COMMITTED` transaction for the checkout attempt, policy snapshot, authoritative catalogue reads, order, item snapshots, stock reservations, initial payment state, guest token, transactional order-notification outbox row, and audit events. No provider or other network call runs inside the transaction. The lock order is:
 
 1. Transaction advisory lock keyed by a domain-separated hash of the idempotency key.
 2. COD-390 checkout-attempt row lock.
@@ -14,7 +14,7 @@ This document records the backend transaction and security boundaries for COD-39
 4. Published product rows, active category rows, and active variant rows in UUID order.
 5. Variant stock rows in UUID order.
 
-Catalogue locks are held while prices, names, SKUs, sizes and colors are snapshotted. Stock is checked and reserved by `InventoryReservationService.reserveInTransaction`, which links reservations to the newly inserted order. If any write or audit action fails, PostgreSQL rolls back the order, payment state, token, reservations, stock balance changes, and idempotency claim together.
+Catalogue locks are held while prices, names, SKUs, sizes and colors are snapshotted. Stock is checked and reserved by `InventoryReservationService.reserveInTransaction`, which links reservations to the newly inserted order. The order-created notification is enqueued with a stable order-derived idempotency key; SendByte delivery remains asynchronous and is not part of checkout. If any write or audit action fails, PostgreSQL rolls back the order, payment state, token, outbox row, reservations, stock balance changes, and idempotency claim together.
 
 All amounts are integer NGN kobo. Line and cart totals use `bigint` and must fit the OpenAPI safe-integer range before they are serialized or stored. Client prices, totals, stock claims, provider data, and payment state are not accepted.
 
@@ -23,6 +23,10 @@ All amounts are integer NGN kobo. Line and cart totals use `bigint` and must fit
 The transaction-scoped advisory lock returns `409 CHECKOUT_ALREADY_IN_PROGRESS` for an overlapping request that has not committed yet. The unique `checkout_attempts.idempotency_key` remains the durable database guard. Once an order exists, replay returns only the order reference and support recovery marker. The current schema has no canonical request fingerprint, so a valid changed body with a used key receives the same minimal replay; this implementation does not add a fingerprint migration or change that contract.
 
 COD-395 persists the order as `pending_payment` and an initial payment attempt/event as `created`. It does not contact Bachs, return a checkout URL, or mark an order paid. COD-396 owns provider initiation, verified reconciliation, payment-state changes, and stock consumption after confirmed payment. Delivery quotes and delivery payment remain outside website payment collection.
+
+Before the order transaction, the API enforces a shared PostgreSQL fixed-window limit of 10 checkout requests per client IP per UTC minute. It hashes the source address before storage, prunes old counters, and returns `429 RATE_LIMITED` with `Retry-After` when exceeded. It uses `CF-Connecting-IP` on the protected Cloudflare path and the socket address for direct/local requests; do not trust arbitrary `X-Forwarded-For` values.
+
+The client-provided API hostname is not selected in this repository, so its Cloudflare zone rule is a deployment prerequisite rather than a change in this PR. Before public launch, configure a matching or stricter Cloudflare WAF rule for `POST /v1/checkouts`, with a custom `429` JSON response, and restrict origin access to Cloudflare/Caddy. Cloudflare's rate-limit custom response supports the status, content type, and body; add a response-header rule for `Retry-After` if the client contract requires that header on edge-generated responses. See [Cloudflare rate limiting parameters](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/). This edge rule complements the API-side counter and rejects excess requests before they reach PostgreSQL.
 
 ## Guest access and recovery
 
@@ -36,4 +40,4 @@ Contact and delivery corrections use an explicit field allowlist, lock the order
 
 ## Verification
 
-The API integration suite applies Drizzle migrations twice to an isolated local PostgreSQL database named `auray_test`. It checks reservation concurrency, duplicate checkout keys, competing last-stock checkouts, both checkout/policy publication commit orders, catalogue price update serialization, rollback after token insertion, token expiry/rotation/revocation, private projections, and authorized recovery/corrections. Never point this suite at production or shared development data.
+The API integration suite applies Drizzle migrations twice to an isolated local PostgreSQL database named `auray_test`. It checks rate-limit counters, notification outbox atomicity, reservation concurrency, duplicate checkout keys, competing last-stock checkouts, both checkout/policy publication commit orders, catalogue price update serialization, rollback after token insertion, token expiry/rotation/revocation, private projections, and authorized recovery/corrections. Never point this suite at production or shared development data.

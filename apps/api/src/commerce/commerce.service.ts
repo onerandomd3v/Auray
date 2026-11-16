@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { sql, type SQL } from "drizzle-orm";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
@@ -16,6 +17,7 @@ import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } fro
 const MAX_CART_LINES = 50;
 const MONEY_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 const RETRYABLE_POSTGRES_CODES = new Set(["40001", "40P01", "55P03"]);
+const CHECKOUT_RATE_LIMIT = 10;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_REFERENCE_PATTERN = /^[A-Za-z0-9-]{1,40}$/;
 
@@ -100,6 +102,31 @@ export class CommerceService {
     @Inject(PolicyService) private readonly policies: PolicyService,
     @Inject(DENY_ORDER_OPERATOR_AUTHORIZER) private readonly operatorAuthorizer: OrderOperatorAuthorizer,
   ) {}
+
+  /** Cross-process fixed-window abuse limit; identity is hashed and rows expire after two minutes. */
+  async consumeCheckoutRateLimit(clientAddress: string): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+    const normalizedAddress = canonicalIpAddress(clientAddress);
+    const row = first(await this.query<{ requestCount: number; retryAfterSeconds: number }>(this.databaseOrThrow(),
+      `with time_window as (
+         select date_bin(interval '1 minute',statement_timestamp(),timestamptz '2000-01-01 00:00:00+00') as starts_at,
+                greatest(1,ceil(extract(epoch from date_bin(interval '1 minute',statement_timestamp(),timestamptz '2000-01-01 00:00:00+00') + interval '1 minute' - statement_timestamp()))::int) as retry_after
+       ), expired as (
+         delete from checkout_rate_limits
+         where window_started_at < date_bin(interval '1 minute',statement_timestamp(),timestamptz '2000-01-01 00:00:00+00') - interval '2 minutes'
+         returning 1
+       ), counted as (
+         insert into checkout_rate_limits (client_key_hash,window_started_at,request_count)
+         select $1,(select starts_at from time_window),1
+         where (select count(*) from expired) >= 0
+         on conflict (client_key_hash,window_started_at) do update
+           set request_count=checkout_rate_limits.request_count+1
+         returning request_count
+       )
+       select counted.request_count as "requestCount",time_window.retry_after as "retryAfterSeconds"
+       from counted cross join time_window`, [sha256(normalizedAddress)]));
+    if (!row) throw new InternalServerErrorException();
+    return { allowed: row.requestCount <= CHECKOUT_RATE_LIMIT, retryAfterSeconds: row.retryAfterSeconds };
+  }
 
   /** Advisory cart repricing. It does not lock, reserve, or reveal stock counts. */
   async preview(input: readonly CartLineInput[]): Promise<Record<string, unknown>> {
@@ -228,6 +255,14 @@ export class CommerceService {
       await this.query(tx,
         `insert into payment_events (payment_attempt_id,event_type,previous_status,next_status,details)
          values ($1,'checkout_order_created',null,'created','{}'::jsonb)`, [paymentAttempt.id]);
+
+      await this.query(tx,
+        `insert into email_outbox (idempotency_key,event_type,recipient,payload)
+         values ($1,'guest_order.created',$2,$3::jsonb)`, [
+          `cod395:order-created:${order.id}`,
+          input.customer.email,
+          JSON.stringify({ orderId: order.id, orderReference, productTotalKobo: total.toString() }),
+        ]);
 
       const tokenRow = first(await this.query<{ id: string }>(tx,
         `insert into guest_order_tokens (order_id,token_hash,issued_at,expires_at)
@@ -488,8 +523,7 @@ export class CommerceService {
           return work(tx as InventoryTransaction);
         });
       } catch (error) {
-        const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : "";
-        if (!RETRYABLE_POSTGRES_CODES.has(code) || attempt === 2) throw error;
+        if (!RETRYABLE_POSTGRES_CODES.has(postgresCode(error) ?? "") || attempt === 2) throw error;
       }
     }
     throw new InternalServerErrorException();
@@ -600,10 +634,30 @@ function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+function canonicalIpAddress(value: string): string {
+  const family = isIP(value);
+  if (family === 4) return value.split(".").map((part) => String(Number(part))).join(".");
+  if (family === 6) return new URL(`http://[${value}]/`).hostname.slice(1, -1).toLowerCase();
+  throw new BadRequestException();
+}
+
 function asDate(value: Date | string): Date {
   const date = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(date.getTime())) throw new InternalServerErrorException();
   return date;
+}
+
+function postgresCode(error: unknown): string | undefined {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if ("code" in current && typeof (current as { code?: unknown }).code === "string") {
+      return (current as { code: string }).code;
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 function bindSql(text: string, values: unknown[]): SQL {

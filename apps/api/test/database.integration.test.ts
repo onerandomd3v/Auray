@@ -69,7 +69,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
   await pool.query(`TRUNCATE TABLE
-    active_policy, admin_sessions, admin_users, audit_events, checkout_attempts,
+    active_policy, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
     delivery_payment_events, delivery_quotes, email_delivery_events, email_outbox,
     guest_order_tokens, order_items, orders, payment_attempts, payment_events,
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
@@ -79,7 +79,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 27, "expected all commerce tables in public schema");
+  assert.equal(Number(tables[0]?.count), 28, "expected all commerce tables in public schema");
 
   const { rows: adminRows } = await pool.query<{ id: number }>(
     "insert into admin_users (email, password_hash) values ($1, $2) returning id",
@@ -1225,14 +1225,30 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "publication and activation audit history is append-only and complete");
     });
 
-    await t.test("guest checkout snapshots, tokens, idempotency, and recovery remain transactional", async () => {
+    await t.test("guest checkout snapshots, tokens, idempotency, and recovery remain transactional", async (t) => {
       const database = drizzle(pool, { schema: commerceSchema });
       const currentPolicy = await policyService.current();
-      const fixture = await makeFixture(`guest-${randomUUID().slice(0, 8)}`, [5, 2]);
+      const fixtureSlug = `guest-${randomUUID().slice(0, 8)}`;
+      const fixture = await makeFixture(fixtureSlug, [5, 2]);
       const auth = {
         authorize: async () => ({ actorAdminId: adminId, verificationId: randomUUID() }),
       };
       const commerce = new CommerceService(database, inventory, policyService, auth);
+      await t.test("checkout rate limits share hashed client counters in PostgreSQL", async () => {
+        const address = "203.0.113.195";
+        for (let count = 1; count <= 10; count += 1) {
+          const result = await commerce.consumeCheckoutRateLimit(address);
+          assert.equal(result.allowed, true);
+        }
+        const limited = await commerce.consumeCheckoutRateLimit(address);
+        assert.equal(limited.allowed, false);
+        assert.ok(limited.retryAfterSeconds >= 1 && limited.retryAfterSeconds <= 60);
+        const stored = (await pool.query<{ clientKeyHash: string; requestCount: number }>(
+          "select client_key_hash as \"clientKeyHash\",request_count as \"requestCount\" from checkout_rate_limits where client_key_hash=$1",
+          [createHash("sha256").update(address).digest("hex")])).rows[0]!;
+        assert.equal(stored.requestCount, 11);
+        assert.notEqual(stored.clientKeyHash, address, "rate-limit storage must not persist the raw client IP");
+      });
       const customer = {
         name: "Guest Checkout Test",
         email: `guest-${randomUUID()}@example.invalid`,
@@ -1309,6 +1325,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 2);
       assert.deepEqual((await pool.query("select status from payment_attempts where order_id=$1", [persisted.id])).rows[0], { status: "created" });
       assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id in (select id from payment_attempts where order_id=$1)", [persisted.id])).rows[0]!.count), 1);
+      const orderNotification = (await pool.query<{ idempotencyKey: string; eventType: string; recipient: string; payload: { orderId?: string; orderReference?: string; productTotalKobo?: string } }>(
+        `select idempotency_key as "idempotencyKey",event_type as "eventType",recipient,payload
+         from email_outbox where idempotency_key=$1`, [`cod395:order-created:${persisted.id}`])).rows[0]!;
+      assert.equal(orderNotification.eventType, "guest_order.created");
+      assert.equal(orderNotification.recipient, customer.email);
+      assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, productTotalKobo: "7500" });
+      assert.equal(JSON.stringify(orderNotification.payload).includes(rawToken), false,
+        "transactional notification does not persist the guest bearer token");
 
       const receipt = await commerce.guestOrder(orderReference, rawToken);
       assert.equal((receipt as { orderStatus: string }).orderStatus, "pending_payment");
@@ -1326,10 +1350,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       await catalogue.adminProductUpdate(fixture.productId, { name: "Product renamed after checkout" });
       await pool.query("update product_variants set price_kobo=9900 where id=$1", [fixture.variantIds[0]]);
       const afterProductEdit = await commerce.guestOrder(orderReference, rawToken) as {
-        items: Array<{ productName: string; unitPrice: { amountKobo: number } }>;
+        items: Array<{ productName: string; sku: string; unitPrice: { amountKobo: number } }>;
       };
-      const originalItem = afterProductEdit.items.find((item) => item.unitPrice.amountKobo === 2500)!;
-      assert.ok(originalItem, "catalogue name/price changes do not rewrite order item snapshots");
+      const originalItem = afterProductEdit.items.find((item) => item.sku === `INV-${fixtureSlug}-0`);
+      assert.ok(originalItem, "the edited variant retains its original snapshot SKU");
+      assert.equal(originalItem.unitPrice.amountKobo, 2500,
+        "catalogue price changes do not rewrite the edited order item snapshot");
       assert.match(originalItem.productName, /^Inventory guest-/);
 
       const rollbackKey = `guest-rollback-${randomUUID()}`;
@@ -1465,6 +1491,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         join orders o on o.id=t.order_id join checkout_attempts ca on ca.id=o.checkout_attempt_id where ca.idempotency_key=$1`, [key])).rows[0]!.count), 0);
       assert.equal(Number((await pool.query(`select count(*)::int as count from payment_attempts pa
         join orders o on o.id=pa.order_id join checkout_attempts ca on ca.id=o.checkout_attempt_id where ca.idempotency_key=$1`, [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from email_outbox where recipient=$1", [customer.email])).rows[0]!.count), 0);
       assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[0]])).rows[0]!.reserved), 0,
         "reservation balance is restored when a later audit insert fails");
     });

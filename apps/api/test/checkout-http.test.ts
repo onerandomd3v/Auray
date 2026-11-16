@@ -7,8 +7,10 @@ import { CommerceService } from "../src/commerce/commerce.service.js";
 import { createApiApplication } from "../src/main.js";
 
 let checkoutResult: Record<string, unknown>;
-const calls = { preview: 0, checkout: 0, guestOrder: 0 };
+const calls = { preview: 0, checkout: 0, guestOrder: 0, rateLimit: 0 };
 let previewUnavailable = false;
+let checkoutRateLimited = false;
+const rateLimitAddresses: string[] = [];
 
 const service = {
   preview: async () => {
@@ -20,6 +22,11 @@ const service = {
     return { items: [], productTotal: { amountKobo: 0, currency: "NGN" }, deliveryChargeExcluded: true, deliveryDisclosure: "Delivery is separate." };
   },
   checkout: async () => { calls.checkout += 1; return checkoutResult; },
+  consumeCheckoutRateLimit: async (address: string) => {
+    calls.rateLimit += 1;
+    rateLimitAddresses.push(address);
+    return { allowed: !checkoutRateLimited, retryAfterSeconds: 23 };
+  },
   guestOrder: async () => { calls.guestOrder += 1; throw new NotFoundException({ code: "GUEST_ORDER_NOT_FOUND" }); },
 };
 
@@ -33,7 +40,10 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   calls.preview = 0;
   calls.checkout = 0;
   calls.guestOrder = 0;
+  calls.rateLimit = 0;
+  rateLimitAddresses.length = 0;
   previewUnavailable = false;
+  checkoutRateLimited = false;
   const app = await createApiApplication(CheckoutHttpTestModule);
   await app.listen(0, "127.0.0.1");
   context.after(async () => app.close());
@@ -81,13 +91,14 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
 
   const created = await fetch(`${base}/checkouts`, {
     method: "POST",
-    headers: { "content-type": "application/json", "idempotency-key": "test-http-key" },
+    headers: { "content-type": "application/json", "idempotency-key": "test-http-key", "cf-connecting-ip": "203.0.113.10" },
     body: JSON.stringify(valid),
   });
   assert.equal(created.status, 201, await created.clone().text());
   assert.equal(created.headers.get("cache-control"), "no-store");
   assert.equal(created.headers.get("referrer-policy"), "no-referrer");
   assert.equal(calls.checkout, 1);
+  assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
 
   checkoutResult = { replay: true, orderReference: "AUR-350E8400E29B41D4A716446655440001" };
   const replay = await fetch(`${base}/checkouts`, {
@@ -109,6 +120,23 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal(untrustedPrice.headers.get("cache-control"), "no-store");
   assert.equal(untrustedPrice.headers.get("referrer-policy"), "no-referrer");
   assert.equal(calls.checkout, 2, "DTO validation rejects client prices before checkout service access");
+
+  checkoutRateLimited = true;
+  const throttled = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "rate-limited", "cf-connecting-ip": "203.0.113.11" },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.headers.get("retry-after"), "23");
+  assert.equal(throttled.headers.get("cache-control"), "no-store");
+  assert.equal(throttled.headers.get("referrer-policy"), "no-referrer");
+  const throttledProblem = await throttled.json() as { status: number; code: string };
+  assert.equal(throttledProblem.status, 429);
+  assert.equal(throttledProblem.code, "RATE_LIMITED");
+  assert.equal(calls.checkout, 2, "rate-limited requests never invoke the order transaction");
+  assert.equal(rateLimitAddresses.at(-1), "203.0.113.11");
+  checkoutRateLimited = false;
 
   const invalidJson = await fetch(`${base}/checkouts`, {
     method: "POST",

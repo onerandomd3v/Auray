@@ -5,14 +5,18 @@ import {
   Get,
   Headers,
   HttpCode,
+  HttpException,
+  HttpStatus,
   Inject,
   Param,
   Post,
+  Req,
   Res,
   ValidationPipe,
   type Type,
 } from "@nestjs/common";
 import { Type as TransformType } from "class-transformer";
+import { isIP } from "node:net";
 import {
   IsBoolean,
   IsEmail,
@@ -83,6 +87,11 @@ interface Response {
   status(code: number): this;
 }
 
+interface Request {
+  headers: Record<string, string | string[] | undefined>;
+  ip?: string;
+}
+
 function privateResponseHeaders(response: Response): void {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -103,10 +112,21 @@ export class CheckoutController {
   async checkout(
     @Headers("idempotency-key") key: string | undefined,
     @Body(bodyPipe(CheckoutRequestDto)) body: CheckoutRequestDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
     privateResponseHeaders(response);
     if (typeof key !== "string" || !/^[\x21-\x7e]{1,160}$/.test(key)) throw new BadRequestException();
+    const edgeAddress = request.headers["cf-connecting-ip"];
+    const clientAddress = typeof edgeAddress === "string" && isIP(edgeAddress) !== 0
+      ? edgeAddress
+      : request.ip;
+    if (typeof clientAddress !== "string" || isIP(clientAddress) === 0) throw new BadRequestException();
+    const rateLimit = await this.commerce.consumeCheckoutRateLimit(clientAddress);
+    if (!rateLimit.allowed) {
+      response.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
+      throw new HttpException({ code: "RATE_LIMITED" }, HttpStatus.TOO_MANY_REQUESTS);
+    }
     const result = await this.commerce.checkout(key, body);
     if (result.replay) {
       response.status(200);

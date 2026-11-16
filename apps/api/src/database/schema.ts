@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -176,6 +177,21 @@ export const checkoutAttempts = pgTable(
     check("checkout_attempts_status_check", sql`${table.status} in ('started', 'priced', 'ordered', 'expired', 'failed')`),
     check("checkout_attempts_total_nonnegative", sql`${table.productTotalKobo} >= 0`),
     index("checkout_attempts_status_created_idx").on(table.status, table.createdAt),
+  ],
+);
+
+export const checkoutRateLimits = pgTable(
+  "checkout_rate_limits",
+  {
+    clientKeyHash: varchar("client_key_hash", { length: 64 }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull().default(1),
+  },
+  (table) => [
+    primaryKey({ name: "checkout_rate_limits_pk", columns: [table.clientKeyHash, table.windowStartedAt] }),
+    check("checkout_rate_limits_hash_format", sql`${table.clientKeyHash} ~ '^[0-9a-f]{64}$'`),
+    check("checkout_rate_limits_count_positive", sql`${table.requestCount} > 0`),
+    index("checkout_rate_limits_window_idx").on(table.windowStartedAt),
   ],
 );
 
@@ -555,6 +571,7 @@ export const schema = {
   adminUsers,
   auditEvents,
   checkoutAttempts,
+  checkoutRateLimits,
   deliveryPaymentEvents,
   deliveryQuotes,
   emailDeliveryEvents,
