@@ -33,6 +33,10 @@ test("Bachs classifies request timeout as ambiguous and hides provider response 
   await assert.rejects(() => denied.getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.message.includes("private"));
   const malformed = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_url: "https://checkout.bachs.io/c/1" }));
   await assert.rejects(() => malformed.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "terminal");
+  const serverError = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({}, 503));
+  await assert.rejects(() => serverError.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "ambiguous" && e.retryable);
+  const throttled = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({}, 429));
+  await assert.rejects(() => throttled.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "retryable");
 });
 
 test("Bachs status normalization and raw body webhook verification", () => {

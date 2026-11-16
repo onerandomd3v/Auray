@@ -73,9 +73,13 @@ export class BachsPaymentGateway implements PaymentGateway {
       let response: Response;
       try { response = await this.request(`${this.baseUrl}${path}`, { ...init, signal: controller.signal, headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json", ...init.headers } }); }
       catch { throw new ProviderError("Bachs", "ambiguous", true); }
-      if (!response.ok) throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : response.status >= 500 ? "retryable" : "terminal", response.status >= 500);
+      if (!response.ok) {
+        const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
+        const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+        throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : writeOutcomeUnknown ? "ambiguous" : retryable ? "retryable" : "terminal", retryable);
+      }
       try { const body = await response.json(); const parsed = record(body); if (!parsed) throw new Error(); return parsed; }
-      catch { throw new ProviderError("Bachs", "terminal", false); }
+      catch { throw new ProviderError("Bachs", init.method === "POST" ? "ambiguous" : "terminal", init.method === "POST"); }
     } finally { clearTimeout(timer); }
   }
 }
