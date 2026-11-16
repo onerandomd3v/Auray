@@ -28,7 +28,7 @@ export class BachsPaymentGateway implements PaymentGateway {
 
   async getPaymentStatus(providerSessionId: string): Promise<NormalizedPaymentEvent> {
     const result = await this.call(`/v1/checkout-sessions/${encodeURIComponent(requireIdentifier(providerSessionId))}`, { method: "GET" });
-    return this.normalizePaymentEvent({ id: `inquiry:${providerSessionId}`, type: string(result.status) ?? "unknown", data: { ...result, checkout_id: providerSessionId } });
+    return this.normalizePaymentEvent({ id: `inquiry:${providerSessionId}`, status: result.status, data: { ...result, checkout_id: providerSessionId } });
   }
 
   normalizePaymentEvent(payload: unknown): NormalizedPaymentEvent {
@@ -36,8 +36,9 @@ export class BachsPaymentGateway implements PaymentGateway {
     const providerStatus = upper(data?.payment_status) || upper(charge?.status) || upper(data?.status);
     const status = type === "collection.succeeded" || providerStatus === "SUCCEEDED" ? "succeeded" :
       type === "collection.failed" || type === "collection.underpaid" || providerStatus === "FAILED" || providerStatus === "UNDERPAID" ? "failed" :
-      type === "checkout.expired" || upper(root?.status) === "EXPIRED" ? "expired" :
-      ["checkout.completed", "checkout.created", "processing", "open", "completed"].includes(type.toLowerCase()) ? "pending" : upper(root?.status) === "CANCELLED" ? "failed" : "unknown";
+      type === "checkout.expired" || providerStatus === "EXPIRED" || upper(root?.status) === "EXPIRED" ? "expired" :
+      providerStatus === "CANCELLED" || upper(root?.status) === "CANCELLED" ? "failed" :
+      ["checkout.completed", "checkout.created", "processing", "open", "completed"].includes(type.toLowerCase()) ? "pending" : "unknown";
     return { eventId: string(root?.id) ?? "", type, status, providerSessionId: string(data?.checkout_id), chargeId: string(data?.charge_id) ?? string(charge?.payment_id), orderReference: string(data?.reference), amount: string(data?.amount) ?? string(charge?.amount), currency: string(data?.currency) ?? string(charge?.currency), createdAt: parseDate(root?.created_at) ?? undefined };
   }
 
@@ -74,6 +75,12 @@ export class BachsPaymentGateway implements PaymentGateway {
       try { response = await this.request(`${this.baseUrl}${path}`, { ...init, signal: controller.signal, headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json", ...init.headers } }); }
       catch { throw new ProviderError("Bachs", "ambiguous", true); }
       if (!response.ok) {
+        if (response.status === 409) {
+          let errorCode: string | undefined;
+          try { const body = record(await response.json()); const error = record(body?.error); errorCode = string(body?.error_code) ?? string(error?.code); } catch { /* A malformed conflict remains terminal. */ }
+          const inProgress = errorCode === "IDEMPOTENCY_IN_PROGRESS";
+          throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress);
+        }
         const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : writeOutcomeUnknown ? "ambiguous" : retryable ? "retryable" : "terminal", retryable);

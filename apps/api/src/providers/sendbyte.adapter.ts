@@ -15,7 +15,8 @@ export class SendByteEmailSender implements EmailSender {
       if (error instanceof ProviderError) throw error;
       if (error instanceof SendByteError) {
         const status = error.status;
-        throw new ProviderError("SendByte", status === 401 || status === 403 ? "permission" : status === 429 || status >= 500 ? "retryable" : "terminal", status === 429 || status >= 500);
+        const retryable = status === 0 || status === 408 || status === 429 || status >= 500;
+        throw new ProviderError("SendByte", status === 401 || status === 403 ? "permission" : retryable ? "retryable" : "terminal", retryable);
       }
       throw new ProviderError("SendByte", "retryable", true);
     }
@@ -30,12 +31,12 @@ export class SendByteEmailSender implements EmailSender {
     return verifyWebhookSignature(secret, signature, body);
   }
 
-  normalizeDeliveryEvent(payload: unknown): EmailDeliveryEvent {
+  normalizeDeliveryEvent(payload: unknown, deliveryId?: string): EmailDeliveryEvent {
     const root = asRecord(payload); const data = asRecord(root?.data); const type = text(root?.type) ?? "unknown";
     const status = type === "email.delivered" ? "delivered" : type === "email.bounced" ? "bounced" : type === "email.complained" ? "complained" : type === "email.deferred" ? "deferred" : "unknown";
     const retryable = status === "deferred" || (status === "bounced" && text(data?.reason)?.toLowerCase().includes("temporary") === true);
     const createdAt = typeof root?.created_at === "string" ? new Date(root.created_at) : undefined;
-    return { eventId: text(root?.id) ?? "", providerMessageId: text(data?.email_id) ?? text(data?.message_id) ?? "", status, retryable, ...(createdAt && Number.isFinite(createdAt.getTime()) ? { createdAt } : {}) };
+    return { eventId: text(deliveryId) ?? text(root?.id) ?? "", providerMessageId: text(data?.email_id) ?? text(data?.message_id) ?? "", status, retryable, ...(createdAt && Number.isFinite(createdAt.getTime()) ? { createdAt } : {}) };
   }
 }
 function asRecord(value: unknown): Record<string, unknown> | undefined { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }

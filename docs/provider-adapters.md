@@ -10,7 +10,7 @@ The API reads optional provider settings from the server environment. Local star
 - SendByte: `SENDBYTE_API_KEY`, `SENDBYTE_WEBHOOK_SECRET`.
 - R2: `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
 
-`@sendbyte/node` verifies SendByte webhook signatures from the original bytes. Bachs verifies the V2 HMAC signature and timestamp from the original bytes, supporting multiple `v1` signatures during secret rotation. R2 uses the AWS S3 SDK with region `auto` and a configured HTTPS endpoint. All credentials remain in the API process.
+`@sendbyte/node` verifies SendByte webhook signatures from the original bytes. Pass the `webhook-id` request header as the optional delivery ID to `EmailSender.normalizeDeliveryEvent`; SendByte's payload does not provide a root event ID. Bachs verifies the V2 HMAC signature and timestamp from the original bytes, supporting multiple `v1` signatures during secret rotation. R2 uses the AWS S3 SDK with region `auto` and a configured HTTPS endpoint. All credentials remain in the API process.
 
 ## COD-396 payment initiation contract
 

@@ -37,7 +37,7 @@ export interface EmailDeliveryEvent { eventId: string; providerMessageId: string
 export interface EmailSender {
   sendTransactional(message: EmailMessage): Promise<EmailSendResult>;
   verifyWebhook(rawBody: Buffer, signature: string | undefined, timestamp?: string): boolean;
-  normalizeDeliveryEvent(payload: unknown): EmailDeliveryEvent;
+  normalizeDeliveryEvent(payload: unknown, deliveryId?: string): EmailDeliveryEvent;
 }
 export interface StoredObject { key: string; body: Buffer; contentType: string; metadata?: Record<string, string>; }
 export interface ObjectStorage {

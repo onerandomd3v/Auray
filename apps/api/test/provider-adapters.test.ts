@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { SendByteError } from "@sendbyte/node";
 import { BachsPaymentGateway, koboToNgnDecimal } from "../src/providers/bachs.adapter.js";
 import { ProviderError } from "../src/providers/contracts.js";
 import { R2ObjectStorage } from "../src/providers/r2.adapter.js";
@@ -48,6 +49,21 @@ test("Bachs status normalization and raw body webhook verification", () => {
   assert.equal(gateway.normalizePaymentEvent({ id: "evt", type: "collection.underpaid", data: {} }).status, "failed");
 });
 
+test("Bachs inquiry preserves expired and cancelled session statuses", async () => {
+  const results = ["expired", "cancelled"];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ status: results.shift() }));
+  assert.equal((await gateway.getPaymentStatus("chk_expired")).status, "expired");
+  assert.equal((await gateway.getPaymentStatus("chk_cancelled")).status, "failed");
+});
+
+test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
+  const inProgress = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_IN_PROGRESS" }, 409));
+  const conflict = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_CONFLICT" }, 409));
+  const input = { orderReference: "AUR-1", amountKobo: 1001n, currency: "NGN" as const, customerEmail: "test@example.com", idempotencyKey: "stable", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
+  await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable);
+  await assert.rejects(() => conflict.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && !e.retryable && e.kind === "terminal");
+});
+
 test("Bachs blocks NGN bank transfer refunds and requires credentials", async () => {
   const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" });
   await assert.rejects(() => gateway.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1", method: "bank_transfer" }), ProviderError);
@@ -66,9 +82,14 @@ test("SendByte uses stable idempotency key, verifies signed webhooks and classif
   // Verify via SDK format; SDK owns timestamp and signature parsing.
   assert.equal(sender.verifyWebhook(body, signature), true); assert.equal(sender.verifyWebhook(Buffer.from("x"), signature), false);
   assert.equal(sender.normalizeDeliveryEvent({ id: "evt", type: "email.bounced", data: { email_id: "em_1" } }).status, "bounced");
+  assert.equal(sender.normalizeDeliveryEvent({ type: "email.delivered", data: { email_id: "em_1" } }, "delivery-42").eventId, "delivery-42");
   await assert.rejects(() => new SendByteEmailSender().sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
   const failing = new SendByteEmailSender("sk_test_test", undefined, { emails: { send: async () => { throw new Error("secret provider response"); } } } as never);
   await assert.rejects(() => failing.sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.retryable && !e.message.includes("secret"));
+  for (const status of [0, 408]) {
+    const transportError = new SendByteEmailSender("sk_test_test", undefined, { emails: { send: async () => { throw new SendByteError("request_failed", "offline", status); } } } as never);
+    await assert.rejects(() => transportError.sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.retryable && e.kind === "retryable");
+  }
 });
 
 test("R2 uploads, retrieves and deletes using restricted keys and safe errors", async () => {
@@ -80,7 +101,14 @@ test("R2 uploads, retrieves and deletes using restricted keys and safe errors", 
   assert.equal(downloaded.body.toString(), "media"); assert.ok(commands[0] instanceof PutObjectCommand); assert.ok(commands[1] instanceof GetObjectCommand); assert.ok(commands[2] instanceof DeleteObjectCommand);
   await assert.rejects(() => storage.get("../secret"), ProviderError);
   await assert.rejects(() => storage.get("products//items/a.png"), ProviderError);
+  await assert.rejects(() => storage.delete("../secret"), (e: unknown) => e instanceof ProviderError && e.kind === "validation" && !e.retryable);
+  const oversizedMetadata = Object.fromEntries(Array.from({ length: 21 }, (_, index) => [`tag-${index}`, "x"]));
+  await assert.rejects(() => storage.upload({ key: "products/a.png", body: Buffer.alloc(0), contentType: "image/png", metadata: oversizedMetadata }), (e: unknown) => e instanceof ProviderError && e.kind === "validation" && !e.retryable);
   await assert.rejects(() => new R2ObjectStorage({}).upload({ key: "products/a.png", body: Buffer.alloc(0), contentType: "image/png" }), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
   const failing = new R2ObjectStorage({ bucket: "media" }, { send: async () => { throw new Error("secret endpoint"); } } as never);
   await assert.rejects(() => failing.delete("products/a.png"), (e: unknown) => e instanceof ProviderError && !e.message.includes("secret"));
+  const permission = new R2ObjectStorage({ bucket: "media" }, { send: async () => { throw Object.assign(new Error("denied"), { name: "AccessDenied", $metadata: { httpStatusCode: 403 } }); } } as never);
+  await assert.rejects(() => permission.upload({ key: "products/a.png", body: Buffer.alloc(0), contentType: "image/png" }), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.retryable);
+  const missing = new R2ObjectStorage({ bucket: "media" }, { send: async () => { throw Object.assign(new Error("missing"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } }); } } as never);
+  await assert.rejects(() => missing.get("products/missing.png"), (e: unknown) => e instanceof ProviderError && e.kind === "terminal" && !e.retryable);
 });

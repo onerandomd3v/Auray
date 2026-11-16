@@ -15,8 +15,9 @@ export class R2ObjectStorage implements ObjectStorage {
   async upload(object: StoredObject): Promise<void> {
     const client = this.requireClient(); const key = validateKey(object.key);
     if (!object.contentType || object.contentType.length > 255 || !Buffer.isBuffer(object.body)) throw new ProviderError("R2", "validation", false);
-    try { await client.send(new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, Metadata: normalizeMetadata(object.metadata) })); }
-    catch { throw new ProviderError("R2", "retryable", true); }
+    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, Metadata: normalizeMetadata(object.metadata) });
+    try { await client.send(command); }
+    catch (error) { throw normalizeR2Error(error); }
   }
   async get(key: string): Promise<StoredObject> {
     const client = this.requireClient(); const safeKey = validateKey(key);
@@ -25,17 +26,30 @@ export class R2ObjectStorage implements ObjectStorage {
       if (!result.Body) throw new ProviderError("R2", "terminal", false);
       const chunks: Uint8Array[] = []; for await (const chunk of result.Body as AsyncIterable<Uint8Array>) chunks.push(chunk);
       return { key: safeKey, body: Buffer.concat(chunks), contentType: result.ContentType ?? "application/octet-stream", metadata: result.Metadata };
-    } catch (error) { if (error instanceof ProviderError) throw error; throw new ProviderError("R2", "retryable", true); }
+    } catch (error) { throw normalizeR2Error(error); }
   }
   async delete(key: string): Promise<void> {
-    const client = this.requireClient();
-    try { await client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: validateKey(key) })); }
-    catch { throw new ProviderError("R2", "retryable", true); }
+    const client = this.requireClient(); const command = new DeleteObjectCommand({ Bucket: this.config.bucket, Key: validateKey(key) });
+    try { await client.send(command); }
+    catch (error) { throw normalizeR2Error(error); }
   }
   private requireClient(): S3Commands {
     if (!this.client || !this.config.bucket) throw new ProviderError("R2", "configuration", false);
     return this.client;
   }
+}
+function normalizeR2Error(error: unknown): ProviderError {
+  if (error instanceof ProviderError) return error;
+  const record = typeof error === "object" && error !== null ? error as Record<string, unknown> : {};
+  const name = typeof record.name === "string" ? record.name : "";
+  const code = typeof record.Code === "string" ? record.Code : name;
+  const metadata = typeof record.$metadata === "object" && record.$metadata !== null ? record.$metadata as Record<string, unknown> : {};
+  const status = typeof metadata.httpStatusCode === "number" ? metadata.httpStatusCode : typeof record.statusCode === "number" ? record.statusCode : undefined;
+  if (["NoSuchKey", "NoSuchBucket", "NotFound", "NotFoundException"].includes(code) || status === 404) return new ProviderError("R2", "terminal", false);
+  if (status === 401 || status === 403 || ["AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken"].includes(code)) return new ProviderError("R2", "permission", false);
+  if (status === 400 || status === 422 || ["InvalidArgument", "InvalidRequest", "InvalidBucketName", "EntityTooLarge", "MetadataTooLarge", "InvalidDigest"].includes(code)) return new ProviderError("R2", "validation", false);
+  if (status === 409 || status === 412) return new ProviderError("R2", "terminal", false);
+  return new ProviderError("R2", "retryable", true);
 }
 function validateKey(key: string): string {
   if (typeof key !== "string" || key.length > 512 || !/^products\/[A-Za-z0-9][A-Za-z0-9/_-]*\.[A-Za-z0-9]{1,12}$/.test(key) || key.split("/").some((part) => part === "." || part === ".." || part === "")) throw new ProviderError("R2", "validation", false);
