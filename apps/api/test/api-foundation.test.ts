@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import { ConflictException, Controller, Get, MethodNotAllowedException, Module, Post, Body } from "@nestjs/common";
 import { IsEmail, IsInt, IsNotEmpty, IsString, ValidateNested } from "class-validator";
 import { Type } from "class-transformer";
 import { createApiApplication } from "../src/main.js";
 import { AppController } from "../src/app.controller.js";
-import { DatabaseReadinessService, runReadinessQuery } from "../src/database/readiness.js";
+import { attachDatabasePoolErrorHandler, classifyDatabasePoolError, DatabaseReadinessService, runReadinessQuery } from "../src/database/readiness.js";
 import { formatRequestLog, safeRoute } from "../src/http/request-logging.middleware.js";
 import { getOrCreateCorrelationId } from "../src/http/correlation-id.js";
 import { validateEnvironment } from "../src/runtime-config.js";
@@ -34,11 +35,24 @@ class FoundationController {
       code: "POLICY_VERSION_STALE",
       detail: "sensitive customer data",
       currentPolicy: { versionId: "350e8400-e29b-41d4-a716-446655440006", version: 4 },
+      fieldErrors: [
+        { path: "items[0].variantId", code: "OUT_OF_STOCK", message: "not echoed" },
+        { path: "items[9999999].variantId", code: "BAD_INDEX", message: "not echoed" },
+        { path: "items[0]/private-token", code: "UNSAFE_PATH", message: "not echoed" },
+      ],
     });
   }
 
   methodNotAllowed(): never {
     throw new MethodNotAllowedException();
+  }
+
+  parserTooLarge(): never {
+    throw Object.assign(new Error("sensitive parser detail"), { status: 413, type: "entity.too.large" });
+  }
+
+  parserUnsupported(): never {
+    throw Object.assign(new Error("sensitive parser detail"), { status: 415, type: "encoding.unsupported" });
   }
 }
 
@@ -55,6 +69,8 @@ Reflect.defineMetadata("design:paramtypes", [ExampleDto], FoundationController.p
 Get("failure")(FoundationController.prototype, "fail", Object.getOwnPropertyDescriptor(FoundationController.prototype, "fail")!);
 Get("conflict")(FoundationController.prototype, "conflict", Object.getOwnPropertyDescriptor(FoundationController.prototype, "conflict")!);
 Get("method-not-allowed")(FoundationController.prototype, "methodNotAllowed", Object.getOwnPropertyDescriptor(FoundationController.prototype, "methodNotAllowed")!);
+Get("parser-too-large")(FoundationController.prototype, "parserTooLarge", Object.getOwnPropertyDescriptor(FoundationController.prototype, "parserTooLarge")!);
+Get("parser-unsupported")(FoundationController.prototype, "parserUnsupported", Object.getOwnPropertyDescriptor(FoundationController.prototype, "parserUnsupported")!);
 Controller()(FoundationController);
 
 const databaseHealth = { ready: false };
@@ -107,7 +123,7 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    assert.equal(invalid.status, 400);
+    assert.equal(invalid.status, 422);
     const problem = await invalid.json() as { code: string; correlationId: string; fieldErrors: unknown[] };
     assert.equal(problem.code, "VALIDATION_FAILED");
     assert.match(invalid.headers.get("content-type") ?? "", /^application\/problem\+json/);
@@ -123,7 +139,7 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
     body: JSON.stringify({ email: "buyer@example.invalid", quantity: 2, lines: [{ label: "shirt" }], [unknownSecretName]: true }),
   });
   const unknownPropertyBody = await unknownProperty.text();
-  assert.equal(unknownProperty.status, 400);
+  assert.equal(unknownProperty.status, 422);
   assert.match(unknownPropertyBody, /UNKNOWN_PROPERTY/);
   assert.match(unknownPropertyBody, /"path":"body"/);
   assert.doesNotMatch(unknownPropertyBody, new RegExp(unknownSecretName));
@@ -135,6 +151,17 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
   });
   assert.equal(malformed.status, 400);
   assert.equal((await malformed.json() as { code: string }).code, "MALFORMED_JSON");
+
+  for (const [path, status, code] of [
+    ["parser-too-large", 413, "PAYLOAD_TOO_LARGE"],
+    ["parser-unsupported", 415, "UNSUPPORTED_MEDIA_TYPE"],
+  ] as const) {
+    const parserFailure = await fetch(`${base}/${path}`);
+    assert.equal(parserFailure.status, status);
+    const parserBody = await parserFailure.text();
+    assert.match(parserBody, new RegExp(`\\"code\\":\\"${code}\\"`));
+    assert.doesNotMatch(parserBody, /sensitive parser detail|stack|secret/i);
+  }
 
   const unknown = await fetch(`${base}/unknown?email=private@example.invalid`);
   assert.equal(unknown.status, 404);
@@ -153,6 +180,8 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
   const conflictBody = await conflict.text();
   assert.match(conflictBody, /POLICY_VERSION_STALE/);
   assert.match(conflictBody, /"currentPolicy":\{"versionId":"350e8400-e29b-41d4-a716-446655440006","version":4\}/);
+  assert.match(conflictBody, /"path":"items\[0\]\.variantId","code":"OUT_OF_STOCK"/);
+  assert.doesNotMatch(conflictBody, /9999999|private-token|UNSAFE_PATH/);
   assert.doesNotMatch(conflictBody, /customer data/);
 
   const internal = await fetch(`${base}/failure`);
@@ -170,6 +199,16 @@ test("PostgreSQL readiness handles healthy, missing, failed, and slow pools", as
   assert.equal(await failed.isReady(), false);
   assert.equal(await missing.isReady(), false);
   assert.equal(await runReadinessQuery(() => new Promise(() => undefined), 10), false);
+});
+
+test("background PostgreSQL pool errors are handled and classified without logging details", () => {
+  const events = new EventEmitter();
+  const reports: string[] = [];
+  attachDatabasePoolErrorHandler(events as never, (errorClass) => reports.push(errorClass));
+  assert.doesNotThrow(() => events.emit("error", Object.assign(new Error("postgresql://user:private-password@db.invalid/auray"), { code: "ECONNRESET" })));
+  assert.deepEqual(reports, ["connection"]);
+  assert.equal(classifyDatabasePoolError(Object.assign(new Error("query failure"), { code: "23505" })), "database");
+  assert.equal(classifyDatabasePoolError(new Error("sensitive details")), "unknown");
 });
 
 test("request IDs accept valid UUIDs and replace invalid values", () => {

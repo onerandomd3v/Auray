@@ -66,6 +66,8 @@ const constraintCodes: Record<string, string> = {
   nestedValidation: "INVALID_VALUE",
 };
 
+const FIELD_ERROR_PATH = /^(?:[A-Za-z_][A-Za-z0-9_-]{0,63})(?:(?:\.(?:[A-Za-z_][A-Za-z0-9_-]{0,63}|(?:0|[1-9][0-9]{0,5})))|(?:\[(?:0|[1-9][0-9]{0,5})\])){0,15}$/;
+
 function flattenValidationErrors(errors: ValidationError[], parent = ""): NonNullable<Problem["fieldErrors"]> {
   return errors.flatMap((error) => {
     const isUnknownProperty = Object.hasOwn(error.constraints ?? {}, "whitelistValidation");
@@ -84,7 +86,7 @@ function safeFieldErrors(value: unknown): Problem["fieldErrors"] {
   return value.flatMap((entry) => {
     if (typeof entry !== "object" || entry === null) return [];
     const candidate = entry as Record<string, unknown>;
-    if (typeof candidate.path !== "string" || !/^[A-Za-z0-9_.-]{1,160}$/.test(candidate.path)) return [];
+    if (typeof candidate.path !== "string" || candidate.path.length > 160 || !FIELD_ERROR_PATH.test(candidate.path)) return [];
     const code = typeof candidate.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate.code)
       ? candidate.code
       : "INVALID_VALUE";
@@ -103,7 +105,7 @@ function safeCurrentPolicy(value: unknown): Problem["currentPolicy"] {
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   static validationException(errors: ValidationError[]): HttpException {
-    return new HttpException({ code: "VALIDATION_FAILED", fieldErrors: flattenValidationErrors(errors) }, HttpStatus.BAD_REQUEST);
+    return new HttpException({ code: "VALIDATION_FAILED", fieldErrors: flattenValidationErrors(errors) }, HttpStatus.UNPROCESSABLE_ENTITY);
   }
 
   catch(exception: unknown, host: ArgumentsHost): void {
@@ -115,7 +117,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const exceptionBody = exception instanceof HttpException ? exception.getResponse() : undefined;
     const body = typeof exceptionBody === "object" && exceptionBody !== null ? exceptionBody as Record<string, unknown> : {};
     const malformedJson = this.isMalformedJson(exception, body);
-    const status = exception instanceof HttpException ? exception.getStatus() : malformedJson ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
+    const parserStatus = this.getParserStatus(exception);
+    const status = exception instanceof HttpException ? exception.getStatus()
+      : parserStatus ?? (malformedJson ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR);
     const isValidation = body.code === "VALIDATION_FAILED";
     const code = malformedJson ? "MALFORMED_JSON"
       : typeof body.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(body.code) ? body.code
@@ -146,5 +150,26 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const messages = Array.isArray(body.message) ? body.message : [body.message];
     const parserMessage = messages.some((message) => typeof message === "string" && /(?:unexpected token|unexpected end|not valid json|json at position|expected property name)/i.test(message));
     return candidate.status === 400 && (candidate.type === "entity.parse.failed" || cause?.type === "entity.parse.failed" || parserMessage);
+  }
+
+  private getParserStatus(exception: unknown): number | undefined {
+    if (typeof exception !== "object" || exception === null) return undefined;
+    const candidate = exception as { status?: unknown; type?: unknown };
+    const parserTypes = new Set([
+      "entity.parse.failed",
+      "entity.too.large",
+      "request.aborted",
+      "request.size.invalid",
+      "encoding.unsupported",
+      "charset.unsupported",
+      "parameters.too.many",
+    ]);
+    return typeof candidate.status === "number"
+      && candidate.status >= 400
+      && candidate.status < 500
+      && typeof candidate.type === "string"
+      && parserTypes.has(candidate.type)
+      ? candidate.status
+      : undefined;
   }
 }
