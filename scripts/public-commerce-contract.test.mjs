@@ -163,11 +163,18 @@ test("standalone fixture bundle mirrors and validates the OpenAPI examples", () 
 });
 
 test("public routes cover browse, preview, current policy, checkout, and private read", () => {
+  assert.deepEqual(spec.security, [{ GuestOrderToken: [] }]);
   for (const [path, method] of [
     ["/catalog/categories", "get"], ["/catalog/products", "get"], ["/catalog/products/{slug}", "get"],
     ["/checkouts/preview", "post"], ["/policies/current", "get"], ["/checkouts", "post"],
-    ["/guest/orders/{orderReference}", "get"],
-  ]) assert.ok(operation(path, method)?.operationId, `${method.toUpperCase()} ${path}`);
+  ]) {
+    const op = operation(path, method);
+    assert.ok(op?.operationId, `${method.toUpperCase()} ${path}`);
+    assert.deepEqual(op.security, [{}], `${method.toUpperCase()} ${path} is explicitly public`);
+  }
+  const privateOrder = operation("/guest/orders/{orderReference}", "get");
+  assert.ok(privateOrder?.operationId);
+  assert.deepEqual(privateOrder.security, [{ GuestOrderToken: [] }]);
 });
 
 test("checkout accepts no client-controlled money, inventory, payment, or provider state", () => {
@@ -194,11 +201,14 @@ test("checkout token is one-time; idempotent replay contains only order referenc
   assert.match(spec.components.schemas.CheckoutData.properties.orderReference.description, /does not authorize access/);
   assert.match(checkout.description, /never appears in a URL path or query/);
   const replay = spec.components.schemas.CheckoutReplayEnvelope.properties.data;
+  assert.equal(spec.components.schemas.CheckoutReplayEnvelope.additionalProperties, false);
   assert.deepEqual(Object.keys(replay.properties).sort(), ["orderReference", "recovery"]);
   assert.equal(replay.additionalProperties, false);
   assert.equal(replay.properties.recovery.properties.method.const, "support");
   assert.equal(operation("/checkouts", "post").responses["409"].$ref, "#/components/responses/Conflict");
   assert.deepEqual(Object.keys(fixtures.checkout.replay.data).sort(), ["orderReference", "recovery"]);
+  const leakedReplayFixture = { ...fixtures.checkout.replay, guestAccessToken: "fixture-only-must-not-be-returned" };
+  assert.throws(() => assertSchema(leakedReplayFixture, { $ref: "#/components/schemas/CheckoutReplayEnvelope" }, "replay with leaked token"));
   assert.equal(fixtures.checkout.inProgressError.code, "CHECKOUT_ALREADY_IN_PROGRESS");
 });
 
