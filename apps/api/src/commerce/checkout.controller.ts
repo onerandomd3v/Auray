@@ -1,0 +1,130 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+  Res,
+  ValidationPipe,
+  type Type,
+} from "@nestjs/common";
+import { Type as TransformType } from "class-transformer";
+import {
+  IsBoolean,
+  IsEmail,
+  IsInt,
+  IsArray,
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+  ValidateNested,
+} from "class-validator";
+import { ApiExceptionFilter } from "../http/api-exception.filter.js";
+import { CommerceService, type CheckoutInput, type CartLineInput, type GuestDetailsInput } from "./commerce.service.js";
+
+class CartLineDto implements CartLineInput {
+  @IsUUID("all") variantId!: string;
+  @IsInt() @Min(1) @Max(99) quantity!: number;
+}
+
+class CartRequestDto {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @TransformType(() => CartLineDto)
+  items!: CartLineDto[];
+}
+
+class DeliveryAddressDto {
+  @IsString() @MinLength(1) @MaxLength(240) line1!: string;
+  @IsOptional() @IsString() @MaxLength(240) line2?: string | null;
+  @IsString() @MinLength(1) @MaxLength(120) city!: string;
+  @IsString() @MinLength(1) @MaxLength(120) state!: string;
+  @IsOptional() @IsString() @MaxLength(24) postalCode?: string | null;
+  @Matches(/^[A-Z]{2}$/) country!: string;
+}
+
+class GuestDetailsDto implements GuestDetailsInput {
+  @IsString() @MinLength(1) @MaxLength(240) name!: string;
+  @IsEmail() @MaxLength(320) email!: string;
+  @IsString() @MinLength(5) @MaxLength(40) phone!: string;
+  @ValidateNested() @TransformType(() => DeliveryAddressDto) deliveryAddress!: DeliveryAddressDto;
+}
+
+class CheckoutRequestDto implements CheckoutInput {
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(50) @ValidateNested({ each: true }) @TransformType(() => CartLineDto) items!: CartLineDto[];
+  @ValidateNested() @TransformType(() => GuestDetailsDto) customer!: GuestDetailsDto;
+  @IsUUID("all") acceptedPolicyVersionId!: string;
+  @IsBoolean() policyAccepted!: boolean;
+}
+
+function bodyPipe(expectedType: Type<unknown>): ValidationPipe {
+  return new ValidationPipe({
+    expectedType,
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    forbidUnknownValues: true,
+    transformOptions: { enableImplicitConversion: false },
+    exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
+  });
+}
+
+interface Response {
+  setHeader(name: string, value: string): this;
+  status(code: number): this;
+}
+
+function privateResponseHeaders(response: Response): void {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("Referrer-Policy", "no-referrer");
+}
+
+@Controller()
+export class CheckoutController {
+  constructor(@Inject(CommerceService) private readonly commerce: CommerceService) {}
+
+  @Post("checkouts/preview")
+  @HttpCode(200)
+  async preview(@Body(bodyPipe(CartRequestDto)) body: CartRequestDto) {
+    const result = await this.commerce.preview(body.items);
+    return { data: result };
+  }
+
+  @Post("checkouts")
+  async checkout(
+    @Headers("idempotency-key") key: string | undefined,
+    @Body(bodyPipe(CheckoutRequestDto)) body: CheckoutRequestDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    privateResponseHeaders(response);
+    if (typeof key !== "string" || !/^[\x21-\x7e]{1,160}$/.test(key)) throw new BadRequestException();
+    const result = await this.commerce.checkout(key, body);
+    if (result.replay) {
+      response.status(200);
+      return { data: { orderReference: result.orderReference, recovery: { method: "support" as const } } };
+    }
+    return { data: result.data };
+  }
+
+  @Get("guest/orders/:orderReference")
+  async guestOrder(
+    @Param("orderReference") orderReference: string,
+    @Headers("authorization") authorization: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    privateResponseHeaders(response);
+    const token = typeof authorization === "string" && authorization.startsWith("Bearer ")
+      ? authorization.slice(7)
+      : "";
+    return { data: await this.commerce.guestOrder(orderReference, token) };
+  }
+}

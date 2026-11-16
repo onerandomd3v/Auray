@@ -6,6 +6,7 @@ import { getOrCreateCorrelationId } from "./correlation-id.js";
 interface HttpRequest {
   headers: Record<string, string | string[] | undefined>;
   aurayCorrelationId?: string;
+  originalUrl?: string;
 }
 
 interface HttpResponse {
@@ -21,7 +22,7 @@ interface Problem {
   status: number;
   code: string;
   correlationId: string;
-  fieldErrors?: Array<{ path: string; code: string; message: string }>;
+  fieldErrors?: Array<{ path: string; code: string; message: string; variantId?: string }>;
   currentPolicy?: { versionId: string; version: number };
   detail?: string;
 }
@@ -90,7 +91,10 @@ function safeFieldErrors(value: unknown): Problem["fieldErrors"] {
     const code = typeof candidate.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate.code)
       ? candidate.code
       : "INVALID_VALUE";
-    return [{ path: candidate.path, code, message: "Invalid value." }];
+    const variantId = typeof candidate.variantId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate.variantId)
+      ? candidate.variantId
+      : undefined;
+    return [{ path: candidate.path, code, message: "Invalid value.", ...(variantId ? { variantId } : {}) }];
   });
 }
 
@@ -113,6 +117,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const request = context.getRequest<HttpRequest>();
     const response = context.getResponse<HttpResponse>();
     const correlationId = getOrCreateCorrelationId(request.aurayCorrelationId ?? request.headers["x-correlation-id"]);
+    const requestPath = request.originalUrl?.split("?", 1)[0] ?? "";
+    if (/^\/(?:v1\/)?checkouts\/?$/.test(requestPath) || /^\/(?:v1\/)?guest\/orders\//.test(requestPath)) {
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("Referrer-Policy", "no-referrer");
+    }
 
     const exceptionBody = exception instanceof HttpException ? exception.getResponse() : undefined;
     const body = typeof exceptionBody === "object" && exceptionBody !== null ? exceptionBody as Record<string, unknown> : {};

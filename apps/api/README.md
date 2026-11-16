@@ -1,6 +1,6 @@
 # Auray API
 
-NestJS modular-monolith REST API. Public catalogue and current-policy reads are implemented; other commerce endpoints are added in their assigned work.
+NestJS modular-monolith REST API. Public catalogue, current-policy reads, guest checkout preview/order creation, and read-only guest-order status are implemented.
 
 The active published policy is available without an admin session at `GET /v1/policies/current`. Checkout acceptance is an internal transaction service for COD-395; it has no public mutation endpoint.
 
@@ -32,6 +32,15 @@ The caller-owned transaction methods are the integration seam for checkout and p
 - A checkout failure may release before provider initiation only when checkout state proves failure and no payment attempt was initiated. `on_hold`, successful, pending, underpaid, disputed, or otherwise ambiguous attempts retain stock for manual reconciliation.
 
 Each state transition writes one minimal `audit_events` row inside the same transaction. It contains reservation/payment/order identifiers, transition and reason only; never provider payloads, credentials or customer data. PostgreSQL serialization failures, deadlocks and lock-not-available errors are retried only around the complete standalone transaction; callers of the transaction-composable methods own their retry boundary and must replay the same checkout/cart idempotently.
+
+## Guest checkout and order access (COD-395)
+
+- `POST /v1/checkouts/preview` uses one current PostgreSQL read to price each distinct variant in integer kobo and check its requested quantity. Preview takes no locks and creates no reservations; order creation repeats the checks.
+- `POST /v1/checkouts` rejects client prices/totals, validates guest details and policy acceptance, then performs claim, policy lock, catalogue price/snapshot reads, order and item writes, stock reservation, initial payment lifecycle row, one-time token hash, and audit events in one `READ COMMITTED` transaction. Lock order is checkout attempt, active policy pointer, products, categories, variants, then stock rows sorted by UUID. COD-390 owns stock balance changes. No provider call occurs here; orders and payment attempts remain `pending_payment` / `created` until COD-396 adds verified provider initiation and reconciliation.
+- The idempotency key has a transaction-scoped advisory mutex plus the database unique constraint. A request racing an uncommitted attempt receives `409 CHECKOUT_ALREADY_IN_PROGRESS`; a committed order replays only `{ orderReference, recovery: { method: "support" } }`. The existing schema stores no request fingerprint, so a valid changed body with that same key cannot be distinguished and receives the same safe replay. No migration was added for fingerprinting.
+- The initial guest bearer token is 256 random bits. Only its SHA-256 hash and the database-enforced absolute 90-day UTC expiry are persisted. The initial response returns it once; the read-only `GET /v1/guest/orders/:orderReference` checks the hash, expiry and revocation in the same SQL statement as its safe receipt projection. Private success and error responses use `no-store` and `no-referrer`.
+- `CommerceService` has internal recovery, revocation and contact/delivery correction methods. They have no HTTP routes. The `DENY_ORDER_OPERATOR_AUTHORIZER` seam denies by default until COD-385 connects verified owner/support authorization; recovery requires trusted actor and verification IDs. Audit rows record token row IDs or changed field names and reason codes, never plaintext tokens or customer field values. COD-400 can call the correction interface after COD-385 authorization is wired.
+- COD-396 owns provider initiation and reconciliation. COD-395 does not mark orders paid, consume stock, provide payment retry/cancellation, or collect delivery payment. COD-400 owns the admin order interface and must not expose internal methods before the authorization seam is wired.
 
 ## HTTP conventions
 

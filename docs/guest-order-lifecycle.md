@@ -1,0 +1,39 @@
+# Guest order lifecycle implementation
+
+This document records the backend transaction and security boundaries for COD-395. The wire format remains defined by the [public commerce API contract](public-commerce-api.md) and [OpenAPI specification](public-commerce.openapi.json); this file does not redefine their request or response fields.
+
+## Checkout transaction
+
+`POST /v1/checkouts/preview` reads current variant prices and requested-quantity availability in one PostgreSQL statement. It does not reserve stock. A preview may become stale before checkout.
+
+`POST /v1/checkouts` uses one `READ COMMITTED` transaction for the checkout attempt, policy snapshot, authoritative catalogue reads, order, item snapshots, stock reservations, initial payment state, guest token, and audit events. No provider or other network call runs inside the transaction. The lock order is:
+
+1. Transaction advisory lock keyed by a domain-separated hash of the idempotency key.
+2. COD-390 checkout-attempt row lock.
+3. COD-397 active-policy pointer shared lock, held through commit.
+4. Published product rows, active category rows, and active variant rows in UUID order.
+5. Variant stock rows in UUID order.
+
+Catalogue locks are held while prices, names, SKUs, sizes and colors are snapshotted. Stock is checked and reserved by `InventoryReservationService.reserveInTransaction`, which links reservations to the newly inserted order. If any write or audit action fails, PostgreSQL rolls back the order, payment state, token, reservations, stock balance changes, and idempotency claim together.
+
+All amounts are integer NGN kobo. Line and cart totals use `bigint` and must fit the OpenAPI safe-integer range before they are serialized or stored. Client prices, totals, stock claims, provider data, and payment state are not accepted.
+
+## Idempotency and payment boundary
+
+The transaction-scoped advisory lock returns `409 CHECKOUT_ALREADY_IN_PROGRESS` for an overlapping request that has not committed yet. The unique `checkout_attempts.idempotency_key` remains the durable database guard. Once an order exists, replay returns only the order reference and support recovery marker. The current schema has no canonical request fingerprint, so a valid changed body with a used key receives the same minimal replay; this implementation does not add a fingerprint migration or change that contract.
+
+COD-395 persists the order as `pending_payment` and an initial payment attempt/event as `created`. It does not contact Bachs, return a checkout URL, or mark an order paid. COD-396 owns provider initiation, verified reconciliation, payment-state changes, and stock consumption after confirmed payment. Delivery quotes and delivery payment remain outside website payment collection.
+
+## Guest access and recovery
+
+The initial bearer credential contains 256 bits of random data. Only its SHA-256 hash is stored. PostgreSQL sets an absolute UTC expiry exactly 90 × 24 hours after the recorded issuance time; reads require `expires_at > statement_timestamp()` and check expiry, revocation, order reference, and the read-only receipt projection in one statement. Guest access does not reveal contact/address data and does not authorize updates, cancellations, payments, or administrative operations.
+
+Checkout creation returns the plaintext token once. Same-key replay never returns it. API errors and successful private responses use `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; request logs include only the matched route template, status, duration and correlation ID.
+
+`CommerceService` exposes internal revoke, rotate and correction operations, but no HTTP route. `DENY_ORDER_OPERATOR_AUTHORIZER` denies by default. COD-385 must replace that seam with a verified owner/support principal and opaque verification reference before a command or admin route can invoke these methods. Recovery locks the order before token rows, revokes any previous unrevoked token, issues a fresh 90-day token, and writes a minimal audit record atomically. The new plaintext token is returned only to the trusted internal caller after commit.
+
+Contact and delivery corrections use an explicit field allowlist, lock the order row, and audit the actor, changed field names, reason code, and verification reference. Audit details omit customer values. Corrections cannot modify prices, item snapshots, payment records, order totals, or accepted-policy snapshots. COD-400 owns the administrative order interface and must use COD-385 authorization before exposing correction or recovery controls.
+
+## Verification
+
+The API integration suite applies Drizzle migrations twice to an isolated local PostgreSQL database named `auray_test`. It checks reservation concurrency, duplicate checkout keys, competing last-stock checkouts, both checkout/policy publication commit orders, catalogue price update serialization, rollback after token insertion, token expiry/rotation/revocation, private projections, and authorized recovery/corrections. Never point this suite at production or shared development data.
