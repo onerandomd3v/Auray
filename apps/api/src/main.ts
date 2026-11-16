@@ -1,11 +1,44 @@
 import "reflect-metadata";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { config as loadEnv } from "dotenv";
+import type { INestApplication, Type } from "@nestjs/common";
+import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module.js";
+import { ApiExceptionFilter } from "./http/api-exception.filter.js";
+import { RequestLoggingMiddleware } from "./http/request-logging.middleware.js";
+import { validateEnvironment } from "./runtime-config.js";
+
+loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
+
+export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
+  const app = await NestFactory.create(module, { logger: ["error", "warn"] });
+  const requestLogging = new RequestLoggingMiddleware();
+  app.use(requestLogging.use.bind(requestLogging));
+  app.useGlobalPipes(new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    forbidUnknownValues: true,
+    transformOptions: { enableImplicitConversion: false },
+    exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
+  }));
+  app.useGlobalFilters(new ApiExceptionFilter());
+  app.enableShutdownHooks();
+  return app;
+}
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
-  app.enableShutdownHooks();
-  const port = Number(process.env.PORT ?? 4000);
+  const { port } = validateEnvironment(process.env);
+  const app = await createApiApplication();
   await app.listen(port, "0.0.0.0");
 }
-void bootstrap();
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  void bootstrap().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "API startup failed.";
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  });
+}
