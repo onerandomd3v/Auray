@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { config as loadEnv } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -13,6 +13,7 @@ import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyTransaction } from "../src/policies/policy.service.js";
+import { CommerceService } from "../src/commerce/commerce.service.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
@@ -36,6 +37,21 @@ async function waitForLockWaiters(pool: Pool, expected: number, pattern: string,
   assert.fail(`timed out waiting for ${expected} PostgreSQL lock waiters on ${pattern}`);
 }
 
+async function waitForPostgresWaitEvent(pool: Pool, event: string, pattern: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ count: string }>(
+      `select count(*)::text as count from pg_stat_activity
+       where application_name = 'auray-api-integration-test'
+         and pid <> pg_backend_pid() and state = 'active' and wait_event = $1 and query ilike $2`,
+      [event, pattern],
+    );
+    if (Number(rows[0]?.count ?? 0) >= 1) return;
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 20));
+  }
+  assert.fail(`timed out waiting for PostgreSQL event ${event} on ${pattern}`);
+}
+
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
   assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for database integration tests");
@@ -53,7 +69,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
   await pool.query(`TRUNCATE TABLE
-    active_policy, admin_sessions, admin_users, audit_events, checkout_attempts,
+    active_policy, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
     delivery_payment_events, delivery_quotes, email_delivery_events, email_outbox,
     guest_order_tokens, order_items, orders, payment_attempts, payment_events,
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
@@ -63,7 +79,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 27, "expected all commerce tables in public schema");
+  assert.equal(Number(tables[0]?.count), 28, "expected all commerce tables in public schema");
 
   const { rows: adminRows } = await pool.query<{ id: number }>(
     "insert into admin_users (email, password_hash) values ($1, $2) returning id",
@@ -1207,6 +1223,384 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "failed publication leaves no phantom history row");
       assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), 8,
         "publication and activation audit history is append-only and complete");
+    });
+
+    await t.test("guest checkout snapshots, tokens, idempotency, and recovery remain transactional", async (t) => {
+      const database = drizzle(pool, { schema: commerceSchema });
+      const currentPolicy = await policyService.current();
+      const fixtureSlug = `guest-${randomUUID().slice(0, 8)}`;
+      const fixture = await makeFixture(fixtureSlug, [5, 2]);
+      const auth = {
+        authorize: async () => ({ actorAdminId: adminId, verificationId: randomUUID() }),
+      };
+      const commerce = new CommerceService(database, inventory, policyService, auth);
+      await t.test("checkout rate limits share hashed client counters in PostgreSQL", async () => {
+        const address = "203.0.113.195";
+        for (let count = 1; count <= 10; count += 1) {
+          const result = await commerce.consumeCheckoutRateLimit(address);
+          assert.equal(result.allowed, true);
+        }
+        const limited = await commerce.consumeCheckoutRateLimit(address);
+        assert.equal(limited.allowed, false);
+        assert.ok(limited.retryAfterSeconds >= 1 && limited.retryAfterSeconds <= 60);
+        const stored = (await pool.query<{ clientKeyHash: string; requestCount: number }>(
+          "select client_key_hash as \"clientKeyHash\",request_count as \"requestCount\" from checkout_rate_limits where client_key_hash=$1",
+          [createHash("sha256").update(address).digest("hex")])).rows[0]!;
+        assert.equal(stored.requestCount, 11);
+        assert.notEqual(stored.clientKeyHash, address, "rate-limit storage must not persist the raw client IP");
+      });
+      const customer = {
+        name: "Guest Checkout Test",
+        email: `guest-${randomUUID()}@example.invalid`,
+        phone: "+2348000000000",
+        deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
+      };
+      const items = [
+        { variantId: fixture.variantIds[0]!, quantity: 1 },
+        { variantId: fixture.variantIds[1]!, quantity: 2 },
+      ];
+      const payload = { items, customer, acceptedPolicyVersionId: currentPolicy.versionId, policyAccepted: true };
+
+      const preview = await commerce.preview(items);
+      assert.deepEqual((preview as { productTotal: unknown }).productTotal, { amountKobo: 7500, currency: "NGN" });
+      assert.equal((preview as { deliveryChargeExcluded: boolean }).deliveryChargeExcluded, true);
+      await assert.rejects(commerce.preview([{ variantId: fixture.variantIds[1]!, quantity: 3 }]), (error: unknown) => statusCode(error) === 409,
+        "preview rejects an unavailable requested quantity without reserving stock");
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 0);
+
+      const invalidKeys = ["invalid-guest", "missing-acceptance", "false-acceptance", "invalid-policy", "stale-policy"]
+        .map((prefix) => `${prefix}-${randomUUID()}`);
+      await assert.rejects(commerce.checkout(invalidKeys[0]!, { ...payload, customer: { ...customer, email: "not-an-email" } }),
+        (error: unknown) => statusCode(error) === 400, "invalid guest contact data is rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[1]!, { ...payload, policyAccepted: undefined }),
+        (error: unknown) => statusCode(error) === 422, "missing affirmative policy acceptance is rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[2]!, { ...payload, policyAccepted: false }),
+        (error: unknown) => statusCode(error) === 422, "false policy acceptance is rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[3]!, { ...payload, acceptedPolicyVersionId: "not-a-uuid" }),
+        (error: unknown) => statusCode(error) === 422, "malformed policy version IDs are rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[4]!, { ...payload, acceptedPolicyVersionId: randomUUID() }),
+        (error: unknown) => statusCode(error) === 409, "stale policy versions are rejected");
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=any($1::varchar[])", [invalidKeys])).rows[0]!.count), 0,
+        "invalid guest or policy inputs leave no durable idempotency claim");
+
+      const missingVariantKey = `missing-variant-${randomUUID()}`;
+      await assert.rejects(commerce.checkout(missingVariantKey, { ...payload, items: [{ variantId: randomUUID(), quantity: 1 }] }),
+        (error: unknown) => statusCode(error) === 409, "missing variants fail closed as availability changes");
+      const unpublishedFixture = await makeFixture(`guest-unpublished-${randomUUID().slice(0, 8)}`, [2]);
+      await pool.query("update products set status='draft' where id=$1", [unpublishedFixture.productId]);
+      const unpublishedKey = `unpublished-product-${randomUUID()}`;
+      await assert.rejects(commerce.checkout(unpublishedKey, { ...payload, items: [{ variantId: unpublishedFixture.variantIds[0]!, quantity: 1 }] }),
+        (error: unknown) => statusCode(error) === 409, "unpublished products cannot be ordered");
+      const unavailableCheckoutKey = `out-of-stock-${randomUUID()}`;
+      await assert.rejects(commerce.checkout(unavailableCheckoutKey, { ...payload, items: [{ variantId: fixture.variantIds[1]!, quantity: 3 }] }),
+        (error: unknown) => statusCode(error) === 409, "order creation rechecks stock after a preview");
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=any($1::varchar[])", [[missingVariantKey, unpublishedKey, unavailableCheckoutKey]])).rows[0]!.count), 0,
+        "unavailable variants and products roll back their idempotency claims");
+
+      const idempotencyKey = `guest-success-${randomUUID()}`;
+      const created = await commerce.checkout(idempotencyKey, payload);
+      assert.equal(created.replay, false);
+      if (created.replay) assert.fail("first successful checkout must return its token once");
+      const orderReference = String(created.data.orderReference);
+      const rawToken = String(created.data.guestAccessToken);
+      assert.equal(created.data.orderStatus, "pending_payment");
+      assert.deepEqual(created.data.productPayment, { status: "created" });
+      assert.equal(Object.hasOwn(created.data, "checkoutUrl"), false, "COD-395 does not start provider checkout");
+      assert.match(rawToken, /^[A-Za-z0-9_-]{43}$/);
+
+      const persisted = (await pool.query<{
+        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date;
+      }>(`select o.id,o.checkout_attempt_id as "checkoutAttemptId",o.product_total_kobo::text as total,
+                 o.accepted_policy_content as "acceptedPolicyContent",o.policy_accepted_at as "acceptedPolicyAt"
+          from orders o where o.order_reference=$1`, [orderReference])).rows[0]!;
+      assert.equal(persisted.total, "7500");
+      assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
+      assert.ok(persisted.acceptedPolicyAt instanceof Date);
+      const storedToken = (await pool.query<{ tokenHash: string; lifetime: string }>(
+        `select token_hash as "tokenHash",extract(epoch from expires_at-issued_at)::text as lifetime
+         from guest_order_tokens where order_id=$1`, [persisted.id])).rows[0]!;
+      assert.equal(storedToken.tokenHash, createHash("sha256").update(rawToken).digest("hex"));
+      assert.notEqual(storedToken.tokenHash, rawToken);
+      assert.equal(storedToken.lifetime, "7776000.000000");
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 0);
+      assert.deepEqual((await pool.query("select status from payment_attempts where order_id=$1", [persisted.id])).rows[0], { status: "created" });
+      assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id in (select id from payment_attempts where order_id=$1)", [persisted.id])).rows[0]!.count), 1);
+      const orderNotification = (await pool.query<{ idempotencyKey: string; eventType: string; recipient: string; payload: { orderId?: string; orderReference?: string; productTotalKobo?: string } }>(
+        `select idempotency_key as "idempotencyKey",event_type as "eventType",recipient,payload
+         from email_outbox where idempotency_key=$1`, [`cod395:order-created:${persisted.id}`])).rows[0]!;
+      assert.equal(orderNotification.eventType, "guest_order.created");
+      assert.equal(orderNotification.recipient, customer.email);
+      assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, productTotalKobo: "7500" });
+      assert.equal(JSON.stringify(orderNotification.payload).includes(rawToken), false,
+        "transactional notification does not persist the guest bearer token");
+
+      const receipt = await commerce.guestOrder(orderReference, rawToken);
+      assert.equal((receipt as { orderStatus: string }).orderStatus, "pending_payment");
+      assert.equal(Object.hasOwn(receipt, "customerEmail"), false);
+      assert.equal(Object.hasOwn(receipt, "deliveryAddress"), false);
+      assert.equal(((receipt as { items: Array<{ productName: string }> }).items)[0]!.productName.startsWith("Inventory guest-"), true);
+      await assert.rejects(commerce.guestOrder(orderReference, "A".repeat(43)), (error: unknown) => statusCode(error) === 404);
+      await assert.rejects(commerce.guestOrder(`${orderReference}-wrong`, rawToken), (error: unknown) => statusCode(error) === 404);
+
+      const replay = await commerce.checkout(idempotencyKey, { ...payload, customer: { ...customer, name: "Changed valid body" } });
+      assert.deepEqual(replay, { replay: true, orderReference });
+      assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 0);
+
+      await catalogue.adminProductUpdate(fixture.productId, { name: "Product renamed after checkout" });
+      await pool.query("update product_variants set price_kobo=9900 where id=$1", [fixture.variantIds[0]]);
+      const afterProductEdit = await commerce.guestOrder(orderReference, rawToken) as {
+        items: Array<{ productName: string; sku: string; unitPrice: { amountKobo: number } }>;
+      };
+      const originalItem = afterProductEdit.items.find((item) => item.sku === `INV-${fixtureSlug}-0`);
+      assert.ok(originalItem, "the edited variant retains its original snapshot SKU");
+      assert.equal(originalItem.unitPrice.amountKobo, 2500,
+        "catalogue price changes do not rewrite the edited order item snapshot");
+      assert.match(originalItem.productName, /^Inventory guest-/);
+
+      const rollbackKey = `guest-rollback-${randomUUID()}`;
+      const rollbackFixture = await makeFixture(`guest-rollback-${randomUUID().slice(0, 8)}`, [3]);
+      const rollbackPayload = { ...payload, items: [{ variantId: rollbackFixture.variantIds[0]!, quantity: 1 }] };
+      await assert.rejects(commerce.checkout(rollbackKey, { ...rollbackPayload, acceptedPolicyVersionId: randomUUID() }), (error: unknown) => statusCode(error) === 409);
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [rollbackKey])).rows[0]!.count), 0,
+        "stale policy rolls back the newly claimed idempotency row");
+      const retryAfterRollback = await commerce.checkout(rollbackKey, rollbackPayload);
+      assert.equal(retryAfterRollback.replay, false, "rolled-back checkout key is safely reusable");
+
+      const concurrentFixture = await makeFixture(`guest-race-${randomUUID().slice(0, 8)}`, [1]);
+      const concurrentPayload = {
+        ...payload,
+        items: [{ variantId: concurrentFixture.variantIds[0]!, quantity: 1 }],
+        customer: { ...customer, email: `race-${randomUUID()}@example.invalid` },
+      };
+      const sameKey = `guest-concurrent-${randomUUID()}`;
+      const duplicateResults = await Promise.allSettled([
+        commerce.checkout(sameKey, concurrentPayload),
+        commerce.checkout(sameKey, concurrentPayload),
+      ]);
+      assert.equal(duplicateResults.filter((result) => result.status === "fulfilled" && !result.value.replay).length, 1,
+        "concurrent same-key requests create one order");
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [sameKey])).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations r join checkout_attempts c on c.id=r.checkout_attempt_id where c.idempotency_key=$1", [sameKey])).rows[0]!.count), 0);
+
+      const stockRaceFixture = await makeFixture(`guest-stock-${randomUUID().slice(0, 8)}`, [1]);
+      const stockRace = await Promise.allSettled([
+        commerce.checkout(`stock-race-a-${randomUUID()}`, { ...payload, items: [{ variantId: stockRaceFixture.variantIds[0]!, quantity: 1 }] }),
+        commerce.checkout(`stock-race-b-${randomUUID()}`, { ...payload, items: [{ variantId: stockRaceFixture.variantIds[0]!, quantity: 1 }] }),
+      ]);
+      assert.equal(stockRace.filter((result) => result.status === "fulfilled" && !result.value.replay).length, 2,
+        "unpaid orders may both pass an availability check for the same final unit");
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.reserved), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select on_hand from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.on_hand), 1);
+
+      const denied = new CommerceService(database, inventory, policyService, { authorize: async () => null });
+      await assert.rejects(denied.rotateGuestOrderToken(orderReference, "verified support case"), (error: unknown) => statusCode(error) === 403,
+        "unwired support authorization fails closed");
+      const rotated = await commerce.rotateGuestOrderToken(orderReference, "support-case-opaque-id");
+      assert.equal(rotated.token.length, 43);
+      assert.equal(Math.round((rotated.expiresAt.getTime() - Date.now()) / 1000), 7_776_000);
+      await assert.rejects(commerce.guestOrder(orderReference, rawToken), (error: unknown) => statusCode(error) === 404,
+        "rotation invalidates the previous token");
+      assert.equal((await commerce.guestOrder(orderReference, rotated.token) as { orderReference: string }).orderReference, orderReference);
+      const corrected = await commerce.correctGuestOrderDetails(orderReference,
+        { email: "corrected@example.invalid", deliveryAddress: { line1: "11 New Road", city: "Abuja", state: "FCT", country: "NG" } },
+        "CUSTOMER_CORRECTION", "support-case-opaque-id");
+      assert.deepEqual(corrected.changedFields.sort(), ["deliveryAddress", "email"]);
+      const afterCorrection = (await pool.query<{ total: string; acceptedPolicyContent: string }>(
+        "select product_total_kobo::text as total,accepted_policy_content as \"acceptedPolicyContent\" from orders where id=$1", [persisted.id])).rows[0]!;
+      assert.equal(afterCorrection.total, "7500");
+      assert.equal(afterCorrection.acceptedPolicyContent, currentPolicy.content);
+      assert.equal(Number((await pool.query("select count(*)::int as count from order_items where order_id=$1", [persisted.id])).rows[0]!.count), 2);
+      const recoveryAudit = (await pool.query<{ details: { verificationId?: string; changedFields?: string[] }; action: string }>(
+        `select action,details from audit_events where entity_id=$1 and action like 'guest_order.%' order by occurred_at`, [persisted.id])).rows;
+      assert.ok(recoveryAudit.some((event) => event.action === "guest_order.details_corrected" && event.details.changedFields?.includes("email")));
+      assert.ok(recoveryAudit.every((event) => !JSON.stringify(event.details).includes("corrected@example.invalid")),
+        "recovery and correction audit data must not contain customer PII or raw tokens");
+      await commerce.revokeGuestOrderToken(orderReference, "support-case-opaque-id");
+      await assert.rejects(commerce.guestOrder(orderReference, rotated.token), (error: unknown) => statusCode(error) === 404);
+
+      const nearExpiryToken = randomBytes(32).toString("base64url");
+      const nearExpiryHash = createHash("sha256").update(nearExpiryToken).digest("hex");
+      await pool.query(
+        `with tick as (select statement_timestamp() as now_at)
+         insert into guest_order_tokens (order_id,token_hash,issued_at,expires_at)
+         select $1,$2,tick.now_at-interval '2160 hours'+interval '3 seconds',tick.now_at+interval '3 seconds' from tick`,
+        [persisted.id, nearExpiryHash],
+      );
+      assert.equal((await commerce.guestOrder(orderReference, nearExpiryToken) as { orderReference: string }).orderReference, orderReference,
+        "guest token remains valid immediately before its 90-day expiry");
+      await pool.query("select pg_sleep(3.05)");
+      await assert.rejects(commerce.guestOrder(orderReference, nearExpiryToken), (error: unknown) => statusCode(error) === 404,
+        "guest token is rejected at and after its absolute expiry");
+      await pool.query("update guest_order_tokens set revoked_at=clock_timestamp() where token_hash=$1", [nearExpiryHash]);
+
+      const atBoundaryToken = randomBytes(32).toString("base64url");
+      const atBoundaryHash = createHash("sha256").update(atBoundaryToken).digest("hex");
+      const boundaryToken = (await pool.query<{ lifetime: string }>(
+        `with tick as (select statement_timestamp() as now_at)
+         insert into guest_order_tokens (order_id,token_hash,issued_at,expires_at)
+         select $1,$2,tick.now_at-interval '2160 hours',tick.now_at from tick
+         returning extract(epoch from expires_at-issued_at)::text as lifetime`, [persisted.id, atBoundaryHash])).rows[0]!;
+      assert.equal(boundaryToken.lifetime, "7776000.000000");
+      await assert.rejects(commerce.guestOrder(orderReference, atBoundaryToken), (error: unknown) => statusCode(error) === 404,
+        "the strict expires_at > statement_timestamp check denies a token at its expiry boundary");
+
+      const correctionDenied = new CommerceService(database, inventory, policyService, { authorize: async () => null });
+      await assert.rejects(correctionDenied.correctGuestOrderDetails(orderReference, { phone: "+2348000000001" }, "CONTACT_FIX", "case"),
+        (error: unknown) => statusCode(error) === 403, "unauthorized corrections fail closed");
+    });
+
+    await t.test("failure after token insertion rolls the complete checkout back", async () => {
+      const fixture = await makeFixture(`guest-rollback-late-${randomUUID().slice(0, 8)}`, [2]);
+      const database = drizzle(pool, { schema: commerceSchema });
+      const currentPolicy = await policyService.current();
+      const commerce = new CommerceService(database, inventory, policyService, { authorize: async () => null });
+      const key = `guest-late-rollback-${randomUUID()}`;
+      const customer = {
+        name: "Rollback Guest",
+        email: `rollback-${randomUUID()}@example.invalid`,
+        phone: "+2348000000000",
+        deliveryAddress: { line1: "1 Test Road", city: "Lagos", state: "Lagos", country: "NG" },
+      };
+
+      await pool.query(`create or replace function cod395_fail_token_issue_audit() returns trigger language plpgsql as $$
+        begin
+          if new.action = 'guest_order_token.issued' then
+            raise exception 'forced COD-395 rollback after token insertion';
+          end if;
+          return new;
+        end;
+      $$`);
+      await pool.query("drop trigger if exists cod395_fail_token_issue_audit_trigger on audit_events");
+      await pool.query(`create trigger cod395_fail_token_issue_audit_trigger before insert on audit_events
+        for each row execute function cod395_fail_token_issue_audit()`);
+      try {
+        await assert.rejects(commerce.checkout(key, {
+          items: [{ variantId: fixture.variantIds[0]!, quantity: 1 }],
+          customer,
+          acceptedPolicyVersionId: currentPolicy.versionId,
+          policyAccepted: true,
+        }));
+      } finally {
+        await pool.query("drop trigger if exists cod395_fail_token_issue_audit_trigger on audit_events");
+        await pool.query("drop function if exists cod395_fail_token_issue_audit()");
+      }
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id in (select id from checkout_attempts where idempotency_key=$1)", [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id in (select id from checkout_attempts where idempotency_key=$1)", [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query(`select count(*)::int as count from guest_order_tokens t
+        join orders o on o.id=t.order_id join checkout_attempts ca on ca.id=o.checkout_attempt_id where ca.idempotency_key=$1`, [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query(`select count(*)::int as count from payment_attempts pa
+        join orders o on o.id=pa.order_id join checkout_attempts ca on ca.id=o.checkout_attempt_id where ca.idempotency_key=$1`, [key])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from email_outbox where recipient=$1", [customer.email])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[0]])).rows[0]!.reserved), 0,
+        "stock remains untouched when a later audit insert fails");
+    });
+
+    await t.test("checkout serializes catalogue price changes and both policy publication orders", async () => {
+      const database = drizzle(pool, { schema: commerceSchema });
+      const catalogue = new CatalogueService(database);
+      const commerce = new CommerceService(database, inventory, policyService, { authorize: async () => null });
+      const fixture = await makeFixture(`guest-locks-${randomUUID().slice(0, 8)}`, [3]);
+      const customer = {
+        name: "Lock Order Guest",
+        email: `lock-${randomUUID()}@example.invalid`,
+        phone: "+2348000000000",
+        deliveryAddress: { line1: "2 Test Road", city: "Lagos", state: "Lagos", country: "NG" },
+      };
+      await pool.query("drop trigger if exists cod395_pause_order_insert on orders");
+      await pool.query("drop function if exists cod395_pause_order_insert()");
+      await pool.query("drop trigger if exists cod395_pause_variant_update on product_variants");
+      await pool.query("drop function if exists cod395_pause_variant_update()");
+      await pool.query(`create or replace function cod395_pause_order_insert() returns trigger language plpgsql as $$
+        begin
+          perform pg_sleep(0.8);
+          return new;
+        end;
+      $$`);
+      await pool.query(`create trigger cod395_pause_order_insert before insert on orders
+        for each row execute function cod395_pause_order_insert()`);
+      await pool.query(`create or replace function cod395_pause_variant_update() returns trigger language plpgsql as $$
+        begin
+          perform pg_sleep(0.8);
+          return new;
+        end;
+      $$`);
+      await pool.query(`create trigger cod395_pause_variant_update before update of price_kobo on product_variants
+        for each row execute function cod395_pause_variant_update()`);
+      try {
+        const initialPolicy = await policyService.current();
+        const firstKey = `price-lock-${randomUUID()}`;
+        const priceUpdate = catalogue.adminVariantUpdate(fixture.variantIds[0]!, { priceKobo: 9700 });
+        await waitForPostgresWaitEvent(pool, "PgSleep", "%update product_variants set%");
+        const firstCheckoutPromise = commerce.checkout(firstKey, {
+          items: [{ variantId: fixture.variantIds[0]!, quantity: 1 }], customer,
+          acceptedPolicyVersionId: initialPolicy.versionId, policyAccepted: true,
+        });
+        await waitForLockWaiters(pool, 1, "from product_variants where id=$1 for share");
+        await priceUpdate;
+        const firstCheckout = await firstCheckoutPromise;
+        if (firstCheckout.replay) assert.fail("catalogue lock checkout must create a new order");
+        const firstOrder = (await pool.query<{ id: string; acceptedPolicyVersionId: string }>(
+          "select id,accepted_policy_version_id as \"acceptedPolicyVersionId\" from orders where order_reference=$1",
+          [firstCheckout.data.orderReference])).rows[0]!;
+        assert.equal(firstOrder.acceptedPolicyVersionId, initialPolicy.versionId);
+        assert.equal((await pool.query("select unit_price_kobo::text as price from order_items where order_id=$1", [firstOrder.id])).rows[0]!.price, "9700",
+          "checkout waits for a concurrent catalogue price update and snapshots its committed value");
+        assert.equal((await pool.query("select price_kobo::text as price from product_variants where id=$1", [fixture.variantIds[0]])).rows[0]!.price, "9700");
+
+        const oldPolicy = await policyService.current();
+        let markPublisherReady!: () => void;
+        let allowPublisherCommit!: () => void;
+        const publisherReady = new Promise<void>((resolve) => { markPublisherReady = resolve; });
+        const publisherCanCommit = new Promise<void>((resolve) => { allowPublisherCommit = resolve; });
+        const publisher = database.transaction(async (tx) => {
+          const published = await policyService.publishVersionInTransaction(tx, "COD-395 publication wins first", adminId);
+          markPublisherReady();
+          await publisherCanCommit;
+          return published;
+        });
+        await publisherReady;
+        const staleKey = `policy-publisher-first-${randomUUID()}`;
+        const staleCheckout = commerce.checkout(staleKey, {
+          items: [{ variantId: fixture.variantIds[0]!, quantity: 1 }], customer: { ...customer, email: `stale-${randomUUID()}@example.invalid` },
+          acceptedPolicyVersionId: oldPolicy.versionId, policyAccepted: true,
+        });
+        try {
+          await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for share");
+        } finally {
+          allowPublisherCommit();
+        }
+        const publishedFirst = await publisher;
+        await assert.rejects(staleCheckout, (error: unknown) => statusCode(error) === 409,
+          "a checkout queued behind publication rejects the now-stale policy");
+        assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [staleKey])).rows[0]!.count), 0);
+
+        const checkoutPolicy = await policyService.current();
+        const checkoutFirstKey = `checkout-policy-first-${randomUUID()}`;
+        const checkoutFirstPromise = commerce.checkout(checkoutFirstKey, {
+          items: [{ variantId: fixture.variantIds[0]!, quantity: 1 }], customer: { ...customer, email: `first-${randomUUID()}@example.invalid` },
+          acceptedPolicyVersionId: checkoutPolicy.versionId, policyAccepted: true,
+        });
+        await waitForPostgresWaitEvent(pool, "PgSleep", "%insert into orders%");
+        const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, "COD-395 checkout commits first", adminId));
+        await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
+        const checkoutFirst = await checkoutFirstPromise;
+        const publishedAfterCheckout = await publisherWaiting;
+        if (checkoutFirst.replay) assert.fail("checkout-first publication race must create a new order");
+        const checkoutFirstRow = (await pool.query<{ acceptedPolicyVersionId: string }>(
+          "select accepted_policy_version_id as \"acceptedPolicyVersionId\" from orders where order_reference=$1",
+          [checkoutFirst.data.orderReference])).rows[0]!;
+        assert.equal(checkoutFirstRow.acceptedPolicyVersionId, checkoutPolicy.versionId,
+          "checkout holding the shared policy lock commits its accepted version before the waiting publisher");
+        assert.notEqual(publishedAfterCheckout.versionId, publishedFirst.versionId);
+      } finally {
+        await pool.query("drop trigger if exists cod395_pause_order_insert on orders");
+        await pool.query("drop function if exists cod395_pause_order_insert()");
+        await pool.query("drop trigger if exists cod395_pause_variant_update on product_variants");
+        await pool.query("drop function if exists cod395_pause_variant_update()");
+      }
     });
   });
 });

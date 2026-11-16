@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { AddressInfo } from "node:net";
+import { ConflictException, Module, NotFoundException } from "@nestjs/common";
+import { CheckoutController } from "../src/commerce/checkout.controller.js";
+import { CommerceService } from "../src/commerce/commerce.service.js";
+import { createApiApplication } from "../src/main.js";
+
+let checkoutResult: Record<string, unknown>;
+const calls = { preview: 0, checkout: 0, guestOrder: 0, rateLimit: 0 };
+let previewUnavailable = false;
+let checkoutRateLimited = false;
+const rateLimitAddresses: string[] = [];
+
+const service = {
+  preview: async () => {
+    calls.preview += 1;
+    if (previewUnavailable) throw new ConflictException({
+      code: "AVAILABILITY_CHANGED",
+      fieldErrors: [{ path: "items[0].variantId", code: "OUT_OF_STOCK", variantId: "350e8400-e29b-41d4-a716-446655440002" }],
+    });
+    return { items: [], productTotal: { amountKobo: 0, currency: "NGN" }, deliveryChargeExcluded: true, deliveryDisclosure: "Delivery is separate." };
+  },
+  checkout: async () => { calls.checkout += 1; return checkoutResult; },
+  consumeCheckoutRateLimit: async (address: string) => {
+    calls.rateLimit += 1;
+    rateLimitAddresses.push(address);
+    return { allowed: !checkoutRateLimited, retryAfterSeconds: 23 };
+  },
+  guestOrder: async () => { calls.guestOrder += 1; throw new NotFoundException({ code: "GUEST_ORDER_NOT_FOUND" }); },
+};
+
+@Module({
+  controllers: [CheckoutController],
+  providers: [{ provide: CommerceService, useValue: service }],
+})
+class CheckoutHttpTestModule {}
+
+test("checkout and guest-order HTTP paths protect private responses and reject untrusted fields", async (context) => {
+  calls.preview = 0;
+  calls.checkout = 0;
+  calls.guestOrder = 0;
+  calls.rateLimit = 0;
+  rateLimitAddresses.length = 0;
+  previewUnavailable = false;
+  checkoutRateLimited = false;
+  const app = await createApiApplication(CheckoutHttpTestModule);
+  await app.listen(0, "127.0.0.1");
+  context.after(async () => app.close());
+  const address = app.getHttpServer().address() as AddressInfo;
+  const base = `http://127.0.0.1:${address.port}`;
+  const capturedLogs: string[] = [];
+  const originalWrite = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    capturedLogs.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stdout.write;
+  const valid = {
+    items: [{ variantId: "350e8400-e29b-41d4-a716-446655440002", quantity: 1 }],
+    customer: {
+      name: "Sample Guest",
+      email: "guest@example.invalid",
+      phone: "+2348000000000",
+      deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
+    },
+    acceptedPolicyVersionId: "350e8400-e29b-41d4-a716-446655440004",
+    policyAccepted: true,
+  };
+
+  checkoutResult = { replay: false, data: {
+    orderReference: "AUR-350E8400E29B41D4A716446655440001",
+    orderStatus: "pending_payment",
+    productTotal: { amountKobo: 2500, currency: "NGN" },
+    deliveryChargeExcluded: true,
+    deliveryDisclosure: "Delivery is quoted and paid separately outside this website.",
+    productPayment: { status: "created" },
+    guestAccessToken: "opaque-token-that-is-only-returned-on-initial-create-000000",
+  } };
+
+  try {
+  previewUnavailable = true;
+  const availability = await fetch(`${base}/checkouts/preview`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ items: valid.items }),
+  });
+  assert.equal(availability.status, 409);
+  const availabilityProblem = await availability.json() as { fieldErrors: Array<{ variantId?: string }> };
+  assert.equal(availabilityProblem.fieldErrors[0]!.variantId, "350e8400-e29b-41d4-a716-446655440002");
+  previewUnavailable = false;
+
+  const created = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "test-http-key", "cf-connecting-ip": "203.0.113.10" },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  assert.equal(created.headers.get("cache-control"), "no-store");
+  assert.equal(created.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(calls.checkout, 1);
+  assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
+
+  checkoutResult = { replay: true, orderReference: "AUR-350E8400E29B41D4A716446655440001" };
+  const replay = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "test-http-key" },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { data: { orderReference: "AUR-350E8400E29B41D4A716446655440001", recovery: { method: "support" } } });
+  assert.equal(replay.headers.get("cache-control"), "no-store");
+  assert.equal(replay.headers.get("referrer-policy"), "no-referrer");
+
+  const untrustedPrice = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "untrusted-price" },
+    body: JSON.stringify({ ...valid, items: [{ ...valid.items[0], unitPrice: { amountKobo: 1, currency: "NGN" } }] }),
+  });
+  assert.equal(untrustedPrice.status, 422);
+  assert.equal(untrustedPrice.headers.get("cache-control"), "no-store");
+  assert.equal(untrustedPrice.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(calls.checkout, 2, "DTO validation rejects client prices before checkout service access");
+
+  checkoutRateLimited = true;
+  const throttled = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "rate-limited", "cf-connecting-ip": "203.0.113.11" },
+    body: JSON.stringify(valid),
+  });
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.headers.get("retry-after"), "23");
+  assert.equal(throttled.headers.get("cache-control"), "no-store");
+  assert.equal(throttled.headers.get("referrer-policy"), "no-referrer");
+  const throttledProblem = await throttled.json() as { status: number; code: string };
+  assert.equal(throttledProblem.status, 429);
+  assert.equal(throttledProblem.code, "RATE_LIMITED");
+  assert.equal(calls.checkout, 2, "rate-limited requests never invoke the order transaction");
+  assert.equal(rateLimitAddresses.at(-1), "203.0.113.11");
+  checkoutRateLimited = false;
+
+  const invalidJson = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "malformed-json" },
+    body: "{",
+  });
+  assert.equal(invalidJson.status, 400);
+  assert.equal(invalidJson.headers.get("cache-control"), "no-store");
+  assert.equal(invalidJson.headers.get("referrer-policy"), "no-referrer");
+
+  const privateToken = "sensitive-bearer-token-should-never-be-logged-0000000000000000";
+  const privateRead = await fetch(`${base}/guest/orders/AUR-350E8400E29B41D4A716446655440001`, {
+    headers: { authorization: `Bearer ${privateToken}` },
+  });
+  assert.equal(privateRead.status, 404);
+  assert.equal(privateRead.headers.get("cache-control"), "no-store");
+  assert.equal(privateRead.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(calls.guestOrder, 1);
+  const joinedLogs = capturedLogs.join("");
+  for (const privateValue of [privateToken, "opaque-token-that-is-only-returned-on-initial-create-000000", "Sample Guest", "guest@example.invalid", "+2348000000000"]) {
+    assert.equal(joinedLogs.includes(privateValue), false, `request logs must omit ${privateValue}`);
+  }
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+});
