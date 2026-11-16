@@ -6,6 +6,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { test } from "node:test";
+import { DatabaseReadinessService } from "../src/database/readiness.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env.local") });
 
@@ -18,6 +19,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   const pool = new Pool({ connectionString });
   context.after(async () => pool.end());
+  const readiness = new DatabaseReadinessService(pool);
+  assert.equal(await readiness.isReady(), true, "readiness should succeed against the isolated PostgreSQL test database");
   const db = drizzle(pool);
   const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 
