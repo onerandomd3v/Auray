@@ -29,6 +29,13 @@
       "when": 1794789860015,
       "tag": "0003_guest_order_token_expiry",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794816000000,
+      "tag": "0004_policy_acceptance_immutable",
+      "breakpoints": true
     }
   ]
 }

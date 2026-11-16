@@ -1,0 +1,21 @@
+# Policy versioning and checkout integration
+
+## Initial activation
+
+`apps/api/scripts/activate-initial-policy.ts` is a manually invoked setup command. Run migrations first, then invoke `pnpm --filter @auray/api policy:activate-initial` against the intended database. The command requires its explicit confirmation flag, reads only `docs/business-policy.md`, normalizes Windows CRLF line endings to LF, and checks the pinned UTF-8 SHA-256 for the owner-approved source at commit `bb51f71413b67dd90f2331c98768c223bd05dd77`. It does not run during API startup or deployment.
+
+The operation publishes and activates version 1 in one transaction. Repeating it when the exact version 1 is active succeeds without creating a version or audit duplicate. Repeating it after a later version is active returns a no-op success and leaves the current pointer unchanged. A changed source or conflicting version 1 fails safely. The database records separate append-only publication and activation audit events with source path, source commit and content hash. No public or unauthenticated publishing endpoint is provided.
+
+Policy drafts use the singleton `policy_drafts` table. Rows in `policy_versions` are immutable published versions; `active_policy` is the one-row authoritative pointer. Public reads join only through that pointer, so draft text is never returned.
+
+## COD-395 checkout contract
+
+On a new order path, COD-395 must open one PostgreSQL `READ COMMITTED` transaction, acquire the checkout-attempt mutex required by COD-390, and call `PolicyService.validateCheckoutAcceptance(tx, input)` before inserting the order. Persist the returned `versionId`, exact `content`, and database `acceptedAt` values on the order in that same transaction. Keep the transaction and its policy row lock through commit. Skip policy validation on an idempotent replay that returns an already-created order and its original acceptance snapshot. Do not hold this transaction open over Bachs or other network requests.
+
+The service requires `policyAccepted === true` and a UUID `acceptedPolicyVersionId`. Missing/false acceptance and malformed IDs fail with 422. A non-current ID fails with 409 `POLICY_VERSION_STALE`, including the current version ID and number. If no active policy exists, checkout fails closed with 503. The public `GET /v1/policies/current` route is unauthenticated and returns the COD-383 `PolicyEnvelope`; it returns 404 if initial activation has not happened.
+
+The validation service first locks only `active_policy(id = 1)` with `FOR SHARE`, then reads the immutable policy by the returned ID in a second statement. This must be called inside the order transaction and the lock must remain held through commit. All policy writers use the transaction-scoped advisory lock before selecting or allocating a version, then lock/update the active pointer and append audit events in that transaction. If checkout locks first, publication waits until the order commits. If publication commits first, checkout sees the new pointer and rejects stale acceptance. Retry the whole order transaction after PostgreSQL serialization/deadlock errors.
+
+## COD-407 owner publication integration
+
+COD-407 owns authenticated draft creation/editing, preview, CSRF checks, explicit owner authorization, route protections and publication UX. Its authorized publish operation should call `PolicyService.publishVersionInTransaction(tx, content, authenticatedAdminId)` inside its transaction after confirming its draft and owner authorization. That method serializes publishers, creates the next immutable published version, switches the active pointer and writes publication/activation audit events atomically. Do not expose it through an unauthenticated route or call it from a deployment hook. Admin authentication and session rules remain owned by COD-385.

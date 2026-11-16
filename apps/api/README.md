@@ -1,6 +1,12 @@
 # Auray API
 
-NestJS modular-monolith REST API. Commerce endpoints are added in their assigned work; this foundation provides shared HTTP behavior for future controllers.
+NestJS modular-monolith REST API. Public catalogue and current-policy reads are implemented; other commerce endpoints are added in their assigned work.
+
+The active published policy is available without an admin session at `GET /v1/policies/current`. Checkout acceptance is an internal transaction service for COD-395; it has no public mutation endpoint.
+
+## Initial policy activation
+
+After applying migrations, the owner-approved initial policy can be activated explicitly with `pnpm --filter @auray/api policy:activate-initial`. This command requires a configured `DATABASE_URL`, checks the pinned contents of `docs/business-policy.md`, and is never run automatically at API startup. See [`docs/policy-versioning.md`](../../docs/policy-versioning.md) for the COD-395 transaction contract and COD-407 integration boundary.
 
 ## Catalogue routes
 
