@@ -174,7 +174,7 @@ export class CommerceService {
     };
   }
 
-  /** Create one unpaid order, snapshots, reservations, and a one-time guest token atomically. */
+  /** Create one unpaid order, snapshots, and a one-time guest token atomically. */
   async checkout(idempotencyKey: string, input: CheckoutInput): Promise<
     | { replay: true; orderReference: string }
     | { replay: false; data: Record<string, unknown> }
@@ -243,9 +243,6 @@ export class CommerceService {
             line.product.size, line.product.color, line.product.priceKobo.toString(), line.quantity, line.lineTotal.toString(),
           ]);
       }
-
-      await this.inventory.reserveInTransaction(tx as InventoryTransaction, inserted.id,
-        itemSnapshots.map(({ variantId, quantity }) => ({ variantId, quantity })), order.id);
 
       const paymentAttemptIdempotencyKey = `cod395:${order.id}`;
       const paymentAttempt = first(await this.query<{ id: string }>(tx,

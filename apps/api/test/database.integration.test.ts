@@ -1322,7 +1322,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(storedToken.tokenHash, createHash("sha256").update(rawToken).digest("hex"));
       assert.notEqual(storedToken.tokenHash, rawToken);
       assert.equal(storedToken.lifetime, "7776000.000000");
-      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 2);
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 0);
       assert.deepEqual((await pool.query("select status from payment_attempts where order_id=$1", [persisted.id])).rows[0], { status: "created" });
       assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id in (select id from payment_attempts where order_id=$1)", [persisted.id])).rows[0]!.count), 1);
       const orderNotification = (await pool.query<{ idempotencyKey: string; eventType: string; recipient: string; payload: { orderId?: string; orderReference?: string; productTotalKobo?: string } }>(
@@ -1345,7 +1345,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const replay = await commerce.checkout(idempotencyKey, { ...payload, customer: { ...customer, name: "Changed valid body" } });
       assert.deepEqual(replay, { replay: true, orderReference });
       assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 1);
-      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 2);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 0);
 
       await catalogue.adminProductUpdate(fixture.productId, { name: "Product renamed after checkout" });
       await pool.query("update product_variants set price_kobo=9900 where id=$1", [fixture.variantIds[0]]);
@@ -1381,16 +1381,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(duplicateResults.filter((result) => result.status === "fulfilled" && !result.value.replay).length, 1,
         "concurrent same-key requests create one order");
       assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [sameKey])).rows[0]!.count), 1);
-      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations r join checkout_attempts c on c.id=r.checkout_attempt_id where c.idempotency_key=$1", [sameKey])).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations r join checkout_attempts c on c.id=r.checkout_attempt_id where c.idempotency_key=$1", [sameKey])).rows[0]!.count), 0);
 
       const stockRaceFixture = await makeFixture(`guest-stock-${randomUUID().slice(0, 8)}`, [1]);
       const stockRace = await Promise.allSettled([
         commerce.checkout(`stock-race-a-${randomUUID()}`, { ...payload, items: [{ variantId: stockRaceFixture.variantIds[0]!, quantity: 1 }] }),
         commerce.checkout(`stock-race-b-${randomUUID()}`, { ...payload, items: [{ variantId: stockRaceFixture.variantIds[0]!, quantity: 1 }] }),
       ]);
-      assert.equal(stockRace.filter((result) => result.status === "fulfilled" && !result.value.replay).length, 1,
-        "competing checkouts cannot sell the final unit twice");
-      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.reserved), 1);
+      assert.equal(stockRace.filter((result) => result.status === "fulfilled" && !result.value.replay).length, 2,
+        "unpaid orders may both pass an availability check for the same final unit");
+      assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.reserved), 0);
+      assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.count), 0);
+      assert.equal(Number((await pool.query("select on_hand from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.on_hand), 1);
 
       const denied = new CommerceService(database, inventory, policyService, { authorize: async () => null });
       await assert.rejects(denied.rotateGuestOrderToken(orderReference, "verified support case"), (error: unknown) => statusCode(error) === 403,
@@ -1449,7 +1451,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         (error: unknown) => statusCode(error) === 403, "unauthorized corrections fail closed");
     });
 
-    await t.test("failure after reservation and token insertion rolls the complete checkout back", async () => {
+    await t.test("failure after token insertion rolls the complete checkout back", async () => {
       const fixture = await makeFixture(`guest-rollback-late-${randomUUID().slice(0, 8)}`, [2]);
       const database = drizzle(pool, { schema: commerceSchema });
       const currentPolicy = await policyService.current();
@@ -1493,7 +1495,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         join orders o on o.id=pa.order_id join checkout_attempts ca on ca.id=o.checkout_attempt_id where ca.idempotency_key=$1`, [key])).rows[0]!.count), 0);
       assert.equal(Number((await pool.query("select count(*)::int as count from email_outbox where recipient=$1", [customer.email])).rows[0]!.count), 0);
       assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[0]])).rows[0]!.reserved), 0,
-        "reservation balance is restored when a later audit insert fails");
+        "stock remains untouched when a later audit insert fails");
     });
 
     await t.test("checkout serializes catalogue price changes and both policy publication orders", async () => {
