@@ -156,6 +156,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     }
     const visited: string[] = [];
     let cursor: string | undefined;
+    let firstCursor: string | undefined;
     for (let index = 0; index < productSlugs.length; index++) {
       const page = await catalogue.productsPublic({
         limit: "1",
@@ -171,12 +172,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const payload = JSON.parse(Buffer.from(page.nextCursor, "base64url").toString("utf8")) as { normalizedName: string; slug: string };
         assert.equal(payload.normalizedName, name.toLowerCase());
         assert.equal(payload.slug, productSlugs[index]);
+        if (index === 0) firstCursor = page.nextCursor;
         cursor = page.nextCursor;
       } else {
         assert.equal(page.nextCursor, null, "the final boundary has no continuation cursor");
       }
     }
     assert.deepEqual(visited, productSlugs, "each cursor returns the next name/slug boundary exactly once");
+    assert.ok(firstCursor);
+    return firstCursor;
   };
   const escapedName = "\u0001".repeat(240);
   const maxSlugGroup = ["a", "b", "c"].map((prefix) => prefix.repeat(180));
