@@ -15,23 +15,23 @@ type CheckboxProps = Omit<ComponentProps<"input">, "type" | "id"> & {
 export function Checkbox({ id, label, description, error, className, ...input }: CheckboxProps) {
   const ids = [description ? `${id}-description` : null, error ? `${id}-error` : null].filter(Boolean).join(" ") || undefined;
   return (
-    <div className={cx("flex gap-3", className)}>
-      <span className="relative mt-0.5 flex size-5 shrink-0">
+    <div className={cx("flex gap-4", className)}>
+      <span className="relative mt-[3px] flex size-[18px] shrink-0">
         <input
           id={id}
           type="checkbox"
           aria-invalid={error ? true : undefined}
           aria-describedby={ids}
-          className="peer size-5 cursor-pointer appearance-none rounded-control border border-border-strong bg-surface-raised transition-colors checked:border-action checked:bg-action disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-sunken aria-invalid:border-danger"
+          className="peer size-[18px] cursor-pointer appearance-none border border-border-strong bg-surface-raised transition-colors duration-300 ease-soft checked:border-action checked:bg-action hover:border-text disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-sunken aria-invalid:border-danger"
           {...input}
         />
         <svg
           aria-hidden="true"
           viewBox="0 0 16 16"
-          className="pointer-events-none absolute inset-0 m-auto size-3.5 text-action-text opacity-0 peer-checked:opacity-100"
+          className="pointer-events-none absolute inset-0 m-auto size-3 text-action-text opacity-0 transition-opacity duration-300 peer-checked:opacity-100"
           fill="none"
         >
-          <path d="m3.5 8.5 3 3 6-7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m3.5 8.5 3 3 6-7" stroke="currentColor" strokeWidth="1.4" />
         </svg>
       </span>
       <div className="flex flex-col gap-1">
@@ -39,12 +39,12 @@ export function Checkbox({ id, label, description, error, className, ...input }:
           {label}
         </label>
         {description ? (
-          <p id={`${id}-description`} className="text-small text-text-muted">
+          <p id={`${id}-description`} className="text-caption text-text-muted">
             {description}
           </p>
         ) : null}
         {error ? (
-          <p id={`${id}-error`} className="text-small font-semibold text-danger">
+          <p id={`${id}-error`} className="text-caption text-danger">
             <span className="sr-only">Error: </span>
             {error}
           </p>

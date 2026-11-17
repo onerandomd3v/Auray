@@ -1,3 +1,4 @@
+export { Accordion } from "./accordion";
 export { Alert } from "./alert";
 export { Badge, StatusBadge } from "./badge";
 export { Button, ButtonLink, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
@@ -12,6 +13,7 @@ export { OptionGroup, type Option } from "./option-group";
 export { formatNaira, Price } from "./price";
 export { ProductCard } from "./product-card";
 export { QuantityStepper } from "./quantity-stepper";
+export { Reveal } from "./reveal";
 export { Skeleton } from "./skeleton";
 export { Spinner } from "./spinner";
 export * from "./status";

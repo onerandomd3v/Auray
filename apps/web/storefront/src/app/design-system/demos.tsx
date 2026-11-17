@@ -17,7 +17,7 @@ export function DialogDemo() {
         description="Please read the latest Business Policies and accept them again before placing your order."
         footer={
           <>
-            <Button variant="ghost" onClick={() => setOpen(false)}>
+            <Button variant="link" onClick={() => setOpen(false)}>
               Back to cart
             </Button>
             <Button onClick={() => setOpen(false)}>Review policies</Button>

@@ -3,30 +3,19 @@ import { cx } from "./cx";
 import { statusMaps, type StatusKind, type Tone } from "./status";
 
 const tones: Record<Tone, string> = {
-  neutral: "border-border bg-surface-sunken text-text",
-  success: "border-success-border bg-success-bg text-success",
-  warning: "border-warning-border bg-warning-bg text-warning",
-  danger: "border-danger-border bg-danger-bg text-danger",
-  info: "border-info-border bg-info-bg text-info",
-  brand: "border-olive bg-olive text-ivory",
+  neutral: "bg-surface-sunken text-text",
+  success: "bg-success-bg text-success",
+  warning: "bg-warning-bg text-warning",
+  danger: "bg-danger-bg text-danger",
+  info: "bg-info-bg text-info",
+  brand: "bg-olive text-ivory",
 };
 
-type BadgeProps = { tone?: Tone; children: ReactNode; dot?: boolean; className?: string };
+type BadgeProps = { tone?: Tone; children: ReactNode; className?: string };
 
-/** Small status or metadata label. Colour is never the only signal: the text carries the meaning. */
-export function Badge({ tone = "neutral", children, dot = true, className }: BadgeProps) {
-  return (
-    <span
-      className={cx(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-control border px-2.5 py-1 text-label font-semibold uppercase",
-        tones[tone],
-        className,
-      )}
-    >
-      {dot ? <span aria-hidden="true" className="size-1.5 rounded-full bg-current" /> : null}
-      {children}
-    </span>
-  );
+/** Small, square status or metadata label. The text carries the meaning, never the colour alone. */
+export function Badge({ tone = "neutral", children, className }: BadgeProps) {
+  return <span className={cx("eyebrow inline-flex items-center whitespace-nowrap px-2.5 py-1.5", tones[tone], className)}>{children}</span>;
 }
 
 type StatusBadgeProps<K extends StatusKind> = { kind: K; value: keyof (typeof statusMaps)[K]; className?: string };

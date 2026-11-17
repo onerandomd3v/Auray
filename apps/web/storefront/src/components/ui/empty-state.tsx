@@ -7,11 +7,11 @@ type EmptyStateProps = { title: string; description?: ReactNode; action?: ReactN
 /** Calm, centred message for empty lists, missing pages and finished flows. */
 export function EmptyState({ title, description, action, className }: EmptyStateProps) {
   return (
-    <div className={cx("mx-auto flex max-w-md flex-col items-center gap-4 px-6 py-16 text-center", className)}>
-      <LogoMark className="h-8 w-9 text-olive" />
+    <div className={cx("mx-auto flex max-w-md flex-col items-center gap-5 px-6 py-24 text-center", className)}>
+      <LogoMark className="h-6 w-7 text-olive" />
       <h2 className="font-display text-display-sm text-text">{title}</h2>
       {description ? <div className="text-body text-text-muted">{description}</div> : null}
-      {action ? <div className="mt-2">{action}</div> : null}
+      {action ? <div className="mt-4">{action}</div> : null}
     </div>
   );
 }

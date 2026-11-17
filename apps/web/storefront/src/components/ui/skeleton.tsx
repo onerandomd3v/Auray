@@ -6,7 +6,7 @@ export function Skeleton({ className }: { className?: string }) {
     <div
       aria-hidden="true"
       className={cx(
-        "animate-shimmer rounded-card bg-[linear-gradient(90deg,var(--color-surface-sunken)_0%,#fbf9e4_50%,var(--color-surface-sunken)_100%)] bg-[length:200%_100%]",
+        "animate-shimmer bg-[linear-gradient(90deg,var(--color-surface-sunken)_0%,#fbf9e4_50%,var(--color-surface-sunken)_100%)] bg-[length:200%_100%]",
         className,
       )}
     />
