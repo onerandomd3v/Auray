@@ -1,6 +1,6 @@
 # COD-386 Bachs sandbox verification
 
-**Result: Bachs sandbox checkout, status inquiry, same-key retry, and signed CLI event forwarding passed. Simulated card payment and refund verification remain incomplete.** This report separates actual sandbox requests from local deterministic fixtures. No production payment, order, inventory, or customer data was accessed.
+**Result: Bachs sandbox checkout, status inquiry, same-key retry, signed CLI event forwarding, card settlement, and simulated refund passed.** Bachs reports the refund as successful for the full NGN 102.00. This report separates actual sandbox requests from local deterministic fixtures. No production payment, order, inventory, or customer data was accessed.
 
 ## Environment checked
 
@@ -17,7 +17,10 @@ The first checkout attempt used NGN 10.00 and Bachs returned HTTP 400 `VALIDATIO
 | NGN 100.00 checkout initiation against Bachs | **Passed** | Existing adapter created session `chk_kDoOHX59BjkdPy2K`, hosted URL host `sandbox-checkout.bachs.io`, expiry `2026-11-17T08:05:16.375Z`, initial status `open`. Full URL was not recorded. |
 | Status inquiry against Bachs | **Passed** | Adapter inquiry returned the same provider session ID and normalized status `pending`; payment was not settled. |
 | Retry same initiation key against Bachs | **Passed** | In the successful verifier run, the identical request and idempotency key returned the same checkout session (`retry_same_session=true`). Verification identity: `cod386-20261117-refund01`. |
-| Earlier ambiguous checkout request | **Incomplete / outcome unknown** | A request returned normalized `ProviderError kind=ambiguous` without an HTTP status or provider session ID, and the random verification identity was not recorded at that time. It could not be retried under the same key. A later, separate run used a recorded stable identity and passed; the ambiguous attempt remains unreconciled. No card payment was submitted. |
+| Earlier ambiguous checkout request | **Incomplete / outcome unknown** | A request returned normalized `ProviderError kind=ambiguous` without an HTTP status or provider session ID, and the random verification identity was not recorded at that time. It could not be retried under the same key. That specific attempt remains unreconciled; the later card-only session is separate and verified. |
+| Card-only sandbox checkout | **Passed** | Added optional NGN payment-method selection to the adapter and created card-only session `chk_nuRuikxYUGa5Oo6o`, verification identity `cod386-card-20261117a`. Bachs returned an HTTPS sandbox checkout, same-session retry, and matching pending inquiry. The session requested only `NGN_CARD`. |
+| Card payment settlement | **Passed** | Bachs inquiry returned session `completed`, `payment_status=succeeded`, amount `NGN 100.00`, charge `ch_39124ab152c442cf9ac0abddec055847`. Payment lookup returned `succeeded`, `is_refundable=true`, amount `NGN 102.00`; the Bachs receipt showed Card and the ₦2.00 processing fee. |
+| Simulated sandbox refund | **Passed** | Created full refund `rfnd_sNPEQk54fXIT9XJ1` with sandbox `simulated_outcome=success`. Bachs first returned `processing`, then its status inquiry returned `success` with `refunded_amount=102.00`. No duplicate refund request was sent. |
 | Local isolated webhook receiver | **Passed with synthetic fixtures** | `pnpm --filter @auray/api bachs:webhook:listen` starts a receiver at `http://127.0.0.1:4179/webhooks/bachs`, bound only to `127.0.0.1`. It verifies the raw body with the existing Bachs adapter, returns normalized event metadata, and explicitly reports `processed: false`; it has no database/order/inventory dependency. Oversized chunked request coverage confirms the client receives HTTP 413 after the request body is drained. |
 | Bachs CLI browser pairing | **Blocked / denied** | The browser pairing attempt returned `the request was denied`; the local CLI remains unpaired. The environment API key was sufficient to start forwarding. |
 | Bachs CLI local webhook forwarding | **Passed** | `bachs listen --forward-to 127.0.0.1:4179/webhooks/bachs --events collection.succeeded` started and was stopped after the test. The generated session secret was passed directly to the loopback receiver process and never printed or stored. |
@@ -25,8 +28,8 @@ The first checkout attempt used NGN 10.00 and Bachs returned HTTP 400 `VALIDATIO
 | Raw-body signature acceptance and rejection | **Passed locally with synthetic HMAC fixtures** | Focused tests verify valid raw bytes, modified bytes, invalid signatures, stale timestamps, and acceptance when a matching signature appears after another `v1` signature. These are local verifier tests, not Bachs delivery evidence. |
 | Duplicate event identity and normalization | **Passed locally with synthetic payloads** | Repeated event payloads preserve the same provider event ID; success, underpayment, expiry, and cancellation normalization are covered. The adapter returns the identifier for the payment workflow to deduplicate; it does not itself persist/deduplicate events. |
 | Sandbox host and production order/inventory separation | **Passed at adapter boundary** | Authenticated requests used the sandbox host. The loopback receiver has no database/order/inventory dependency and explicitly reports `processed: false`. No production order or inventory was accessed. |
-| Simulated card payment | **Blocked by browser automation** | The sandbox session remains open and unpaid. Opening its hosted checkout through local Playwright was rejected by the local command policy before execution; the in-app CUA runtime also failed to initialize. No card data was submitted. |
-| Refund initiation, simulated outcome, and status inquiry | **Blocked** | No eligible settled sandbox card charge exists. Local tests cover NGN bank-transfer refund rejection, permission normalization and response mapping only. |
+| Simulated card payment | **Passed** | User completed the card-only sandbox checkout. Bachs API confirms the session and charge succeeded; the screenshot confirms the hosted checkout payment method was Card. No card number or security code was recorded. |
+| Refund initiation and status inquiry | **Passed** | Bachs accepted the sandbox refund request and status inquiry reached `success`, refunding NGN 102.00. |
 | Sanitized provider request/response evidence | **Partial, recorded here** | Recorded HTTP 400 validation and NGN minimum, successful session ID/URL host/expiry/status, same-session retry, inquiry status, and signed-event HTTP 200. No API key, hosted URL token, customer email, or signing secret was recorded. |
 
 ## Locally executed checks
@@ -35,7 +38,7 @@ The expanded `apps/api/test/provider-adapters.test.ts` suite covers default sand
 
 Executed locally on the verification branch:
 
-- `pnpm --filter @auray/api exec tsx --test test/provider-adapters.test.ts` — **passed, 10/10**.
+- `pnpm --filter @auray/api exec tsx --test test/provider-adapters.test.ts` — **passed, 12/12** after adding NGN card-only checkout coverage and preserving provider-returned inquiry IDs.
 - `pnpm --filter @auray/api exec tsx --test test/local-bachs-webhook-server.test.ts test/provider-adapters.test.ts` — **passed, 14/14** after the review fix. This includes oversized chunked-body HTTP 413 delivery and explicit `evt_1` assertions for both normalized deliveries; the stale-timestamp test signs the stale timestamp itself.
 - `pnpm --filter @auray/api bachs:sandbox:checkout` — **passed** for NGN 100.00 with verification identity `cod386-20261117-refund01`; returned a hosted session, same-session retry, and matching status inquiry. An earlier NGN 10.00 request failed validation because it was below Bachs' minimum.
 - `bachs listen ...` plus `bachs trigger collection.succeeded` — **passed**; signed synthetic sandbox event returned HTTP 200 from the isolated receiver, then both processes were stopped.
@@ -51,4 +54,4 @@ The local Bachs dashboard form is not needed for CLI forwarding. Run `bachs list
 
 ## Follow-up required to complete sandbox verification
 
-Complete the NGN 100.00 session in the Bachs sandbox hosted checkout using the documented sandbox test flow, then confirm settled status and retrieve `charge_id` / `is_refundable`. Use the eligible NGN card route and sandbox-only simulated refund outcome if enabled, then retrieve refund status. The local Playwright open command was rejected by command policy before execution, and CUA was unavailable; no payment or refund was attempted. Do not use production credentials. COD-386's authenticated checkout, inquiry, provider idempotency, and signed event-forwarding checks have passed; payment settlement and refund acceptance remain **incomplete**.
+COD-386's authenticated checkout, inquiry, provider idempotency, signed event-forwarding, card settlement, and full simulated refund are complete. Bachs reports refund `rfnd_sNPEQk54fXIT9XJ1` as successful for NGN 102.00. The separate earlier checkout attempt with an ambiguous outcome remains unreconciled, but no payment or refund was associated with that unknown attempt. Do not use production credentials.

@@ -71,6 +71,7 @@ async function verifyCheckout(): Promise<void> {
     idempotencyKey: `cod386-sandbox-${verificationId}`,
     successUrl: "https://example.com/auray/sandbox-success",
     cancelUrl: "https://example.com/auray/sandbox-cancel",
+    paymentMethodTypes: ["NGN_CARD" as const],
   };
 
   try {
@@ -78,12 +79,14 @@ async function verifyCheckout(): Promise<void> {
     const checkoutUrl = new URL(checkout.checkoutUrl);
     if (checkoutUrl.protocol !== "https:") throw new Error("Bachs returned a non-HTTPS checkout URL.");
 
-    let retryMatches: boolean | "provider-in-progress" = false;
+    let retryMatches: boolean | "provider-in-progress" | "inconclusive" = false;
     try {
       const retry = await gateway.initiateCheckout(input);
       retryMatches = retry.providerSessionId === checkout.providerSessionId;
     } catch (error) {
-      if (error instanceof ProviderError && error.kind === "retryable") retryMatches = "provider-in-progress";
+      if (error instanceof ProviderError && error.kind === "retryable") {
+        retryMatches = error.code === "IDEMPOTENCY_IN_PROGRESS" ? "provider-in-progress" : "inconclusive";
+      }
       else throw error;
     }
 

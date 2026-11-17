@@ -27,6 +27,18 @@ test("Bachs checkout carries exact amount and stable idempotency identity", asyn
   await assert.rejects(() => gateway.initiateCheckout({ ...input, currency: "USD" as "NGN" }), ProviderError);
 });
 
+test("Bachs checkout can restrict payment methods to an eligible NGN card route", async () => {
+  let requestBody: Record<string, unknown> | undefined;
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (_input, init) => {
+    requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return response({ checkout_id: "chk_card", checkout_url: "https://checkout.bachs.io/c/card", status: "open" });
+  });
+  const input = { orderReference: "AUR-CARD", amountKobo: 10000n, currency: "NGN" as const, customerEmail: "card@example.test", idempotencyKey: "cod386-card-only", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel", paymentMethodTypes: ["NGN_CARD"] as const };
+  await gateway.initiateCheckout(input);
+  assert.deepEqual(requestBody?.payment_method_types, ["NGN_CARD"]);
+  await assert.rejects(() => gateway.initiateCheckout({ ...input, paymentMethodTypes: [] }), (error: unknown) => error instanceof ProviderError && error.kind === "validation");
+});
+
 test("Bachs classifies request timeout as ambiguous and hides provider response bodies", async () => {
   const timeout = new BachsPaymentGateway({ apiKey: "sandbox-key", timeoutMs: 2 }, async (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("secret leaked")))));
   await assert.rejects(() => timeout.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "ambiguous" && !e.message.includes("secret"));
@@ -78,11 +90,17 @@ test("Bachs inquiry preserves expired and cancelled session statuses", async () 
   assert.equal((await gateway.getPaymentStatus("chk_cancelled")).status, "failed");
 });
 
+test("Bachs inquiry retains the checkout ID returned by the provider", async () => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_id: "chk_provider", status: "completed", payment_status: "succeeded" }));
+  const inquiry = await gateway.getPaymentStatus("chk_requested");
+  assert.equal(inquiry.providerSessionId, "chk_provider");
+});
+
 test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
   const inProgress = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_IN_PROGRESS" }, 409));
   const conflict = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_CONFLICT" }, 409));
   const input = { orderReference: "AUR-1", amountKobo: 1001n, currency: "NGN" as const, customerEmail: "test@example.com", idempotencyKey: "stable", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
-  await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable);
+  await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable && e.code === "IDEMPOTENCY_IN_PROGRESS");
   await assert.rejects(() => conflict.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && !e.retryable && e.kind === "terminal");
 });
 
