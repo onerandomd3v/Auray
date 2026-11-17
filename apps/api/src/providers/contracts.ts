@@ -1,0 +1,47 @@
+export type ProviderFailureKind = "configuration" | "validation" | "permission" | "retryable" | "ambiguous" | "terminal";
+
+export class ProviderError extends Error {
+  constructor(readonly provider: string, readonly kind: ProviderFailureKind, readonly retryable: boolean) {
+    super(`${provider} provider request failed (${kind}).`);
+    this.name = "ProviderError";
+  }
+}
+
+export interface PaymentCheckoutInput {
+  orderReference: string;
+  amountKobo: bigint;
+  currency: "NGN";
+  customerEmail: string;
+  idempotencyKey: string;
+  successUrl: string;
+  cancelUrl: string;
+}
+export interface PaymentCheckout { providerSessionId: string; checkoutUrl: string; expiresAt: Date | null; status: string; }
+export interface NormalizedPaymentEvent {
+  eventId: string; type: string; status: "succeeded" | "failed" | "pending" | "expired" | "unknown";
+  providerSessionId?: string; chargeId?: string; orderReference?: string; amount?: string; currency?: string; createdAt?: Date;
+}
+export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
+export interface RefundResult { providerRefundId: string; status: "pending" | "succeeded" | "failed" | "unknown"; amount: string | null; currency: string; }
+export interface PaymentGateway {
+  initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout>;
+  getPaymentStatus(providerSessionId: string): Promise<NormalizedPaymentEvent>;
+  normalizePaymentEvent(payload: unknown): NormalizedPaymentEvent;
+  verifyWebhook(rawBody: Buffer, signatureHeader: string | undefined, timestampHeader?: string): boolean;
+  initiateRefund(input: RefundInput): Promise<RefundResult>;
+  getRefundStatus(providerRefundId: string): Promise<RefundResult>;
+}
+export interface EmailMessage { to: string; from: string; subject: string; html: string; idempotencyKey: string; }
+export interface EmailSendResult { providerMessageId: string; }
+export interface EmailDeliveryEvent { eventId: string; providerMessageId: string; status: "delivered" | "bounced" | "complained" | "deferred" | "unknown"; retryable: boolean; createdAt?: Date; }
+export interface EmailSender {
+  sendTransactional(message: EmailMessage): Promise<EmailSendResult>;
+  verifyWebhook(rawBody: Buffer, signature: string | undefined, timestamp?: string): boolean;
+  normalizeDeliveryEvent(payload: unknown, deliveryId?: string): EmailDeliveryEvent;
+}
+export interface StoredObject { key: string; body: Buffer; contentType: string; metadata?: Record<string, string>; }
+export interface ObjectStorage {
+  upload(object: StoredObject): Promise<void>;
+  get(key: string): Promise<StoredObject>;
+  delete(key: string): Promise<void>;
+}
