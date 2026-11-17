@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import test from "node:test";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { createLocalBachsWebhookServer } from "../src/providers/local-bachs-webhook-server.js";
@@ -59,5 +60,25 @@ test("local Bachs receiver rejects malformed JSON and unrelated routes", async (
 
     const wrongPath = await fetch(url.replace("/webhooks/bachs", "/health"), { method: "POST", body: "{}" });
     assert.equal(wrongPath.status, 404);
+  });
+});
+
+test("local Bachs receiver returns 413 for a chunked body that crosses the size limit", async () => {
+  await withServer(async (url) => {
+    const response = await new Promise<{ statusCode?: number; body: string }>((resolve, reject) => {
+      const request = httpRequest(url, { method: "POST", headers: { "transfer-encoding": "chunked" } }, (incoming) => {
+        let body = "";
+        incoming.setEncoding("utf8");
+        incoming.on("data", (chunk: string) => { body += chunk; });
+        incoming.on("end", () => resolve({ statusCode: incoming.statusCode, body }));
+      });
+      request.on("error", reject);
+      request.write(Buffer.alloc(600 * 1024, 0x61));
+      request.write(Buffer.alloc(600 * 1024, 0x62));
+      setTimeout(() => request.end("remaining request body"), 10);
+    });
+
+    assert.equal(response.statusCode, 413);
+    assert.deepEqual(JSON.parse(response.body), { error: "Invalid webhook request." });
   });
 });

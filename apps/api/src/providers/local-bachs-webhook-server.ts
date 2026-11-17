@@ -65,15 +65,22 @@ async function handleRequest(
 async function readRawBody(request: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of request) {
+  let tooLarge = false;
+  const iterator = request.iterator({ destroyOnReturn: false });
+  for (;;) {
+    const { value: chunk, done } = await iterator.next();
+    if (done) break;
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;
+    if (tooLarge) continue;
     if (totalBytes > MAX_WEBHOOK_BYTES) {
-      request.resume();
-      throw new PayloadTooLargeError();
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
     }
     chunks.push(buffer);
   }
+  if (tooLarge) throw new PayloadTooLargeError();
   return Buffer.concat(chunks, totalBytes);
 }
 
