@@ -40,7 +40,7 @@ export class BachsPaymentGateway implements PaymentGateway {
     return {
       checkoutId,
       status: string(result.status) ?? "unknown",
-      paymentStatus: string(result.payment_status) ?? "unknown",
+      paymentStatus: string(result.payment_status) ?? "none",
       amount: string(result.amount),
       currency: string(result.currency),
       reference: string(result.reference),

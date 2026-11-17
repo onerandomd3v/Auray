@@ -158,12 +158,18 @@ export class PaymentService {
            and (provider_session_id is null or provider_session_id=$2) returning id`,
         [intent.paymentAttemptId, checkout.providerSessionId, checkout.checkoutUrl, checkout.expiresAt, intent.requestHash, intent.scopeHash]);
       if (updated.length !== 1) throw new ConflictException({ code: "PAYMENT_SESSION_BINDING_CONFLICT" });
+      await this.query(tx,
+        `update provider_webhook_events set payment_attempt_id=$2,processing_status='processing'
+         where provider='bachs' and provider_session_id=$1 and payment_attempt_id is null
+           and processing_status='received' and (provider_order_reference is null or provider_order_reference=$3)`,
+        [checkout.providerSessionId, intent.paymentAttemptId, intent.orderReference]);
     });
     return { status: "pending", checkoutUrl: checkout.checkoutUrl, expiresAt: checkout.expiresAt?.toISOString() ?? null };
   }
 
   async reconcilePending(limit = 50): Promise<{ scanned: number; succeeded: number; held: number; closed: number }> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ConflictException();
+    await this.associateBoundWebhookEvents();
     await this.adoptVerifiedWebhookSessions();
     const leaseToken = randomUUID();
     const leased = await this.transaction(async (tx) => this.query<{
@@ -201,7 +207,6 @@ export class PaymentService {
           const payment = await this.gateway.getPayment(session.chargeId);
           const exactPayment = payment.paymentId === session.chargeId && payment.checkoutId === attempt.sessionId &&
             payment.status.toLowerCase() === "succeeded" && payment.currency === "NGN" &&
-            payment.amount === decimalNgn(parseMoney(attempt.amount)) &&
             session.chargeStatus?.toLowerCase() === "succeeded" && session.chargeCurrency === "NGN" &&
             session.chargeAmount === payment.amountPaid && validPaidAmount(payment, parseMoney(attempt.amount));
           if (!exactPayment) { await this.hold(attempt, "provider_payment_mismatch"); held += 1; continue; }
@@ -214,7 +219,7 @@ export class PaymentService {
         }
         const checkoutStatus = session.status.toLowerCase();
         if (["expired", "cancelled"].includes(checkoutStatus) && !session.chargeId &&
-          ["failed", "cancelled", "expired", "none", "unpaid"].includes(session.paymentStatus.toLowerCase())) {
+          ["failed", "cancelled", "canceled", "expired", "none", "unpaid", "requires_payment_method"].includes(session.paymentStatus.toLowerCase())) {
           if (attempt.status === "cancelled") await this.finishCancelledAttempt(attempt);
           else await this.closeExpired(attempt);
           closed += 1;
@@ -344,6 +349,15 @@ export class PaymentService {
     }
   }
 
+  private async associateBoundWebhookEvents(): Promise<void> {
+    await this.query(this.databaseOrThrow(),
+      `update provider_webhook_events e set payment_attempt_id=pa.id,processing_status='processing'
+       from payment_attempts pa join orders o on o.id=pa.order_id
+       where e.provider='bachs' and pa.provider='bachs' and e.payment_attempt_id is null
+         and e.processing_status='received' and e.provider_session_id=pa.provider_session_id
+         and (e.provider_order_reference is null or e.provider_order_reference=o.order_reference)`);
+  }
+
   private async closeRejectedInitiation(intent: {
     paymentAttemptId: string; orderId: string; checkoutAttemptId: string; requestHash: string; scopeHash: string;
   }, reason: string): Promise<void> {
@@ -404,7 +418,7 @@ export class PaymentService {
       if (current.status === "succeeded" && order.status === "paid") return;
       const reservations = await this.query<{ status: string }>(tx,
         "select status from stock_reservations where checkout_attempt_id=$1 for update", [attempt.checkoutAttemptId]);
-      if (order.status !== "pending_payment" || reservations.length === 0 || reservations.some((row) => row.status !== "active")) {
+      if (!["pending_payment", "on_hold"].includes(order.status) || reservations.length === 0 || reservations.some((row) => row.status !== "active")) {
         await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
         await this.query(tx, `update payment_attempts set status='on_hold',provider_reference=$2,provider_amount_paid=$3,
           provider_fee_amount=$4,provider_fee_currency=$5,provider_fee_paid_by=$6,provider_merchant_bears_cost=$7,
@@ -421,13 +435,13 @@ export class PaymentService {
            provider_amount_paid=$5,provider_fee_amount=$6,provider_fee_currency=$7,provider_fee_paid_by=$8,
            provider_merchant_bears_cost=$9,provider_payment_method=$10,
            confirmed_at=clock_timestamp(),reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp()
-         where id=$1`, [attempt.id, payment.paymentId, payment.amount, payment.currency, payment.amountPaid ?? null,
+         where id=$1`, [attempt.id, payment.paymentId, decimalNgn(parseMoney(attempt.amount)), payment.currency, payment.amountPaid ?? null,
           payment.feeAmount ?? null, payment.feeCurrency ?? null, payment.feePaidBy ?? null,
           payment.merchantBearsCost ?? null, payment.paymentMethod ?? null]);
       await this.inventory.consumeInTransaction(tx as InventoryTransaction, attempt.id);
       await this.query(tx, "update orders set order_status='paid',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "succeeded", "provider_reconciled_success", {
-        checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: payment.amount,
+        checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: decimalNgn(parseMoney(attempt.amount)),
         amountPaid: payment.amountPaid, feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency,
       });
       await this.markWebhookEventsProcessed(tx, attempt.id);
@@ -454,13 +468,13 @@ export class PaymentService {
         "select order_status as status from orders where id=$1 for update", [attempt.orderId]));
       const payment = first(await this.query<{ status: string; leaseToken: string | null }>(tx,
         "select status,reconcile_lease_token as \"leaseToken\" from payment_attempts where id=$1 for update", [attempt.id]));
-      if (!order || !payment || payment.leaseToken !== attempt.leaseToken || order.status !== "pending_payment" || !["pending", "underpaid", "on_hold"].includes(payment.status)) return;
+      if (!order || !payment || payment.leaseToken !== attempt.leaseToken || !["pending_payment", "on_hold"].includes(order.status) || !["pending", "underpaid", "on_hold"].includes(payment.status)) return;
       await this.query(tx, "update checkout_attempts set status='expired' where id=$1 and status='ordered'", [attempt.checkoutAttemptId]);
       await this.query(tx, "update payment_attempts set status='cancelled',reconcile_lease_token=null,reconcile_lease_until=null,confirmed_at=clock_timestamp(),updated_at=clock_timestamp() where id=$1", [attempt.id]);
       await this.inventory.releaseAfterPaymentFailureInTransaction(tx as InventoryTransaction, attempt.checkoutAttemptId, {
         confirmedAt: new Date(), paymentAttemptIds: [attempt.id],
       });
-      await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
+      await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','on_hold')", [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, payment.status, "cancelled", "provider_terminal_checkout", {});
       await this.markWebhookEventsProcessed(tx, attempt.id);
     });
@@ -518,14 +532,12 @@ function checkoutRequest(orderReference: string, amountKobo: bigint, customerEma
 }
 function validPaidAmount(payment: BachsPaymentRecord, baseAmount: bigint): boolean {
   const paid = parseDecimalNgn(payment.amountPaid);
-  if (paid === null) return false;
-  if (payment.merchantBearsCost === true) {
-    return paid === baseAmount && payment.feeCurrency === "NGN" && parseDecimalNgn(payment.feeAmount) !== null && payment.feePaidBy === "merchant";
-  }
-  if (payment.merchantBearsCost === false && payment.feeCurrency === "NGN") {
-    const fee = parseDecimalNgn(payment.feeAmount);
-    return fee !== null && paid === baseAmount + fee && payment.feePaidBy === "customer";
-  }
+  const paymentAmount = parseDecimalNgn(payment.amount);
+  const fee = parseDecimalNgn(payment.feeAmount);
+  if (paid === null || paymentAmount !== paid || fee === null || payment.feeCurrency !== "NGN") return false;
+  if (payment.merchantBearsCost === true) return paid === baseAmount && payment.feePaidBy === "merchant";
+  if (payment.merchantBearsCost === false && ["merchant", "platform"].includes(payment.feePaidBy ?? "")) return paid === baseAmount;
+  if (payment.merchantBearsCost === false && (payment.feePaidBy == null || payment.feePaidBy === "customer")) return paid === baseAmount + fee;
   return false;
 }
 function validHttpsOrigin(value: string | undefined): string {

@@ -34,7 +34,7 @@ test("payment initiation uses a separate bearer token and webhook receives raw s
   assert.equal(initiate.headers.get("referrer-policy"), "no-referrer");
   assert.deepEqual(calls[0], { route: "AUR-ORDER", token: "payment-scoped-token" });
 
-  const raw = "{\"id\":\"evt_opaque\",\"type\":\"collection.succeeded\"}";
+  const raw = "{\n  \"type\": \"collection.succeeded\",\n  \"id\": \"evt_opaque\"\n}";
   const webhook = await fetch(`${base}/webhooks/bachs`, {
     method: "POST", headers: { "content-type": "application/json", "x-bachs-signature-v2": "t=123,v1=signature" }, body: raw,
   });

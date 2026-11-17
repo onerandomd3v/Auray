@@ -1387,7 +1387,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             reference: payableReference, chargeId: "ch_payment_integration", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN",
           }),
           getPayment: async () => ({ paymentId: "ch_payment_integration", checkoutId: "chk_payment_integration", status: "succeeded", refundable: true,
-            amount: "100.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            amount: "102.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
             merchantBearsCost: false, feePaidBy: "customer" }),
           normalizePaymentEvent: () => ({ eventId: "evt_payment_integration", type: "collection.succeeded", status: "succeeded" as const,
             providerSessionId: "chk_payment_integration", chargeId: "ch_payment_integration", orderReference: payableReference,
@@ -1439,6 +1439,99 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(settled.reserved, 0);
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_payment_integration' and processing_status='processed'")).rows[0]!.count), 1);
 
+        const earlyFixture = await makeFixture(`early-webhook-${randomUUID().slice(0, 8)}`, [5]);
+        const earlyOrder = await commerce.checkout(`payment-early-webhook-${randomUUID()}`, { ...payload, items: [{ variantId: earlyFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(earlyOrder.replay, false);
+        if (earlyOrder.replay) assert.fail("new early-webhook order must return its token");
+        const earlyReference = String(earlyOrder.data.orderReference);
+        const earlySessionId = "chk_early_webhook";
+        const earlyGateway = {
+          ...gateway,
+          initiateCheckout: async () => {
+            const raw = Buffer.from(JSON.stringify({ id: "evt_early_webhook", type: "collection.succeeded", data: {
+              checkout_id: earlySessionId, payment_id: "ch_early_webhook", reference: earlyReference, amount: "100.00", currency: "NGN",
+            } }));
+            await earlyPayments.receiveWebhook(raw, "signed-test-value", undefined);
+            return { providerSessionId: earlySessionId, checkoutUrl: "https://sandbox-checkout.bachs.io/early-webhook",
+              expiresAt: new Date(Date.now() + 60_000), status: "open" };
+          },
+          getCheckoutSession: async () => ({ checkoutId: earlySessionId, status: "completed", paymentStatus: "succeeded",
+            amount: "100.00", currency: "NGN", reference: earlyReference, chargeId: "ch_early_webhook",
+            chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" }),
+          getPayment: async () => ({ paymentId: "ch_early_webhook", checkoutId: earlySessionId, status: "succeeded", refundable: true,
+            amount: "102.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: null }),
+          normalizePaymentEvent: () => ({ eventId: "evt_early_webhook", type: "collection.succeeded", status: "succeeded" as const,
+            providerSessionId: earlySessionId, chargeId: "ch_early_webhook", orderReference: earlyReference, amount: "100.00", currency: "NGN" }),
+        };
+        const earlyPayments = new PaymentService(database, inventory, earlyGateway as never);
+        await earlyPayments.initiate(earlyReference, String(earlyOrder.data.paymentInitiationToken));
+        const linkedEarlyEvent = (await pool.query<{ paymentAttemptId: string | null; status: string }>(
+          `select e.payment_attempt_id as "paymentAttemptId",e.processing_status as status
+           from provider_webhook_events e where e.provider_event_id='evt_early_webhook'`)).rows[0]!;
+        assert.ok(linkedEarlyEvent.paymentAttemptId, "a webhook received before checkout binding is associated after session creation");
+        assert.equal(linkedEarlyEvent.status, "processing");
+        const earlySettlement = await earlyPayments.reconcilePending();
+        assert.equal(earlySettlement.succeeded, 1);
+        assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_early_webhook' and processing_status='processed'")).rows[0]!.count), 1);
+
+        const recoveringFixture = await makeFixture(`recover-held-${randomUUID().slice(0, 8)}`, [5]);
+        const recoveringOrder = await commerce.checkout(`payment-recover-held-${randomUUID()}`, { ...payload, items: [{ variantId: recoveringFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(recoveringOrder.replay, false);
+        if (recoveringOrder.replay) assert.fail("new held-recovery order must return its token");
+        const recoveringReference = String(recoveringOrder.data.orderReference);
+        let recoveringState: "underpaid" | "succeeded" = "underpaid";
+        const recoveringGateway = {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: "chk_recover_held", checkoutUrl: "https://sandbox-checkout.bachs.io/recover-held",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: "chk_recover_held", status: recoveringState === "succeeded" ? "completed" : "open",
+            paymentStatus: recoveringState, amount: "100.00", currency: "NGN", reference: recoveringReference,
+            ...(recoveringState === "succeeded" ? { chargeId: "ch_recover_held", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" } : {}) }),
+          getPayment: async () => ({ paymentId: "ch_recover_held", checkoutId: "chk_recover_held", status: "succeeded", refundable: true,
+            amount: "102.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: null }),
+        };
+        const recoveringPayments = new PaymentService(database, inventory, recoveringGateway as never);
+        await recoveringPayments.initiate(recoveringReference, String(recoveringOrder.data.paymentInitiationToken));
+        assert.equal((await recoveringPayments.reconcilePending()).held, 1);
+        assert.equal((await pool.query("select order_status from orders where order_reference=$1", [recoveringReference])).rows[0]!.order_status, "on_hold");
+        recoveringState = "succeeded";
+        assert.equal((await recoveringPayments.reconcilePending()).succeeded, 1,
+          "a later exact success resolves an underpayment hold while its stock reservation remains active");
+        const recovered = (await pool.query<{ orderStatus: string; paymentStatus: string; reservationStatus: string }>(
+          `select o.order_status as "orderStatus",pa.status as "paymentStatus",sr.status as "reservationStatus"
+           from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+           where o.order_reference=$1`, [recoveringReference])).rows[0]!;
+        assert.deepEqual(recovered, { orderStatus: "paid", paymentStatus: "succeeded", reservationStatus: "consumed" });
+
+        const expiringHeldFixture = await makeFixture(`expire-held-${randomUUID().slice(0, 8)}`, [5]);
+        const expiringHeldOrder = await commerce.checkout(`payment-expire-held-${randomUUID()}`, { ...payload, items: [{ variantId: expiringHeldFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(expiringHeldOrder.replay, false);
+        if (expiringHeldOrder.replay) assert.fail("new held-expiry order must return its token");
+        const expiringHeldReference = String(expiringHeldOrder.data.orderReference);
+        let expiringHeldState: "underpaid" | "expired" = "underpaid";
+        const expiringHeldGateway = {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: "chk_expire_held", checkoutUrl: "https://sandbox-checkout.bachs.io/expire-held",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: "chk_expire_held", status: expiringHeldState === "expired" ? "expired" : "open",
+            paymentStatus: expiringHeldState === "expired" ? "requires_payment_method" : "underpaid",
+            amount: "100.00", currency: "NGN", reference: expiringHeldReference }),
+          getPayment: async () => { throw new Error("an unpaid checkout must not query a charge"); },
+        };
+        const expiringHeldPayments = new PaymentService(database, inventory, expiringHeldGateway as never);
+        await expiringHeldPayments.initiate(expiringHeldReference, String(expiringHeldOrder.data.paymentInitiationToken));
+        assert.equal((await expiringHeldPayments.reconcilePending()).held, 1);
+        expiringHeldState = "expired";
+        assert.equal((await expiringHeldPayments.reconcilePending()).closed, 1,
+          "a terminal no-funds checkout releases reservations and cancels a held order");
+        const heldClosure = (await pool.query<{ orderStatus: string; paymentStatus: string; reservationStatus: string; reserved: number }>(
+          `select o.order_status as "orderStatus",pa.status as "paymentStatus",sr.status as "reservationStatus",vs.reserved
+           from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+           join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [expiringHeldReference])).rows[0]!;
+        assert.deepEqual(heldClosure, { orderStatus: "cancelled", paymentStatus: "cancelled", reservationStatus: "released", reserved: 0 });
+
         const rejectedFixture = await makeFixture(`rejected-payment-${randomUUID().slice(0, 8)}`, [5]);
         const rejectedOrder = await commerce.checkout(`payment-rejected-${randomUUID()}`, { ...payload, items: [{ variantId: rejectedFixture.variantIds[0]!, quantity: 4 }] });
         assert.equal(rejectedOrder.replay, false);
@@ -1480,11 +1573,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             const isPaid = checkoutId === fairSession2;
             return { checkoutId, status: isPaid ? "completed" : "open", paymentStatus: isPaid ? "succeeded" : "open",
               amount: "100.00", currency: "NGN", reference: isPaid ? fairReference2 : fairReference1,
-              ...(isPaid ? { chargeId: "ch_fair_second", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" } : {}) };
+              ...(isPaid ? { chargeId: "ch_fair_second", chargeStatus: "succeeded", chargeAmount: "100.00", chargeCurrency: "NGN" } : {}) };
           },
           getPayment: async () => ({ paymentId: "ch_fair_second", checkoutId: fairSession2, status: "succeeded", refundable: true,
-            amount: "100.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
-            merchantBearsCost: false, feePaidBy: "customer" }),
+            amount: "100.00", amountPaid: "100.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: "merchant" }),
         };
         const fairPayments = new PaymentService(database, inventory, fairGateway as never);
         await fairPayments.initiate(fairReference1, String(fairOrder1.data.paymentInitiationToken));
@@ -1517,7 +1610,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             ...(sessionState === "succeeded" ? { chargeId: "ch_late_success", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" } : {}),
           }),
           getPayment: async () => sessionState === "succeeded" ? ({ paymentId: "ch_late_success", checkoutId: "chk_operator_adopted", status: "succeeded", refundable: true,
-            amount: "100.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            amount: "102.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
             merchantBearsCost: false, feePaidBy: "customer" }) : (() => { throw new Error("an unpaid checkout must not query a charge"); })(),
           normalizePaymentEvent: () => ({ eventId: "evt_late_success", type: "collection.succeeded", status: "succeeded" as const,
             providerSessionId: "chk_operator_adopted", chargeId: "ch_late_success", orderReference: ambiguousReference,
