@@ -85,6 +85,20 @@
       "when": 1794934583000,
       "tag": "0011_validate_payment_evidence_constraint",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1794940000000,
+      "tag": "0012_admin_auth_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1794940000001,
+      "tag": "0013_admin_auth_recovery_state",
+      "breakpoints": true
     }
   ]
 }

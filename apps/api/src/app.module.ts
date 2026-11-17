@@ -6,9 +6,13 @@ import { InventoryModule } from "./inventory/inventory.module.js";
 import { PoliciesModule } from "./policies/policies.module.js";
 import { CommerceModule } from "./commerce/commerce.module.js";
 import { ProvidersModule } from "./providers/providers.module.js";
+import { AdminAuthModule } from "./admin-auth/admin-auth.module.js";
+import { APP_GUARD } from "@nestjs/core";
+import { AdminNamespaceGuard } from "./admin-auth/admin-namespace.guard.js";
 
 @Module({
-  imports: [DatabaseModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule],
+  imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule],
   controllers: [AppController],
+  providers: [{ provide: APP_GUARD, useClass: AdminNamespaceGuard }],
 })
 export class AppModule {}

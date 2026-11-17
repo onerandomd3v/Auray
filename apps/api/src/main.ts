@@ -14,6 +14,14 @@ loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.
 
 export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
   const app = await NestFactory.create(module, { logger: ["error", "warn"], rawBody: true });
+  app.use((request: { path?: string; originalUrl?: string }, response: { setHeader(name: string, value: string): void }, next: () => void) => {
+    const requestPath = request.path ?? request.originalUrl?.split("?", 1)[0] ?? "";
+    if (requestPath.startsWith("/v1/admin/") || requestPath.startsWith("/admin/")) {
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("Referrer-Policy", "no-referrer");
+    }
+    next();
+  });
   const requestLogging = new RequestLoggingMiddleware();
   app.use(requestLogging.use.bind(requestLogging));
   app.useGlobalPipes(new ValidationPipe({
