@@ -8,6 +8,7 @@
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
+    "bachs:webhook:listen": "tsx scripts/bachs-webhook-listener.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "policy:activate-initial": "tsx scripts/activate-initial-policy.ts --confirm-initial-activation",
