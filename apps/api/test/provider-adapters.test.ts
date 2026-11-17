@@ -27,6 +27,18 @@ test("Bachs checkout carries exact amount and stable idempotency identity", asyn
   await assert.rejects(() => gateway.initiateCheckout({ ...input, currency: "USD" as "NGN" }), ProviderError);
 });
 
+test("Bachs checkout can restrict payment methods to an eligible NGN card route", async () => {
+  let requestBody: Record<string, unknown> | undefined;
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (_input, init) => {
+    requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return response({ checkout_id: "chk_card", checkout_url: "https://checkout.bachs.io/c/card", status: "open" });
+  });
+  const input = { orderReference: "AUR-CARD", amountKobo: 10000n, currency: "NGN" as const, customerEmail: "card@example.test", idempotencyKey: "cod386-card-only", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel", paymentMethodTypes: ["NGN_CARD"] as const };
+  await gateway.initiateCheckout(input);
+  assert.deepEqual(requestBody?.payment_method_types, ["NGN_CARD"]);
+  await assert.rejects(() => gateway.initiateCheckout({ ...input, paymentMethodTypes: [] }), (error: unknown) => error instanceof ProviderError && error.kind === "validation");
+});
+
 test("Bachs classifies request timeout as ambiguous and hides provider response bodies", async () => {
   const timeout = new BachsPaymentGateway({ apiKey: "sandbox-key", timeoutMs: 2 }, async (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("secret leaked")))));
   await assert.rejects(() => timeout.initiateCheckout({ orderReference: "A", amountKobo: 100n, currency: "NGN", customerEmail: "x@y.z", idempotencyKey: "stable", successUrl: "https://a.test", cancelUrl: "https://a.test" }), (e: unknown) => e instanceof ProviderError && e.kind === "ambiguous" && !e.message.includes("secret"));
@@ -43,10 +55,32 @@ test("Bachs classifies request timeout as ambiguous and hides provider response 
 test("Bachs status normalization and raw body webhook verification", () => {
   const secret = "webhook-secret"; const gateway = new BachsPaymentGateway({ webhookSecret: secret }); const body = Buffer.from('{"id":"evt_1","type":"collection.succeeded","data":{"checkout_id":"chk_1","amount":"10.00","currency":"NGN"}}');
   const timestamp = String(Math.floor(Date.now() / 1000)); const sig = createHmac("sha256", secret).update(`${timestamp}.`).update(body).digest("hex");
+  const staleTimestamp = String(Number(timestamp) - 301); const staleSig = createHmac("sha256", secret).update(`${staleTimestamp}.`).update(body).digest("hex");
   assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${sig}`), true); assert.equal(gateway.verifyWebhook(Buffer.from("{}"), `t=${timestamp},v1=${sig}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${staleTimestamp},v1=${staleSig}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)},v1=${sig}`), true);
   assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).status, "succeeded");
+  const firstDelivery = gateway.normalizePaymentEvent(JSON.parse(body.toString()));
+  const duplicateDelivery = gateway.normalizePaymentEvent(JSON.parse(body.toString()));
+  assert.equal(firstDelivery.eventId, "evt_1", "first delivery retains the provider event ID");
+  assert.equal(duplicateDelivery.eventId, "evt_1", "duplicate delivery retains the provider event ID for caller-side deduplication");
   assert.equal(gateway.normalizePaymentEvent({ checkout_id: "chk_2", status: "completed", payment_status: "succeeded", amount: "10.00", currency: "NGN", reference: "AUR-2", charge: { payment_id: "pay_2", status: "succeeded", amount: "10.00", currency: "NGN" } }).status, "succeeded");
   assert.equal(gateway.normalizePaymentEvent({ id: "evt", type: "collection.underpaid", data: {} }).status, "failed");
+});
+
+test("Bachs gateway defaults to the sandbox host and carries an unchanged initiation key on retry", async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input, init) => {
+    calls.push({ url: String(input), init: init ?? {} });
+    return response({ checkout_id: "chk_sandbox", checkout_url: "https://checkout.bachs.io/c/test", expires_at: "2026-11-17T12:00:00Z", status: "open" });
+  });
+  const input = { orderReference: "AUR-LOCAL-VERIFY", amountKobo: 250n, currency: "NGN" as const, customerEmail: "sandbox@example.invalid", idempotencyKey: "cod386-local-verification-unique", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
+  const first = await gateway.initiateCheckout(input); const retry = await gateway.initiateCheckout(input);
+  assert.match(calls[0]!.url, /^https:\/\/sandbox-api\.bachs\.io\//);
+  assert.equal(first.providerSessionId, "chk_sandbox"); assert.equal(first.status, "open");
+  assert.equal(first.expiresAt?.toISOString(), "2026-11-17T12:00:00.000Z"); assert.deepEqual(retry, first);
+  assert.deepEqual(calls.map(({ init }) => (init.headers as Record<string, string>)["Idempotency-Key"]), [input.idempotencyKey, input.idempotencyKey]);
 });
 
 test("Bachs inquiry preserves expired and cancelled session statuses", async () => {
@@ -56,11 +90,17 @@ test("Bachs inquiry preserves expired and cancelled session statuses", async () 
   assert.equal((await gateway.getPaymentStatus("chk_cancelled")).status, "failed");
 });
 
+test("Bachs inquiry retains the checkout ID returned by the provider", async () => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_id: "chk_provider", status: "completed", payment_status: "succeeded" }));
+  const inquiry = await gateway.getPaymentStatus("chk_requested");
+  assert.equal(inquiry.providerSessionId, "chk_provider");
+});
+
 test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
   const inProgress = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_IN_PROGRESS" }, 409));
   const conflict = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_CONFLICT" }, 409));
   const input = { orderReference: "AUR-1", amountKobo: 1001n, currency: "NGN" as const, customerEmail: "test@example.com", idempotencyKey: "stable", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
-  await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable);
+  await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable && e.code === "IDEMPOTENCY_IN_PROGRESS");
   await assert.rejects(() => conflict.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && !e.retryable && e.kind === "terminal");
 });
 

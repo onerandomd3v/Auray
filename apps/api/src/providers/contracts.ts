@@ -1,7 +1,7 @@
 export type ProviderFailureKind = "configuration" | "validation" | "permission" | "retryable" | "ambiguous" | "terminal";
 
 export class ProviderError extends Error {
-  constructor(readonly provider: string, readonly kind: ProviderFailureKind, readonly retryable: boolean) {
+  constructor(readonly provider: string, readonly kind: ProviderFailureKind, readonly retryable: boolean, readonly code?: string) {
     super(`${provider} provider request failed (${kind}).`);
     this.name = "ProviderError";
   }
@@ -15,6 +15,7 @@ export interface PaymentCheckoutInput {
   idempotencyKey: string;
   successUrl: string;
   cancelUrl: string;
+  paymentMethodTypes?: Array<"NGN_CARD" | "NGN_BANK_TRANSFER">;
 }
 export interface PaymentCheckout { providerSessionId: string; checkoutUrl: string; expiresAt: Date | null; status: string; }
 export interface NormalizedPaymentEvent {
