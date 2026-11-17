@@ -44,9 +44,27 @@ test("Bachs status normalization and raw body webhook verification", () => {
   const secret = "webhook-secret"; const gateway = new BachsPaymentGateway({ webhookSecret: secret }); const body = Buffer.from('{"id":"evt_1","type":"collection.succeeded","data":{"checkout_id":"chk_1","amount":"10.00","currency":"NGN"}}');
   const timestamp = String(Math.floor(Date.now() / 1000)); const sig = createHmac("sha256", secret).update(`${timestamp}.`).update(body).digest("hex");
   assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${sig}`), true); assert.equal(gateway.verifyWebhook(Buffer.from("{}"), `t=${timestamp},v1=${sig}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${Number(timestamp) - 301},v1=${sig}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)},v1=${sig}`), true);
   assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).status, "succeeded");
+  assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).eventId, gateway.normalizePaymentEvent(JSON.parse(body.toString())).eventId, "duplicate deliveries retain the provider event ID for caller-side deduplication");
   assert.equal(gateway.normalizePaymentEvent({ checkout_id: "chk_2", status: "completed", payment_status: "succeeded", amount: "10.00", currency: "NGN", reference: "AUR-2", charge: { payment_id: "pay_2", status: "succeeded", amount: "10.00", currency: "NGN" } }).status, "succeeded");
   assert.equal(gateway.normalizePaymentEvent({ id: "evt", type: "collection.underpaid", data: {} }).status, "failed");
+});
+
+test("Bachs gateway defaults to the sandbox host and carries an unchanged initiation key on retry", async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input, init) => {
+    calls.push({ url: String(input), init: init ?? {} });
+    return response({ checkout_id: "chk_sandbox", checkout_url: "https://checkout.bachs.io/c/test", expires_at: "2026-11-17T12:00:00Z", status: "open" });
+  });
+  const input = { orderReference: "AUR-LOCAL-VERIFY", amountKobo: 250n, currency: "NGN" as const, customerEmail: "sandbox@example.invalid", idempotencyKey: "cod386-local-verification-unique", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
+  const first = await gateway.initiateCheckout(input); const retry = await gateway.initiateCheckout(input);
+  assert.match(calls[0]!.url, /^https:\/\/sandbox-api\.bachs\.io\//);
+  assert.equal(first.providerSessionId, "chk_sandbox"); assert.equal(first.status, "open");
+  assert.equal(first.expiresAt?.toISOString(), "2026-11-17T12:00:00.000Z"); assert.deepEqual(retry, first);
+  assert.deepEqual(calls.map(({ init }) => (init.headers as Record<string, string>)["Idempotency-Key"]), [input.idempotencyKey, input.idempotencyKey]);
 });
 
 test("Bachs inquiry preserves expired and cancelled session statuses", async () => {
