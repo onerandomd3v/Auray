@@ -18,9 +18,10 @@ export class BachsPaymentGateway implements PaymentGateway {
   async initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout> {
     if (input.currency !== "NGN") throw new ProviderError("Bachs", "validation", false);
     if (!isHttps(input.successUrl) || !isHttps(input.cancelUrl) || !input.customerEmail.includes("@")) throw new ProviderError("Bachs", "validation", false);
+    if (input.paymentMethodTypes && (input.paymentMethodTypes.length === 0 || input.paymentMethodTypes.some((method) => method !== "NGN_CARD" && method !== "NGN_BANK_TRANSFER"))) throw new ProviderError("Bachs", "validation", false);
     const amount = koboToNgnDecimal(input.amountKobo);
     assertIdempotency(input.idempotencyKey);
-    const result = await this.call("/v1/checkout-sessions", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify({ pricing: { currency: "NGN", amount }, customer: { email: input.customerEmail }, reference: input.orderReference, success_url: input.successUrl, cancel_url: input.cancelUrl }) });
+    const result = await this.call("/v1/checkout-sessions", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify({ pricing: { currency: "NGN", amount }, customer: { email: input.customerEmail }, reference: input.orderReference, success_url: input.successUrl, cancel_url: input.cancelUrl, ...(input.paymentMethodTypes ? { payment_method_types: input.paymentMethodTypes } : {}) }) });
     const id = string(result.checkout_id); const url = string(result.checkout_url);
     if (!id || !url || !isHttps(url)) throw new ProviderError("Bachs", "terminal", false);
     return { providerSessionId: id, checkoutUrl: url, expiresAt: parseDate(result.expires_at), status: string(result.status) ?? "unknown" };
@@ -28,7 +29,7 @@ export class BachsPaymentGateway implements PaymentGateway {
 
   async getPaymentStatus(providerSessionId: string): Promise<NormalizedPaymentEvent> {
     const result = await this.call(`/v1/checkout-sessions/${encodeURIComponent(requireIdentifier(providerSessionId))}`, { method: "GET" });
-    return this.normalizePaymentEvent({ id: `inquiry:${providerSessionId}`, status: result.status, data: { ...result, checkout_id: providerSessionId } });
+    return this.normalizePaymentEvent({ id: `inquiry:${providerSessionId}`, status: result.status, data: result });
   }
 
   normalizePaymentEvent(payload: unknown): NormalizedPaymentEvent {
@@ -79,7 +80,7 @@ export class BachsPaymentGateway implements PaymentGateway {
           let errorCode: string | undefined;
           try { const body = record(await response.json()); const error = record(body?.error); errorCode = string(body?.error_code) ?? string(error?.code); } catch { /* A malformed conflict remains terminal. */ }
           const inProgress = errorCode === "IDEMPOTENCY_IN_PROGRESS";
-          throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress);
+          throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress, errorCode);
         }
         const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
