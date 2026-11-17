@@ -43,12 +43,16 @@ test("Bachs classifies request timeout as ambiguous and hides provider response 
 test("Bachs status normalization and raw body webhook verification", () => {
   const secret = "webhook-secret"; const gateway = new BachsPaymentGateway({ webhookSecret: secret }); const body = Buffer.from('{"id":"evt_1","type":"collection.succeeded","data":{"checkout_id":"chk_1","amount":"10.00","currency":"NGN"}}');
   const timestamp = String(Math.floor(Date.now() / 1000)); const sig = createHmac("sha256", secret).update(`${timestamp}.`).update(body).digest("hex");
+  const staleTimestamp = String(Number(timestamp) - 301); const staleSig = createHmac("sha256", secret).update(`${staleTimestamp}.`).update(body).digest("hex");
   assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${sig}`), true); assert.equal(gateway.verifyWebhook(Buffer.from("{}"), `t=${timestamp},v1=${sig}`), false);
   assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)}`), false);
-  assert.equal(gateway.verifyWebhook(body, `t=${Number(timestamp) - 301},v1=${sig}`), false);
+  assert.equal(gateway.verifyWebhook(body, `t=${staleTimestamp},v1=${staleSig}`), false);
   assert.equal(gateway.verifyWebhook(body, `t=${timestamp},v1=${"0".repeat(64)},v1=${sig}`), true);
   assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).status, "succeeded");
-  assert.equal(gateway.normalizePaymentEvent(JSON.parse(body.toString())).eventId, gateway.normalizePaymentEvent(JSON.parse(body.toString())).eventId, "duplicate deliveries retain the provider event ID for caller-side deduplication");
+  const firstDelivery = gateway.normalizePaymentEvent(JSON.parse(body.toString()));
+  const duplicateDelivery = gateway.normalizePaymentEvent(JSON.parse(body.toString()));
+  assert.equal(firstDelivery.eventId, "evt_1", "first delivery retains the provider event ID");
+  assert.equal(duplicateDelivery.eventId, "evt_1", "duplicate delivery retains the provider event ID for caller-side deduplication");
   assert.equal(gateway.normalizePaymentEvent({ checkout_id: "chk_2", status: "completed", payment_status: "succeeded", amount: "10.00", currency: "NGN", reference: "AUR-2", charge: { payment_id: "pay_2", status: "succeeded", amount: "10.00", currency: "NGN" } }).status, "succeeded");
   assert.equal(gateway.normalizePaymentEvent({ id: "evt", type: "collection.underpaid", data: {} }).status, "failed");
 });
