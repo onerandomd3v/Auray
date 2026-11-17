@@ -1553,6 +1553,77 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           provider_amount: "100.00", provider_amount_paid: "103.00", provider_currency: "NGN", provider_fee_amount: "3.00",
           provider_fee_paid_by: "customer", provider_payment_method: "NGN_CARD", provider_is_refundable: false, reserved: 4 });
 
+        const wrongCurrencyFixture = await makeFixture(`payment-currency-${randomUUID().slice(0, 8)}`, [5]);
+        const wrongCurrencyOrder = await commerce.checkout(`payment-currency-${randomUUID()}`, { ...payload, items: [{ variantId: wrongCurrencyFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(wrongCurrencyOrder.replay, false);
+        if (wrongCurrencyOrder.replay) assert.fail("wrong-currency payment fixture must create a new order");
+        const wrongCurrencyReference = String(wrongCurrencyOrder.data.orderReference);
+        const wrongCurrencySession = "chk_payment_wrong_currency";
+        const wrongCurrencyPayments = new PaymentService(database, inventory, {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: wrongCurrencySession, checkoutUrl: "https://sandbox-checkout.bachs.io/wrong-currency",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: wrongCurrencySession, status: "completed", paymentStatus: "succeeded",
+            amount: "100.00", currency: "NGN", reference: wrongCurrencyReference, chargeId: "ch_wrong_currency",
+            chargeStatus: "succeeded", chargeAmount: "103.00", chargeCurrency: "NGN" }),
+          getPayment: async () => ({ paymentId: "ch_wrong_currency", checkoutId: wrongCurrencySession, status: "succeeded", refundable: true,
+            amount: "100.00", amountPaid: "103.00", currency: "USD", paymentMethod: "NGN_CARD", feeAmount: "3.00", feeCurrency: "USD",
+            merchantBearsCost: false, feePaidBy: "customer" }),
+        } as never);
+        await wrongCurrencyPayments.initiate(wrongCurrencyReference, String(wrongCurrencyOrder.data.paymentInitiationToken));
+        assert.equal((await wrongCurrencyPayments.reconcilePending(1)).held, 1);
+        const wrongCurrencyEvidence = (await pool.query(`select o.order_status,pa.status,pa.provider_reference,pa.provider_currency,
+            pa.provider_amount_paid,pa.confirmed_at is not null as captured,vs.reserved
+          from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+          join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [wrongCurrencyReference])).rows[0]!;
+        assert.deepEqual(wrongCurrencyEvidence, { order_status: "on_hold", status: "on_hold", provider_reference: "ch_wrong_currency",
+          provider_currency: "NGN", provider_amount_paid: null, captured: true, reserved: 4 });
+        const wrongCurrencyEvent = (await pool.query<{ details: Record<string, unknown> }>(
+          "select details from payment_events where payment_attempt_id=(select pa.id from payment_attempts pa join orders o on o.id=pa.order_id where o.order_reference=$1) and event_type='provider_payment_mismatch'",
+          [wrongCurrencyReference])).rows[0]!.details;
+        assert.equal(wrongCurrencyEvent.currency, "USD", "unexpected currency remains available in audit evidence without corrupting the NGN accounting tuple");
+        assert.equal(wrongCurrencyEvent.amountPaid, "103.00");
+
+        const evolvingChargeFixture = await makeFixture(`evolving-charge-${randomUUID().slice(0, 8)}`, [5]);
+        const evolvingChargeOrder = await commerce.checkout(`payment-evolving-charge-${randomUUID()}`, { ...payload, items: [{ variantId: evolvingChargeFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(evolvingChargeOrder.replay, false);
+        if (evolvingChargeOrder.replay) assert.fail("evolving charge fixture must create a new order");
+        const evolvingChargeReference = String(evolvingChargeOrder.data.orderReference);
+        const evolvingChargeSession = "chk_evolving_charge";
+        let evolvingChargeStatus: "processing" | "succeeded" = "processing";
+        const evolvingChargePayments = new PaymentService(database, inventory, {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: evolvingChargeSession, checkoutUrl: "https://sandbox-checkout.bachs.io/evolving-charge",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: evolvingChargeSession, status: evolvingChargeStatus === "succeeded" ? "completed" : "open",
+            paymentStatus: evolvingChargeStatus, amount: "100.00", currency: "NGN", reference: evolvingChargeReference,
+            chargeId: "ch_evolving_charge", chargeStatus: evolvingChargeStatus,
+            chargeAmount: evolvingChargeStatus === "succeeded" ? "102.00" : "0.00", chargeCurrency: "NGN" }),
+          getPayment: async () => ({ paymentId: "ch_evolving_charge", checkoutId: evolvingChargeSession, status: evolvingChargeStatus, refundable: true,
+            amount: "102.00", amountPaid: evolvingChargeStatus === "succeeded" ? "102.00" : "0.00", currency: "NGN",
+            paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN", merchantBearsCost: false, feePaidBy: "customer" }),
+          normalizePaymentEvent: () => ({ eventId: "evt_evolving_charge_succeeded", type: "collection.succeeded", status: "succeeded" as const,
+            providerSessionId: evolvingChargeSession, chargeId: "ch_evolving_charge", orderReference: evolvingChargeReference,
+            amount: "100.00", currency: "NGN" }),
+        } as never);
+        await evolvingChargePayments.initiate(evolvingChargeReference, String(evolvingChargeOrder.data.paymentInitiationToken));
+        assert.equal((await evolvingChargePayments.reconcilePending(1)).held, 1, "an unconfirmed charge is held while inquiry is still processing");
+        const pendingCharge = (await pool.query("select status,provider_reference,confirmed_at from payment_attempts join orders on orders.id=payment_attempts.order_id where order_reference=$1", [evolvingChargeReference])).rows[0]!;
+        assert.equal(pendingCharge.status, "on_hold");
+        assert.equal(pendingCharge.provider_reference, "ch_evolving_charge");
+        assert.equal(pendingCharge.confirmed_at, null, "processing status is not evidence of captured funds");
+        evolvingChargeStatus = "succeeded";
+        const evolvingChargeEvent = Buffer.from(JSON.stringify({ id: "evt_evolving_charge_succeeded", type: "collection.succeeded", data: {
+          checkout_id: evolvingChargeSession, payment_id: "ch_evolving_charge", reference: evolvingChargeReference, amount: "100.00", currency: "NGN",
+        } }));
+        await evolvingChargePayments.receiveWebhook(evolvingChargeEvent, "signed-test-value", undefined);
+        const evolvingSettlement = await evolvingChargePayments.reconcilePending(1);
+        assert.equal(evolvingSettlement.succeeded, 1, "a later signed success event keeps the unresolved charge eligible for settlement");
+        const evolvingSettled = (await pool.query(`select o.order_status,pa.status,sr.status as reservation_status,vs.on_hand,vs.reserved
+          from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+          join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [evolvingChargeReference])).rows[0]!;
+        assert.deepEqual(evolvingSettled, { order_status: "paid", status: "succeeded", reservation_status: "consumed", on_hand: 1, reserved: 0 });
+
         const retryRecoveryFixture = await makeFixture(`retry-recovery-${randomUUID().slice(0, 8)}`, [5]);
         const retryRecoveryOrder = await commerce.checkout(`payment-retry-recovery-${randomUUID()}`, { ...payload, items: [{ variantId: retryRecoveryFixture.variantIds[0]!, quantity: 4 }] });
         assert.equal(retryRecoveryOrder.replay, false);
@@ -1575,6 +1646,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const retryRecoveryPayments = new PaymentService(database, inventory, retryRecoveryGateway as never);
         await assert.rejects(retryRecoveryPayments.initiate(retryRecoveryReference, String(retryRecoveryOrder.data.paymentInitiationToken)),
           (error: unknown) => statusCode(error) === 503);
+        await pool.query(`update payment_attempts set reconcile_lease_token=$2,
+            reconcile_lease_until=clock_timestamp()-interval '1 second'
+          where order_id=(select id from orders where order_reference=$1)`, [retryRecoveryReference, randomUUID()]);
         allowRetryRecoverySession = true;
         const recoveredSession = await retryRecoveryPayments.retryVerifiedNoEffect(retryRecoveryReference, "reqlog_no_effect_01");
         assert.deepEqual(recoveredSession, { providerSessionId: "chk_retry_recovered" });

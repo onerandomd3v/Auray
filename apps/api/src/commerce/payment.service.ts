@@ -182,7 +182,10 @@ export class PaymentService {
       `with candidates as (
          select pa.id from payment_attempts pa
          where pa.provider='bachs' and pa.provider_session_id is not null
-           and (pa.status in ('pending','underpaid') or (pa.status='on_hold' and pa.provider_reference is null) or (pa.status='cancelled' and exists (
+           and (pa.status in ('pending','underpaid') or (pa.status='on_hold' and (pa.confirmed_at is null or exists (
+             select 1 from provider_webhook_events e where e.payment_attempt_id=pa.id and e.provider='bachs'
+               and e.event_type='collection.succeeded' and e.processing_status in ('received','processing')
+           ))) or (pa.status='cancelled' and exists (
              select 1 from provider_webhook_events e where e.payment_attempt_id=pa.id
                and e.processing_status in ('received','processing')
            )))
@@ -389,7 +392,8 @@ export class PaymentService {
       const claimed = await this.query<{ id: string }>(tx,
         `update payment_attempts set reconcile_lease_token=$2,reconcile_lease_until=clock_timestamp()+($3::int*interval '1 second'),
            reconcile_attempted_at=clock_timestamp(),updated_at=clock_timestamp()
-         where id=$1 and provider_session_id is null and reconcile_lease_token is null returning id`,
+          where id=$1 and provider_session_id is null
+            and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
         [candidate.id, leaseToken, RECONCILE_LEASE_SECONDS]);
       if (claimed.length !== 1) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
       await this.writePaymentEvent(tx, candidate.id, candidate.status, candidate.status, "provider_ambiguous_retry_authorized", {
@@ -601,16 +605,30 @@ export class PaymentService {
       await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, attempt.checkoutAttemptId);
       const order = first(await this.query<{ status: string }>(tx,
         "select order_status as status from orders where id=$1 for update", [attempt.orderId]));
-      const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean; providerReference: string | null }>(tx,
-        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\",provider_reference as \"providerReference\" from payment_attempts where id=$1 for update", [attempt.id]));
+      const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean; providerReference: string | null; confirmedAt: Date | null }>(tx,
+        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\",provider_reference as \"providerReference\",confirmed_at as \"confirmedAt\" from payment_attempts where id=$1 for update", [attempt.id]));
       if (!order || !current) throw new NotFoundException();
       if (current.leaseToken !== attempt.leaseToken || !current.leaseValid) return "unchanged";
       if (current.status === "succeeded" && order.status === "paid") return "unchanged";
-      if (current.status === "on_hold" && order.status === "on_hold" && current.providerReference === payment.paymentId) {
+      if (current.status === "on_hold" && order.status === "on_hold" && current.confirmedAt !== null && current.providerReference === payment.paymentId) {
+        await this.markWebhookEventsProcessed(tx, attempt.id);
         await this.query(tx,
           "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$2",
           [attempt.id, attempt.leaseToken]);
         return "unchanged";
+      }
+      if (current.status === "on_hold" && order.status === "on_hold" && current.confirmedAt !== null) {
+        await this.writePaymentEvent(tx, attempt.id, "on_hold", "on_hold", "additional_provider_capture_manual_review", {
+          checkoutId: attempt.sessionId, chargeId: payment.paymentId, amount: payment.amount,
+          amountPaid: payment.amountPaid, currency: payment.currency, status: payment.status,
+          feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency, feePaidBy: payment.feePaidBy,
+          paymentMethod: payment.paymentMethod, refundable: payment.refundable,
+        });
+        await this.markWebhookEventsProcessed(tx, attempt.id);
+        await this.query(tx,
+          "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$2",
+          [attempt.id, attempt.leaseToken]);
+        return "held";
       }
       const reservations = await this.query<{ status: string }>(tx,
         "select status from stock_reservations where checkout_attempt_id=$1 for update", [attempt.checkoutAttemptId]);
@@ -658,16 +676,21 @@ export class PaymentService {
       const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean }>(tx,
         "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\" from payment_attempts where id=$1 for update", [attempt.id]));
       if (!current || current.leaseToken !== attempt.leaseToken || !current.leaseValid) return;
+      const reportedAmountPaid = evidence?.amountPaid ?? null;
+      const parsedAmountPaid = reportedAmountPaid === null ? null : parseDecimalNgn(reportedAmountPaid);
+      const capturedFunds = evidence?.status?.toLowerCase() === "succeeded" && parsedAmountPaid !== null && parsedAmountPaid > 0n;
+      const matchesExpectedCurrency = evidence?.currency === "NGN";
       await this.query(tx,
         `update payment_attempts set status='on_hold',provider_reference=coalesce($2,provider_reference),
-           provider_amount_paid=coalesce($3,provider_amount_paid),provider_currency=coalesce($4,provider_currency),
+           provider_amount_paid=case when $4='NGN' then coalesce($3,provider_amount_paid) else provider_amount_paid end,
            provider_fee_amount=coalesce($5,provider_fee_amount),provider_fee_currency=coalesce($6,provider_fee_currency),
            provider_fee_paid_by=coalesce($7,provider_fee_paid_by),provider_merchant_bears_cost=coalesce($8,provider_merchant_bears_cost),
            provider_payment_method=coalesce($9,provider_payment_method),provider_is_refundable=coalesce($10,provider_is_refundable),
+           confirmed_at=case when $11 then coalesce(confirmed_at,clock_timestamp()) else confirmed_at end,
            reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1`,
-        [attempt.id, evidence?.paymentId ?? null, evidence?.amountPaid ?? null, evidence?.currency ?? null,
+        [attempt.id, evidence?.paymentId ?? null, evidence?.amountPaid ?? null, matchesExpectedCurrency ? evidence?.currency : null,
           evidence?.feeAmount ?? null, evidence?.feeCurrency ?? null, evidence?.feePaidBy ?? null,
-          evidence?.merchantBearsCost ?? null, evidence?.paymentMethod ?? null, evidence?.refundable ?? null]);
+          evidence?.merchantBearsCost ?? null, evidence?.paymentMethod ?? null, evidence?.refundable ?? null, capturedFunds]);
       await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','cancelled')", [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", reason, evidence ? {
         chargeId: evidence.paymentId, status: evidence.status, amount: evidence.amount, amountPaid: evidence.amountPaid,
@@ -675,7 +698,11 @@ export class PaymentService {
         feePaidBy: evidence.feePaidBy, merchantBearsCost: evidence.merchantBearsCost,
         paymentMethod: evidence.paymentMethod, refundable: evidence.refundable,
       } : {});
-      await this.markWebhookEventsProcessed(tx, attempt.id);
+      if (capturedFunds) await this.markWebhookEventsProcessed(tx, attempt.id);
+      else await this.query(tx,
+        `update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null
+         where payment_attempt_id=$1 and processing_status in ('received','processing') and event_type <> 'collection.succeeded'`,
+        [attempt.id]);
     });
   }
 
