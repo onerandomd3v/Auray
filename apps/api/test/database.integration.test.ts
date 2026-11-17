@@ -1467,6 +1467,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         if (fairOrder1.replay || fairOrder2.replay) assert.fail("fairness fixtures must create new orders");
         const fairReference1 = String(fairOrder1.data.orderReference);
         const fairReference2 = String(fairOrder2.data.orderReference);
+        const fairSession1 = `chk_fair_${fairReference1}`;
         const fairSession2 = `chk_fair_${fairReference2}`;
         const fairGateway = {
           ...gateway,
@@ -1507,7 +1508,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const ambiguousGateway = {
           ...gateway,
           initiateCheckout: async () => { ambiguousProviderCalls += 1; throw new ProviderError("Bachs", "ambiguous", true); },
-          getCheckoutSession: async (checkoutId: string) => ({
+          getCheckoutSession: async (checkoutId: string) => checkoutId === fairSession1 ? ({
+            checkoutId, status: "expired", paymentStatus: "expired", amount: "100.00", currency: "NGN", reference: fairReference1,
+          }) : ({
             checkoutId, status: sessionState === "succeeded" ? "completed" : sessionState,
             paymentStatus: sessionState === "succeeded" ? "succeeded" : sessionState === "expired" ? "expired" : "open",
             amount: "100.00", currency: "NGN", reference: ambiguousReference,
