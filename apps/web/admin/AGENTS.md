@@ -8,4 +8,4 @@ Inherit root `AGENTS.md`. This is a **separate**, independently deployable Next.
 - Do not make `Paid` a manually editable UI status or conflate delivery fee with product payment. Delivery quotes/payments are recorded manually, never collected through the site. Refund submission must require explicit confirmation, remain separate from original payment state, and display actual provider status.
 - Follow approved brand assets; test login/session, destructive changes, product variants, policy publishing and accessibility.
 
-- Use Tailwind CSS v4 utilities for application styling; keep only the necessary global CSS and await approved brand tokens. Do not introduce CSS frameworks or component libraries without approval.
+- Use Tailwind CSS v4 utilities for application styling; keep only the necessary global CSS and import brand tokens from `@auray/brand/tokens.css` (see root `BRAND.md`). Do not introduce CSS frameworks or component libraries without approval.

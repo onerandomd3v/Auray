@@ -29,7 +29,7 @@ Use `pnpm --filter @auray/<app> <command>` for a focused check. GitHub Actions r
 
 ## Styling
 
-Both standalone Next.js apps use **Tailwind CSS v4.3.4**, with the official `@tailwindcss/postcss` integration and local `postcss.config.mjs` files. Their global styles import `tailwindcss`, and Tailwind utility classes are the default styling approach. Keep brand tokens and shared visual conventions pending approved Auray branding; use custom CSS only when justified.
+Both standalone Next.js apps use **Tailwind CSS v4.3.4**, with the official `@tailwindcss/postcss` integration and local `postcss.config.mjs` files. Their global styles import `tailwindcss`, and Tailwind utility classes are the default styling approach. Brand tokens, fonts, logos and icons come from the `@auray/brand` workspace package (`packages/brand/`), documented in root `BRAND.md`; never hard-code brand values in an app. Use custom CSS only when justified.
 
 ## Environments
 Only sanitized `.env.example` files belong in Git. The API's Drizzle config reads `DATABASE_URL` from the ignored repository-root `.env.local`. Generate migrations from the schema and review their SQL before applying them:

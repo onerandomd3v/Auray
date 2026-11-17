@@ -1,0 +1,16 @@
+{
+  "name": "@auray/brand",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Approved Auray brand tokens, logos, fonts, icons and placeholder imagery. See /BRAND.md.",
+  "exports": {
+    "./tokens.css": "./tokens.css",
+    "./logos/*": "./logos/*",
+    "./icons/*": "./icons/*",
+    "./fonts/*": "./fonts/*",
+    "./images/*": "./images/*"
+  },
+  "scripts": {
+    "test": "node --test test/brand.test.mjs"
+  }
+}
