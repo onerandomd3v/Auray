@@ -1,0 +1,118 @@
+/*
+ * Auray UI tokens: the semantic design-system layer used by the storefront and admin.
+ * Builds on tokens.css (brand palette and fonts). Documented in /DESIGN.md.
+ * Import after tokens.css:
+ *   @import "@auray/brand/tokens.css";
+ *   @import "@auray/brand/ui.css";
+ * Contrast for every text/background pairing is checked in packages/brand/test/brand.test.mjs.
+ */
+
+@theme {
+  /* Surfaces */
+  --color-surface: var(--color-ivory); /* page background */
+  --color-surface-raised: #fffff5; /* cards, inputs, popovers */
+  --color-surface-sunken: #f5f3d2; /* bands, table headers, skeletons */
+  --color-surface-brand: var(--color-olive); /* hero blocks, primary buttons */
+  --color-surface-support: var(--color-wine); /* footer, secondary feature blocks */
+
+  /* Text */
+  --color-text: var(--color-wine); /* body and headings on light surfaces */
+  --color-text-muted: #75465b; /* secondary copy, hints (7.4:1 on ivory) */
+  --color-text-subtle: #9a7a88; /* placeholders, disabled (3.75:1; never for essential info) */
+  --color-text-inverse: var(--color-ivory); /* on olive, wine and danger surfaces */
+
+  /* Lines */
+  --color-border: #e2ddb8; /* decorative dividers */
+  --color-border-strong: #8e7080; /* input and control outlines (4.3:1, meets 3:1 UI) */
+
+  /* Actions */
+  --color-action: var(--color-olive);
+  --color-action-hover: #4f5625;
+  --color-action-active: #434a1f;
+  --color-action-text: var(--color-ivory);
+  --color-focus: var(--color-wine); /* focus ring on light surfaces; use ivory on dark */
+
+  /* Feedback (fg / bg / border) */
+  --color-success: #4a5122;
+  --color-success-bg: #eef0d5;
+  --color-success-border: #b9c08a;
+  --color-warning: #75480a;
+  --color-warning-bg: #fbefc9;
+  --color-warning-border: #e4c97c;
+  --color-danger: #9a1b1f;
+  --color-danger-bg: #fbe5de;
+  --color-danger-border: #e8ad9f;
+  --color-info: var(--color-wine);
+  --color-info-bg: #f6e7eb;
+  --color-info-border: #dfb9c6;
+
+  /* Type scale (font-size / line-height / letter-spacing) */
+  --text-display-xl: 4.5rem;
+  --text-display-xl--line-height: 1.05;
+  --text-display-xl--letter-spacing: -0.01em;
+  --text-display-lg: 3.5rem;
+  --text-display-lg--line-height: 1.08;
+  --text-display-md: 2.5rem;
+  --text-display-md--line-height: 1.12;
+  --text-display-sm: 2rem;
+  --text-display-sm--line-height: 1.15;
+  --text-title: 1.5rem;
+  --text-title--line-height: 1.25;
+  --text-body-lg: 1.125rem;
+  --text-body-lg--line-height: 1.65;
+  --text-body: 1rem;
+  --text-body--line-height: 1.6;
+  --text-small: 0.875rem;
+  --text-small--line-height: 1.5;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1.45;
+  --text-label: 0.75rem;
+  --text-label--line-height: 1.2;
+  --text-label--letter-spacing: 0.2em;
+
+  /* Shape */
+  --radius-control: 2px; /* buttons, inputs, chips, badges */
+  --radius-card: 4px; /* cards, alerts, dialogs */
+
+  /* Elevation: only overlays float */
+  --shadow-overlay: 0 24px 60px -20px rgb(102 0 51 / 0.28);
+  --shadow-card-hover: 0 12px 32px -18px rgb(102 0 51 / 0.3);
+
+  /* Layout */
+  --container-page: 90rem; /* 1440px max content width */
+  --container-prose: 42rem; /* long-form text, policies */
+
+  /* Motion */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-shimmer: shimmer 1.6s linear infinite;
+
+  @keyframes shimmer {
+    from {
+      background-position: -200% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
+  }
+}
+
+@layer base {
+  :where(:focus-visible) {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background-color: var(--color-olive);
+    color: var(--color-ivory);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
