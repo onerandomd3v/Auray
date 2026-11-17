@@ -3,7 +3,7 @@
 This file is the source of truth for Auray's identity. `DESIGN.md` builds the product UI on top of it and must not redefine these values. Brand assets live in the `@auray/brand` workspace package (`packages/brand/`).
 
 **Owner:** Abdul Rasheed Brimah, product and brand designer. Changes to anything here need the designer's sign-off and the client's approval.
-**Status:** the palette hierarchy, logo and typography are designer-approved. The client's final sign-off is recorded on Linear issue COD-418 before the brand is locked.
+**Status:** approved and locked. The client signed off the brand identity: logo family, olive-led palette, typography and presentation.
 
 ## Identity
 
@@ -30,7 +30,7 @@ Auray is a contemporary fashion label. Its clothing is meant to outlive trends: 
 
 The storefront uses copies of the icons through Next.js file conventions in `apps/web/storefront/src/app/` (`icon.svg`, `apple-icon.png`, `favicon.ico`, `opengraph-image.png`). The admin uses the same icons in `apps/web/admin/src/app/` but no social image.
 
-The editable design source is in Figma, and its link is posted on COD-418. Keep layered source files (PSD, AI, FIG) out of this repository.
+The UI is designed directly in code, so this repository is the design source. The logo SVGs above are the editable vector masters. Keep layered source files (PSD, AI, FIG) out of this repository.
 
 ## Logo
 
