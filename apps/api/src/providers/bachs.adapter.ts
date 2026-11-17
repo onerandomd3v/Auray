@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { ProviderError, type NormalizedPaymentEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
+import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
 export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; }
 type JsonRecord = Record<string, unknown>;
@@ -30,6 +30,46 @@ export class BachsPaymentGateway implements PaymentGateway {
   async getPaymentStatus(providerSessionId: string): Promise<NormalizedPaymentEvent> {
     const result = await this.call(`/v1/checkout-sessions/${encodeURIComponent(requireIdentifier(providerSessionId))}`, { method: "GET" });
     return this.normalizePaymentEvent({ id: `inquiry:${providerSessionId}`, status: result.status, data: result });
+  }
+
+  async getCheckoutSession(providerSessionId: string): Promise<BachsCheckoutRecord> {
+    const result = await this.call(`/v1/checkout-sessions/${encodeURIComponent(requireIdentifier(providerSessionId))}`, { method: "GET" });
+    const charge = record(result.charge);
+    const checkoutId = string(result.checkout_id);
+    if (!checkoutId) throw new ProviderError("Bachs", "terminal", false);
+    return {
+      checkoutId,
+      status: string(result.status) ?? "unknown",
+      paymentStatus: string(result.payment_status) ?? "none",
+      amount: string(result.amount),
+      currency: string(result.currency),
+      reference: string(result.reference),
+      chargeId: string(result.charge_id) ?? string(charge?.payment_id),
+      chargeStatus: string(charge?.status),
+      chargeAmount: string(charge?.amount),
+      chargeCurrency: string(charge?.currency),
+    };
+  }
+
+  async getPayment(providerPaymentId: string): Promise<BachsPaymentRecord> {
+    const result = await this.call(`/v1/payments/${encodeURIComponent(requireIdentifier(providerPaymentId))}`, { method: "GET" });
+    const fees = record(result.fees);
+    const paymentId = string(result.payment_id);
+    if (!paymentId) throw new ProviderError("Bachs", "terminal", false);
+    return {
+      paymentId,
+      checkoutId: string(result.checkout_id),
+      status: string(result.status) ?? "unknown",
+      refundable: typeof result.is_refundable === "boolean" ? result.is_refundable : undefined,
+      amount: string(result.amount),
+      amountPaid: string(result.amount_paid),
+      currency: string(result.currency),
+      paymentMethod: string(result.payment_method),
+      feeAmount: string(fees?.amount),
+      feeCurrency: string(fees?.currency),
+      merchantBearsCost: typeof result.merchant_bears_cost === "boolean" ? result.merchant_bears_cost : undefined,
+      feePaidBy: typeof result.fee_paid_by === "string" ? result.fee_paid_by : null,
+    };
   }
 
   normalizePaymentEvent(payload: unknown): NormalizedPaymentEvent {
