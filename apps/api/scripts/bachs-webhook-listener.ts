@@ -4,7 +4,9 @@ import { config as loadEnv } from "dotenv";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { createLocalBachsWebhookServer } from "../src/providers/local-bachs-webhook-server.js";
 
-loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
+const scriptDirectory = dirname(fileURLToPath(import.meta.url));
+loadEnv({ path: resolve(scriptDirectory, "../.env.local") });
+loadEnv({ path: resolve(scriptDirectory, "../../../.env.local") });
 
 const port = Number(process.env.BACHS_LOCAL_WEBHOOK_PORT ?? "4179");
 
