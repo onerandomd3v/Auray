@@ -38,10 +38,11 @@ Every version comes in `olive`, `wine`, `ivory` and `currentcolor` (which inheri
 
 | Version | File | Use |
 | --- | --- | --- |
-| Primary (stacked) | `auray-primary-*.svg` | Default. Use it wherever there is enough space. |
-| Horizontal | `auray-horizontal-*.svg` | Headers, navigation and wide, short spaces. |
-| Wordmark | `auray-wordmark-*.svg` | When the mark already appears nearby. |
-| Logomark | `auray-mark-*.svg` | Icons, avatars, patterns, small spaces and labels. |
+| Primary (stacked) | `auray-primary-*.svg` | Brand moments with vertical room: packaging, hero and sign-off screens, social avatars at large sizes. |
+| Wordmark | `auray-wordmark-*.svg` | **Every horizontal placement:** website header and footer, email headers, receipts, labels, wide and short spaces. |
+| Logomark | `auray-mark-*.svg` | Icons, favicons, avatars, patterns, small spaces and labels. |
+
+**There is no horizontal lockup.** The mark is a vertical symbol: an upward arrow drawn to rise above the word. Its strokes are about four times heavier than the wordmark's. Placed beside the all-lowercase wordmark, which has no capital height to align to, it either floats or reads as an arrow character ("↑auray"), and the weight clash splits the logo in two. Where the mark and wordmark appear together, use the stacked primary logo. Where space is horizontal, use the wordmark alone.
 
 **Colour pairings.** Logos lead in olive.
 
@@ -58,7 +59,7 @@ Every version comes in `olive`, `wine`, `ivory` and `currentcolor` (which inheri
 | Version | Digital | Print |
 | --- | --- | --- |
 | Primary | 150 px wide | 25 mm |
-| Horizontal | 190 px wide | 30 mm |
+| Wordmark | 96 px wide | 20 mm |
 | Logomark | 36 px wide | 8 mm |
 
 Favicons are the only exception, because they put the mark inside a solid olive tile.
@@ -66,7 +67,8 @@ Favicons are the only exception, because they put the mark inside a solid olive 
 **Don't:**
 - Stretch, skew, rotate or outline the logo.
 - Rebuild the wordmark from a font.
-- Change the spacing between the mark and the wordmark.
+- Change the spacing between the mark and the wordmark in the stacked logo.
+- Place the mark beside the wordmark to make a horizontal lockup.
 - Add effects such as shadows, gradients or glows.
 - Use any colour outside the palette.
 - Put wine on olive, or olive on wine.

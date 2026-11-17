@@ -84,7 +84,7 @@ test("every repository path referenced in DESIGN.md exists", () => {
 });
 
 test("logo family is complete, scalable and script-free", () => {
-  for (const version of ["primary", "horizontal", "wordmark", "mark"]) {
+  for (const version of ["primary", "wordmark", "mark"]) {
     for (const colour of ["olive", "wine", "ivory", "currentcolor"]) {
       const file = resolve(pkg, "logos", `auray-${version}-${colour}.svg`);
       assert.ok(existsSync(file), `missing ${file}`);
@@ -96,6 +96,11 @@ test("logo family is complete, scalable and script-free", () => {
       assert.ok(svg.toLowerCase().includes(`fill="${fill.toLowerCase()}"`), `${file} should use ${fill}`);
     }
   }
+});
+
+test("there is no horizontal lockup", () => {
+  const logos = readdirSync(resolve(pkg, "logos"));
+  assert.ok(!logos.some((f) => f.includes("horizontal")), "horizontal lockups are retired: use the wordmark");
 });
 
 test("web assets stay small and fonts are licensed", () => {
