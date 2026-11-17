@@ -34,7 +34,7 @@ export function Dialog({ open, onClose, title, description, children, footer, cl
       onClose={onClose}
       aria-labelledby={titleId}
       className={cx(
-        "m-auto w-[min(30rem,calc(100vw-2rem))] bg-surface p-0 text-text shadow-overlay backdrop:bg-wine/30 backdrop:backdrop-blur-[3px] open:animate-fade-in",
+        "m-auto w-[min(30rem,calc(100vw-2rem))] bg-surface p-0 text-text shadow-overlay backdrop:bg-wine/30 backdrop:backdrop-blur-[3px] open:animate-[fade-in_400ms_var(--ease-soft)_both]",
         className,
       )}
     >

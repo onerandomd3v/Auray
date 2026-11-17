@@ -9,8 +9,8 @@ type StaticSvg = { src: string; width: number; height: number };
 
 type LogoProps = {
   variant?: keyof typeof files;
-  /** Rendered width in px. Respect BRAND.md minimum sizes. */
-  width: number;
+  /** Rendered width in px, or "fluid" to fill the container width. Respect BRAND.md minimum sizes. */
+  width: number | "fluid";
   className?: string;
   label?: string;
 };
@@ -21,15 +21,17 @@ type LogoProps = {
  */
 export function Logo({ variant = "wordmark", width, className, label = "auray" }: LogoProps) {
   const file = files[variant] as StaticSvg;
-  const height = Math.round((width * file.height) / file.width);
+  const size =
+    width === "fluid"
+      ? { width: "100%", aspectRatio: `${file.width} / ${file.height}` }
+      : { width, height: Math.round((width * file.height) / file.width) };
   return (
     <span
       role="img"
       aria-label={label}
-      className={cx("inline-block shrink-0 bg-current", className)}
+      className={cx(width === "fluid" ? "block" : "inline-block", "shrink-0 bg-current", className)}
       style={{
-        width,
-        height,
+        ...size,
         maskImage: `url(${file.src})`,
         WebkitMaskImage: `url(${file.src})`,
         maskSize: "contain",
