@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
     "bachs:webhook:listen": "tsx scripts/bachs-webhook-listener.ts",
+    "sendbyte:webhook:listen": "tsx scripts/sendbyte-webhook-listener.ts",
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
     "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
     "db:generate": "drizzle-kit generate",
