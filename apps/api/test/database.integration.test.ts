@@ -473,12 +473,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       return rows[0]!.id;
     };
     const makePaymentAttempt = async (orderId: string, status: string, initiated = true) => {
+      const providerEvidenceId = randomUUID().replaceAll("-", "");
       const { rows } = await pool.query<{ id: string }>(
         `insert into payment_attempts (order_id, idempotency_key, provider, status, amount_kobo, provider_amount, provider_currency,
-          provider_amount_unit, initiated_at, confirmed_at)
+          provider_amount_unit, initiated_at, confirmed_at, provider_reference, provider_session_id, provider_amount_paid)
          values ($1, $2, 'bachs', $3, 2500, '25.00', 'NGN', 'major', case when $4 then now() else null end,
-          case when $5 then now() else null end) returning id`,
-        [orderId, `inv-payment-${randomUUID()}`, status, initiated, status === "succeeded"],
+          case when $5 then now() else null end,case when $5 then $6 else null end,case when $5 then $7 else null end,
+          case when $5 then '25.00' else null end) returning id`,
+        [orderId, `inv-payment-${randomUUID()}`, status, initiated, status === "succeeded", `ch_test_${providerEvidenceId}`, `chk_test_${providerEvidenceId}`],
       );
       return rows[0]!.id;
     };
@@ -825,7 +827,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         confirmedAt: new Date(), paymentAttemptIds: [paymentAttemptId],
       });
       assert.equal(released[0]!.status, "released");
-      await pool.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=$1", [paymentAttemptId]);
+      await pool.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp(),provider_reference='ch_late_inventory',provider_session_id='chk_late_inventory',provider_amount_paid='25.00' where id=$1", [paymentAttemptId]);
 
       await assertConflict(inventory.consume(paymentAttemptId), "a late success must not implicitly re-reserve released stock");
       assert.deepEqual(await stockState(fixture.variantIds[0]!), { on_hand: 1, reserved: 0 });
@@ -907,7 +909,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         [orders[0]!.id, `inv-payment-${randomUUID()}`],
       );
       await assertConflict(inventory.consume(payments[0]!.id), "order status paid without verified payment evidence cannot consume stock");
-      await pool.query("update payment_attempts set status='succeeded', confirmed_at=now() where id=$1", [payments[0]!.id]);
+      await assert.rejects(pool.query("update payment_attempts set status='succeeded', confirmed_at=now() where id=$1", [payments[0]!.id]),
+        (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "23514",
+        "the database rejects successful attempts without Bachs evidence");
+      await pool.query("update payment_attempts set status='succeeded',confirmed_at=now(),provider_reference='ch_inventory_confirmed',provider_session_id='chk_inventory_confirmed',provider_amount_paid='50.00' where id=$1", [payments[0]!.id]);
       const consumed = await inventory.consume(payments[0]!.id);
       assert.equal(consumed[0]!.status, "consumed");
       assert.equal(consumed[0]!.orderId, orders[0]!.id);
@@ -945,7 +950,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const composedDatabase = drizzle(pool, { schema: commerceSchema });
       const reconcileAndConsume = (abort: boolean) => composedDatabase.transaction(async (tx) => {
         await inventory.lockCheckoutAttemptForUpdate(tx, checkoutAttemptId);
-        await tx.execute(sql`update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=${paymentAttemptId}`);
+        await tx.execute(sql`update payment_attempts set status='succeeded',confirmed_at=clock_timestamp(),provider_reference='ch_composed_confirmed',provider_session_id='chk_composed_confirmed',provider_amount_paid='25.00' where id=${paymentAttemptId}`);
         const consumed = await inventory.consumeInTransaction(tx, paymentAttemptId);
         if (abort) throw new Error("rollback composed payment transition");
         return consumed;
@@ -981,8 +986,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       );
       const { rows: payments } = await pool.query<{ id: string }>(
         `insert into payment_attempts (order_id, idempotency_key, provider, status, amount_kobo, provider_amount, provider_currency,
-          provider_amount_unit, initiated_at, confirmed_at)
-         values ($1, $2, 'bachs', 'succeeded', 2500, '25.00', 'NGN', 'major', now(), now()) returning id`,
+          provider_amount_unit, initiated_at, confirmed_at,provider_reference,provider_session_id,provider_amount_paid)
+         values ($1, $2, 'bachs', 'succeeded', 2500, '25.00', 'NGN', 'major', now(), now(),'ch_expiry_race_consume','chk_expiry_race_consume','25.00') returning id`,
         [orders[0]!.id, `inv-race-payment-${randomUUID()}`],
       );
       await pool.query("update checkout_attempts set status='expired',expires_at=clock_timestamp()-interval '1 second' where id=$1", [checkoutAttemptId]);
@@ -1008,7 +1013,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const reconciliation = await pool.connect();
       await reconciliation.query("begin");
       await reconciliation.query("select id from checkout_attempts where id=$1 for update", [checkoutAttemptId]);
-      await reconciliation.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp() where id=$1", [paymentAttemptId]);
+      await reconciliation.query("update payment_attempts set status='succeeded',confirmed_at=clock_timestamp(),provider_reference='ch_expiry_lock_race',provider_session_id='chk_expiry_lock_race',provider_amount_paid='25.00' where id=$1", [paymentAttemptId]);
       const pendingRelease = inventory.releaseAfterProviderExpiry(checkoutAttemptId, {
         confirmedAt: new Date(), paymentAttemptIds: [paymentAttemptId],
       });
@@ -1439,6 +1444,162 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(settled.reserved, 0);
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_payment_integration' and processing_status='processed'")).rows[0]!.count), 1);
 
+        const expiryRaceFixture = await makeFixture(`expiry-race-${randomUUID().slice(0, 8)}`, [5]);
+        const expiryRaceOrder = await commerce.checkout(`payment-expiry-race-${randomUUID()}`, { ...payload, items: [{ variantId: expiryRaceFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(expiryRaceOrder.replay, false);
+        if (expiryRaceOrder.replay) assert.fail("expiry race fixture must create a new order");
+        const expiryRaceReference = String(expiryRaceOrder.data.orderReference);
+        const expiryRaceSessionId = "chk_expiry_race";
+        let snapshotRequested!: () => void;
+        let returnStaleSnapshot!: () => void;
+        const staleSnapshotRequested = new Promise<void>((resolve) => { snapshotRequested = resolve; });
+        const staleSnapshotGate = new Promise<void>((resolve) => { returnStaleSnapshot = resolve; });
+        let useStaleSnapshot = true;
+        const expiryRaceGateway = {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: expiryRaceSessionId, checkoutUrl: "https://sandbox-checkout.bachs.io/expiry-race",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => {
+            if (useStaleSnapshot) {
+              snapshotRequested();
+              await staleSnapshotGate;
+              return { checkoutId: expiryRaceSessionId, status: "expired", paymentStatus: "expired",
+                amount: "100.00", currency: "NGN", reference: expiryRaceReference };
+            }
+            return { checkoutId: expiryRaceSessionId, status: "completed", paymentStatus: "succeeded",
+              amount: "100.00", currency: "NGN", reference: expiryRaceReference, chargeId: "ch_expiry_race",
+              chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" };
+          },
+          getPayment: async () => ({ paymentId: "ch_expiry_race", checkoutId: expiryRaceSessionId, status: "succeeded", refundable: true,
+            amount: "102.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: null }),
+          normalizePaymentEvent: () => ({ eventId: "evt_expiry_race", type: "collection.succeeded", status: "succeeded" as const,
+            providerSessionId: expiryRaceSessionId, chargeId: "ch_expiry_race", orderReference: expiryRaceReference,
+            amount: "100.00", currency: "NGN" }),
+        };
+        const expiryRacePayments = new PaymentService(database, inventory, expiryRaceGateway as never);
+        await expiryRacePayments.initiate(expiryRaceReference, String(expiryRaceOrder.data.paymentInitiationToken));
+        const staleExpiryScan = expiryRacePayments.reconcilePending(1);
+        await staleSnapshotRequested;
+        const expiryRaceEvent = Buffer.from(JSON.stringify({ id: "evt_expiry_race", type: "collection.succeeded", data: {
+          checkout_id: expiryRaceSessionId, payment_id: "ch_expiry_race", reference: expiryRaceReference, amount: "100.00", currency: "NGN",
+        } }));
+        await expiryRacePayments.receiveWebhook(expiryRaceEvent, "signed-test-value", undefined);
+        returnStaleSnapshot();
+        const staleExpiryResult = await staleExpiryScan;
+        assert.equal(staleExpiryResult.closed, 0, "a success event received during stale expiry inquiry prevents stock release");
+        assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [expiryRaceFixture.variantIds[0]])).rows[0]!.reserved), 4,
+          "the late success hint retains the active reservation until authoritative payment inquiry");
+        assert.notEqual((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_expiry_race'")).rows[0]!.processing_status,
+          "processed", "the stale expiry response must not acknowledge a newer success event");
+        useStaleSnapshot = false;
+        const expiryRaceSettlement = await expiryRacePayments.reconcilePending(1);
+        assert.equal(expiryRaceSettlement.succeeded, 1);
+        assert.equal((await pool.query("select order_status from orders where order_reference=$1", [expiryRaceReference])).rows[0]!.order_status, "paid");
+
+        const chargeExpiryFixture = await makeFixture(`charge-expiry-${randomUUID().slice(0, 8)}`, [5]);
+        const chargeExpiryOrder = await commerce.checkout(`payment-charge-expiry-${randomUUID()}`, { ...payload, items: [{ variantId: chargeExpiryFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(chargeExpiryOrder.replay, false);
+        if (chargeExpiryOrder.replay) assert.fail("charge expiry fixture must create a new order");
+        const chargeExpiryReference = String(chargeExpiryOrder.data.orderReference);
+        const chargeExpirySession = "chk_charge_expiry";
+        let chargeExpiryState: "open" | "expired" = "open";
+        const chargeExpiryGateway = {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: chargeExpirySession, checkoutUrl: "https://sandbox-checkout.bachs.io/charge-expiry",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: chargeExpirySession, status: chargeExpiryState, paymentStatus: "failed",
+            amount: "100.00", currency: "NGN", reference: chargeExpiryReference, chargeId: "ch_zero_collected",
+            chargeStatus: "failed", chargeAmount: "0.00", chargeCurrency: "NGN" }),
+          getPayment: async () => ({ paymentId: "ch_zero_collected", checkoutId: chargeExpirySession, status: "failed", refundable: false,
+            amount: "100.00", amountPaid: "0.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "0.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: "customer" }),
+        };
+        const chargeExpiryPayments = new PaymentService(database, inventory, chargeExpiryGateway as never);
+        await chargeExpiryPayments.initiate(chargeExpiryReference, String(chargeExpiryOrder.data.paymentInitiationToken));
+        const failedCollectionOpen = await chargeExpiryPayments.reconcilePending(1);
+        assert.equal(failedCollectionOpen.closed, 0, "an individual failed collection cannot release stock while checkout remains open");
+        assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [chargeExpiryFixture.variantIds[0]])).rows[0]!.reserved), 4);
+        chargeExpiryState = "expired";
+        const failedCollectionExpired = await chargeExpiryPayments.reconcilePending(1);
+        assert.equal(failedCollectionExpired.closed, 1, "a terminal checkout plus a verified zero-paid charge releases stock");
+        assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [chargeExpiryFixture.variantIds[0]])).rows[0]!.reserved), 0);
+        assert.equal((await pool.query("select order_status from orders where order_reference=$1", [chargeExpiryReference])).rows[0]!.order_status, "cancelled");
+
+        const mismatchFixture = await makeFixture(`payment-mismatch-${randomUUID().slice(0, 8)}`, [5]);
+        const mismatchOrder = await commerce.checkout(`payment-mismatch-${randomUUID()}`, { ...payload, items: [{ variantId: mismatchFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(mismatchOrder.replay, false);
+        if (mismatchOrder.replay) assert.fail("mismatched payment fixture must create a new order");
+        const mismatchReference = String(mismatchOrder.data.orderReference);
+        const mismatchSession = "chk_payment_mismatch";
+        const mismatchGateway = {
+          ...gateway,
+          initiateCheckout: async () => ({ providerSessionId: mismatchSession, checkoutUrl: "https://sandbox-checkout.bachs.io/payment-mismatch",
+            expiresAt: new Date(Date.now() + 60_000), status: "open" }),
+          getCheckoutSession: async () => ({ checkoutId: mismatchSession, status: "completed", paymentStatus: "succeeded",
+            amount: "100.00", currency: "NGN", reference: mismatchReference, chargeId: "ch_amount_mismatch",
+            chargeStatus: "succeeded", chargeAmount: "103.00", chargeCurrency: "NGN" }),
+          getPayment: async () => ({ paymentId: "ch_amount_mismatch", checkoutId: mismatchSession, status: "succeeded", refundable: false,
+            amount: "102.00", amountPaid: "103.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "3.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: "customer" }),
+        };
+        const mismatchPayments = new PaymentService(database, inventory, mismatchGateway as never);
+        await mismatchPayments.initiate(mismatchReference, String(mismatchOrder.data.paymentInitiationToken));
+        const mismatchResult = await mismatchPayments.reconcilePending(1);
+        assert.equal(mismatchResult.held, 1);
+        assert.equal(mismatchResult.succeeded, 0);
+        const mismatchEvidence = (await pool.query("select o.order_status,pa.status,pa.provider_reference,pa.provider_amount,pa.provider_amount_paid,pa.provider_currency,pa.provider_fee_amount,pa.provider_fee_paid_by,pa.provider_payment_method,pa.provider_is_refundable,vs.reserved from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1", [mismatchReference])).rows[0]!;
+        assert.deepEqual(mismatchEvidence, { order_status: "on_hold", status: "on_hold", provider_reference: "ch_amount_mismatch",
+          provider_amount: "100.00", provider_amount_paid: "103.00", provider_currency: "NGN", provider_fee_amount: "3.00",
+          provider_fee_paid_by: "customer", provider_payment_method: "NGN_CARD", provider_is_refundable: false, reserved: 4 });
+
+        const retryRecoveryFixture = await makeFixture(`retry-recovery-${randomUUID().slice(0, 8)}`, [5]);
+        const retryRecoveryOrder = await commerce.checkout(`payment-retry-recovery-${randomUUID()}`, { ...payload, items: [{ variantId: retryRecoveryFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(retryRecoveryOrder.replay, false);
+        if (retryRecoveryOrder.replay) assert.fail("retry recovery fixture must create a new order");
+        const retryRecoveryReference = String(retryRecoveryOrder.data.orderReference);
+        const retryRecoveryInputs: unknown[] = [];
+        let allowRetryRecoverySession = false;
+        let retryRecoveryCheckoutStatus: "open" | "expired" = "open";
+        const retryRecoveryGateway = {
+          ...gateway,
+          initiateCheckout: async (input: unknown) => {
+            retryRecoveryInputs.push(input);
+            if (!allowRetryRecoverySession) throw new ProviderError("Bachs", "ambiguous", true);
+            return { providerSessionId: "chk_retry_recovered", checkoutUrl: "https://sandbox-checkout.bachs.io/recovered",
+              expiresAt: new Date(Date.now() + 60_000), status: "open" };
+          },
+          getCheckoutSession: async (checkoutId: string) => ({ checkoutId, status: retryRecoveryCheckoutStatus, paymentStatus: retryRecoveryCheckoutStatus === "expired" ? "expired" : "none",
+            amount: "100.00", currency: "NGN", reference: retryRecoveryReference }),
+        };
+        const retryRecoveryPayments = new PaymentService(database, inventory, retryRecoveryGateway as never);
+        await assert.rejects(retryRecoveryPayments.initiate(retryRecoveryReference, String(retryRecoveryOrder.data.paymentInitiationToken)),
+          (error: unknown) => statusCode(error) === 503);
+        allowRetryRecoverySession = true;
+        const recoveredSession = await retryRecoveryPayments.retryVerifiedNoEffect(retryRecoveryReference, "reqlog_no_effect_01");
+        assert.deepEqual(recoveredSession, { providerSessionId: "chk_retry_recovered" });
+        assert.equal(retryRecoveryInputs.length, 2);
+        assert.deepEqual(retryRecoveryInputs[0], retryRecoveryInputs[1], "manual recovery repeats the exact original request and idempotency identity");
+        const retryPersisted = (await pool.query("select provider_session_id,status from payment_attempts join orders on orders.id=payment_attempts.order_id where order_reference=$1", [retryRecoveryReference])).rows[0]!;
+        assert.deepEqual(retryPersisted, { provider_session_id: "chk_retry_recovered", status: "pending" });
+        retryRecoveryCheckoutStatus = "expired";
+        assert.equal((await retryRecoveryPayments.reconcilePending()).closed, 1, "the recovered retry can be conclusively expired and released");
+
+        const verifiedNoneFixture = await makeFixture(`verified-none-${randomUUID().slice(0, 8)}`, [5]);
+        const verifiedNoneOrder = await commerce.checkout(`payment-verified-none-${randomUUID()}`, { ...payload, items: [{ variantId: verifiedNoneFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(verifiedNoneOrder.replay, false);
+        if (verifiedNoneOrder.replay) assert.fail("verified no-session fixture must create a new order");
+        const verifiedNoneReference = String(verifiedNoneOrder.data.orderReference);
+        const verifiedNonePayments = new PaymentService(database, inventory, {
+          ...gateway, initiateCheckout: async () => { throw new ProviderError("Bachs", "ambiguous", true); },
+        } as never);
+        await assert.rejects(verifiedNonePayments.initiate(verifiedNoneReference, String(verifiedNoneOrder.data.paymentInitiationToken)),
+          (error: unknown) => statusCode(error) === 503);
+        assert.deepEqual(await verifiedNonePayments.resolveVerifiedNoSession(verifiedNoneReference, "reqlog_no_session_02"), { closed: true });
+        const verifiedNoneState = (await pool.query("select o.order_status,pa.status,vs.reserved from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1", [verifiedNoneReference])).rows[0]!;
+        assert.deepEqual(verifiedNoneState, { order_status: "cancelled", status: "failed", reserved: 0 });
+        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='payments.no_session_operator_confirmed' and details->>'evidenceRef'='reqlog_no_session_02'")).rows[0]!.count), 1);
+
         const earlyFixture = await makeFixture(`early-webhook-${randomUUID().slice(0, 8)}`, [5]);
         const earlyOrder = await commerce.checkout(`payment-early-webhook-${randomUUID()}`, { ...payload, items: [{ variantId: earlyFixture.variantIds[0]!, quantity: 4 }] });
         assert.equal(earlyOrder.replay, false);
@@ -1621,7 +1782,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(ambiguousProviderCalls, 1);
         assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [ambiguousFixture.variantIds[0]])).rows[0]!.reserved), 4,
           "ambiguous provider outcome keeps the stock reservation held");
-        assert.deepEqual(await ambiguousPayments.adoptKnownSession(ambiguousReference, "chk_operator_adopted"), { adopted: true });
+        const reportedAmbiguous = await ambiguousPayments.listAmbiguousInitiations(0);
+        assert.ok(reportedAmbiguous.some((attempt) => attempt.orderReference === ambiguousReference),
+          "dispatches without persisted sessions are durably visible to operators");
+        assert.deepEqual(await ambiguousPayments.adoptKnownSession(ambiguousReference, "chk_operator_adopted", "reqlog_existing_session_01"), { adopted: true });
         await ambiguousPayments.initiate(ambiguousReference, ambiguousToken);
         assert.equal(ambiguousProviderCalls, 1, "resuming an adopted unknown session never blindly repeats POST");
         await ambiguousPayments.reconcilePending();
@@ -1637,24 +1801,43 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
            join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [ambiguousReference])).rows[0]!;
         assert.deepEqual(released, { checkoutStatus: "expired", orderStatus: "cancelled", paymentStatus: "cancelled", reservationStatus: "released", reserved: 0 });
-        sessionState = "succeeded";
         const lateEvent = Buffer.from(JSON.stringify({ id: "evt_late_success", type: "collection.succeeded", data: {
           checkout_id: "chk_operator_adopted", payment_id: "ch_late_success", reference: ambiguousReference,
           amount: "100.00", currency: "NGN",
         } }));
         assert.deepEqual(await ambiguousPayments.receiveWebhook(lateEvent, "signed-test-value", undefined), { accepted: true, duplicate: false });
+        const staleCancelledInquiry = await ambiguousPayments.reconcilePending();
+        assert.equal(staleCancelledInquiry.closed, 0);
+        assert.notEqual((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_late_success'")).rows[0]!.processing_status,
+          "processed", "a signed success event cannot be acknowledged using a stale expired session snapshot");
+        sessionState = "succeeded";
         const lateResult = await ambiguousPayments.reconcilePending();
-        assert.equal(lateResult.held, 0);
-        const lateState = (await pool.query<{ checkoutStatus: string; orderStatus: string; paymentStatus: string; reservationStatus: string; reserved: number; providerReference: string }>(
+        assert.equal(lateResult.held, 1, "a captured payment without an active reservation is reported as held");
+        assert.equal(lateResult.succeeded, 0, "a manual financial hold is not reported as a normal paid order");
+        const lateState = (await pool.query<{ checkoutStatus: string; orderStatus: string; paymentStatus: string; reservationStatus: string; reserved: number; providerReference: string; providerAmountPaid: string; providerCurrency: string; providerRefundable: boolean; providerPaymentMethod: string }>(
           `select ca.status as "checkoutStatus",o.order_status as "orderStatus",pa.status as "paymentStatus",
-                  sr.status as "reservationStatus",vs.reserved,pa.provider_reference as "providerReference"
+                  sr.status as "reservationStatus",vs.reserved,pa.provider_reference as "providerReference",
+                  pa.provider_amount_paid as "providerAmountPaid",pa.provider_currency as "providerCurrency",
+                  pa.provider_is_refundable as "providerRefundable",pa.provider_payment_method as "providerPaymentMethod"
            from orders o join checkout_attempts ca on ca.id=o.checkout_attempt_id
            join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
            join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [ambiguousReference])).rows[0]!;
         assert.deepEqual(lateState, { checkoutStatus: "expired", orderStatus: "on_hold", paymentStatus: "on_hold",
-          reservationStatus: "released", reserved: 0, providerReference: "ch_late_success" },
+          reservationStatus: "released", reserved: 0, providerReference: "ch_late_success", providerAmountPaid: "102.00",
+          providerCurrency: "NGN", providerRefundable: true, providerPaymentMethod: "NGN_CARD" },
           "a late successful collection is surfaced for manual resolution without reopening released stock");
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_late_success' and processing_status='processed'")).rows[0]!.count), 1);
+        assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id=(select payment_attempts.id from payment_attempts join orders on orders.id=payment_attempts.order_id where order_reference=$1) and event_type='late_or_unreserved_success'", [ambiguousReference])).rows[0]!.count), 1);
+        const repeatedLateScan = await ambiguousPayments.reconcilePending();
+        assert.equal(repeatedLateScan.scanned, 0, "recorded captured-funds holds leave automatic reconciliation");
+        assert.equal(repeatedLateScan.succeeded, 0);
+        assert.equal(repeatedLateScan.held, 0, "an already recorded captured-funds hold is an idempotent no-op");
+        assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id=(select payment_attempts.id from payment_attempts join orders on orders.id=payment_attempts.order_id where order_reference=$1) and event_type='late_or_unreserved_success'", [ambiguousReference])).rows[0]!.count), 1);
+        sessionState = "expired";
+        const staleExpiredScan = await ambiguousPayments.reconcilePending();
+        assert.equal(staleExpiredScan.scanned, 0, "a durable captured-funds hold is not retried as an unpaid checkout");
+        const afterStaleExpiry = (await pool.query("select order_status from orders where order_reference=$1", [ambiguousReference])).rows[0]!.order_status;
+        assert.equal(afterStaleExpiry, "on_hold", "an expiry observation cannot cancel a previously confirmed captured-funds hold");
       });
 
       await catalogue.adminProductUpdate(fixture.productId, { name: "Product renamed after checkout" });

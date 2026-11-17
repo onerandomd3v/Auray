@@ -13,17 +13,12 @@ loadEnv({ path: resolve(scriptDirectory, "../.env.local") });
 loadEnv({ path: resolve(scriptDirectory, "../../../.env.local") });
 
 async function main(): Promise<void> {
-  const limit = parseLimitArgument(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const limit = parseLimitArgument(args);
+  const recovery = parseRecoveryArguments(args);
   if (!process.env.DATABASE_URL || !process.env.BACHS_API_KEY) {
     throw new Error("DATABASE_URL and BACHS_API_KEY are required for payment reconciliation.");
   }
-  const adoptionReference = process.argv.find((arg) => arg.startsWith("--adopt-reference="))?.slice("--adopt-reference=".length);
-  const adoptionSessionId = process.argv.find((arg) => arg.startsWith("--session-id="))?.slice("--session-id=".length);
-  const confirmAdoption = process.argv.includes("--confirm-adopt");
-  if ((adoptionReference || adoptionSessionId || confirmAdoption) && !(adoptionReference && adoptionSessionId && confirmAdoption)) {
-    throw new Error("Manual session adoption requires --adopt-reference, --session-id, and --confirm-adopt together.");
-  }
-
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2_000, max: 4 });
   try {
     const database = drizzle(pool, { schema });
@@ -34,16 +29,58 @@ async function main(): Promise<void> {
       environment: process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox",
     });
     const payments = new PaymentService(database, inventory, gateway);
-    if (adoptionReference && adoptionSessionId) {
-      const result = await payments.adoptKnownSession(adoptionReference, adoptionSessionId);
+    if (recovery?.action === "adopt") {
+      const result = await payments.adoptKnownSession(recovery.orderReference, recovery.sessionId, recovery.evidenceRef);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } else if (recovery?.action === "retry") {
+      const result = await payments.retryVerifiedNoEffect(recovery.orderReference, recovery.evidenceRef);
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } else if (recovery?.action === "close-no-session") {
+      const result = await payments.resolveVerifiedNoSession(recovery.orderReference, recovery.evidenceRef);
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } else {
       const result = await payments.reconcilePending(limit);
-      process.stdout.write(`${JSON.stringify(result)}\n`);
+      const ambiguousInitiations = await payments.listAmbiguousInitiations();
+      process.stdout.write(`${JSON.stringify({ ...result, ambiguousInitiations })}\n`);
     }
   } finally {
     await pool.end();
   }
+}
+
+export type ManualRecoveryAction =
+  | { action: "adopt"; orderReference: string; sessionId: string; evidenceRef: string }
+  | { action: "retry"; orderReference: string; evidenceRef: string }
+  | { action: "close-no-session"; orderReference: string; evidenceRef: string };
+
+export function parseRecoveryArguments(args: string[]): ManualRecoveryAction | null {
+  const value = (prefix: string) => args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+  const adoptionReference = value("--adopt-reference=");
+  const adoptionSessionId = value("--session-id=");
+  const confirmAdoption = args.includes("--confirm-adopt");
+  const retryReference = value("--retry-reference=");
+  const confirmNoEffect = args.includes("--confirm-no-effect");
+  const closeNoSessionReference = value("--close-no-session-reference=");
+  const confirmNoSession = args.includes("--confirm-no-session");
+  const evidenceRef = value("--evidence-ref=");
+  const modes = [adoptionReference || adoptionSessionId || confirmAdoption, retryReference || confirmNoEffect,
+    closeNoSessionReference || confirmNoSession].filter(Boolean).length;
+  if (modes > 1) throw new Error("Choose only one manual recovery action per command.");
+  if (modes === 0) {
+    if (evidenceRef) throw new Error("--evidence-ref requires a manual recovery action.");
+    return null;
+  }
+  if (!evidenceRef || !/^[A-Za-z0-9_-]{1,80}$/.test(evidenceRef)) throw new Error("Manual recovery requires a safe --evidence-ref value.");
+  if (adoptionReference || adoptionSessionId || confirmAdoption) {
+    if (!(adoptionReference && adoptionSessionId && confirmAdoption)) throw new Error("Session adoption requires --adopt-reference, --session-id, --evidence-ref, and --confirm-adopt together.");
+    return { action: "adopt", orderReference: adoptionReference, sessionId: adoptionSessionId, evidenceRef };
+  }
+  if (retryReference || confirmNoEffect) {
+    if (!(retryReference && confirmNoEffect)) throw new Error("A verified retry requires --retry-reference, --evidence-ref, and --confirm-no-effect together.");
+    return { action: "retry", orderReference: retryReference, evidenceRef };
+  }
+  if (!(closeNoSessionReference && confirmNoSession)) throw new Error("No-session closure requires --close-no-session-reference, --evidence-ref, and --confirm-no-session together.");
+  return { action: "close-no-session", orderReference: closeNoSessionReference, evidenceRef };
 }
 
 export function parseLimitArgument(args: string[]): number {

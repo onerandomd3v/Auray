@@ -171,18 +171,22 @@ export class PaymentService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ConflictException();
     await this.associateBoundWebhookEvents();
     await this.adoptVerifiedWebhookSessions();
-    const leaseToken = randomUUID();
-    const leased = await this.transaction(async (tx) => this.query<{
+    let succeeded = 0; let held = 0; let closed = 0; let scanned = 0;
+    const visited = new Set<string>();
+    for (let index = 0; index < limit; index += 1) {
+      const leaseToken = randomUUID();
+      const leased = await this.transaction(async (tx) => this.query<{
       id: string; checkoutAttemptId: string; orderId: string; reference: string; amount: string; status: string;
       sessionId: string; leaseToken: string;
     }>(tx,
       `with candidates as (
          select pa.id from payment_attempts pa
          where pa.provider='bachs' and pa.provider_session_id is not null
-           and (pa.status in ('pending','underpaid','on_hold') or (pa.status='cancelled' and exists (
+           and (pa.status in ('pending','underpaid') or (pa.status='on_hold' and pa.provider_reference is null) or (pa.status='cancelled' and exists (
              select 1 from provider_webhook_events e where e.payment_attempt_id=pa.id
                and e.processing_status in ('received','processing')
            )))
+           and not (pa.id=any($4::uuid[]))
            and (pa.reconcile_lease_until is null or pa.reconcile_lease_until<clock_timestamp())
          order by coalesce(pa.reconcile_attempted_at,pa.created_at),pa.created_at,pa.id for update skip locked limit $1
        )
@@ -193,9 +197,11 @@ export class PaymentService {
        where pa.id=c.id and o.id=pa.order_id
          returning pa.id,pa.status,pa.order_id as "orderId",o.checkout_attempt_id as "checkoutAttemptId",
          o.order_reference as reference,pa.amount_kobo::text as amount,pa.provider_session_id as "sessionId",
-         pa.reconcile_lease_token as "leaseToken"`, [limit, leaseToken, RECONCILE_LEASE_SECONDS]));
-    let succeeded = 0; let held = 0; let closed = 0;
-    for (const attempt of leased) {
+         pa.reconcile_lease_token as "leaseToken"`, [1, leaseToken, RECONCILE_LEASE_SECONDS, [...visited]]));
+      const attempt = leased[0];
+      if (!attempt) break;
+      visited.add(attempt.id);
+      scanned += 1;
       try {
         const session = await this.gateway.getCheckoutSession(attempt.sessionId);
         const exactSession = session.checkoutId === attempt.sessionId && session.reference === attempt.reference &&
@@ -203,26 +209,49 @@ export class PaymentService {
         if (!exactSession) {
           await this.hold(attempt, "provider_checkout_mismatch"); held += 1; continue;
         }
-        if (session.paymentStatus.toLowerCase() === "succeeded" && session.chargeId) {
+        const checkoutStatus = session.status.toLowerCase();
+        const terminalCheckout = ["expired", "cancelled", "canceled"].includes(checkoutStatus);
+        if (session.chargeId) {
           const payment = await this.gateway.getPayment(session.chargeId);
-          const exactPayment = payment.paymentId === session.chargeId && payment.checkoutId === attempt.sessionId &&
+          const exactCharge = payment.paymentId === session.chargeId && payment.checkoutId === attempt.sessionId;
+          if (!exactCharge) { await this.hold(attempt, "provider_payment_identity_mismatch", payment); held += 1; continue; }
+          const exactPayment = session.paymentStatus.toLowerCase() === "succeeded" && payment.paymentId === session.chargeId && payment.checkoutId === attempt.sessionId &&
             payment.status.toLowerCase() === "succeeded" && payment.currency === "NGN" &&
             session.chargeStatus?.toLowerCase() === "succeeded" && session.chargeCurrency === "NGN" &&
             session.chargeAmount === payment.amountPaid && validPaidAmount(payment, parseMoney(attempt.amount));
-          if (!exactPayment) { await this.hold(attempt, "provider_payment_mismatch"); held += 1; continue; }
-          await this.confirmSuccess(attempt, payment);
-          succeeded += 1;
-          continue;
+          if (exactPayment) {
+            const outcome = await this.confirmSuccess(attempt, payment);
+            if (outcome === "succeeded") succeeded += 1;
+            else if (outcome === "held") held += 1;
+            continue;
+          }
+          const terminalNoFunds = terminalCheckout && ["failed", "cancelled", "canceled", "expired"].includes(payment.status.toLowerCase()) &&
+            payment.currency === "NGN" && parseDecimalNgn(payment.amountPaid) === 0n;
+          if (terminalNoFunds) {
+            if (attempt.status === "cancelled") await this.finishCancelledAttempt(attempt);
+            else if (await this.closeExpired(attempt)) closed += 1;
+            else held += 1;
+            continue;
+          }
+          const nonterminalNoFunds = !terminalCheckout && ["failed", "cancelled", "canceled", "expired"].includes(payment.status.toLowerCase()) &&
+            payment.currency === "NGN" && parseDecimalNgn(payment.amountPaid) === 0n;
+          if (nonterminalNoFunds && session.paymentStatus.toLowerCase() !== "succeeded") {
+            await this.releaseLease(attempt);
+            continue;
+          }
+          await this.hold(attempt, "provider_payment_mismatch", payment); held += 1; continue;
         }
         if (session.paymentStatus.toLowerCase() === "underpaid") {
           await this.hold(attempt, "provider_underpaid"); held += 1; continue;
         }
-        const checkoutStatus = session.status.toLowerCase();
-        if (["expired", "cancelled"].includes(checkoutStatus) && !session.chargeId &&
+        if (session.paymentStatus.toLowerCase() === "succeeded") {
+          await this.hold(attempt, "provider_success_missing_charge"); held += 1; continue;
+        }
+        if (terminalCheckout &&
           ["failed", "cancelled", "canceled", "expired", "none", "unpaid", "requires_payment_method"].includes(session.paymentStatus.toLowerCase())) {
           if (attempt.status === "cancelled") await this.finishCancelledAttempt(attempt);
-          else await this.closeExpired(attempt);
-          closed += 1;
+          else if (await this.closeExpired(attempt)) closed += 1;
+          else held += 1;
           continue;
         }
         await this.releaseLease(attempt);
@@ -231,7 +260,20 @@ export class PaymentService {
         held += 1;
       }
     }
-    return { scanned: leased.length, succeeded, held, closed };
+    return { scanned, succeeded, held, closed };
+  }
+
+  async listAmbiguousInitiations(minAgeSeconds = 600, limit = 100): Promise<Array<{ paymentAttemptId: string; orderReference: string; dispatchedAt: Date }>> {
+    if (!Number.isInteger(minAgeSeconds) || minAgeSeconds < 0 || minAgeSeconds > 31_536_000 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 100) throw new ConflictException();
+    return this.query(this.databaseOrThrow(),
+      `select pa.id as "paymentAttemptId",o.order_reference as "orderReference",
+              pa.provider_request_dispatched_at as "dispatchedAt"
+       from payment_attempts pa join orders o on o.id=pa.order_id
+       where pa.provider='bachs' and pa.provider_session_id is null and pa.provider_request_dispatched_at is not null
+         and pa.provider_request_dispatched_at<=clock_timestamp()-($1::int*interval '1 second')
+         and pa.status in ('pending','underpaid','on_hold') and o.order_status in ('pending_payment','on_hold')
+       order by pa.provider_request_dispatched_at,pa.created_at,pa.id limit $2`, [minAgeSeconds, limit]);
   }
 
   async receiveWebhook(rawBody: Buffer, signature: string | undefined, timestamp: string | undefined): Promise<{ accepted: true; duplicate: boolean }> {
@@ -241,19 +283,26 @@ export class PaymentService {
     const event = this.gateway.normalizePaymentEvent(payload);
     if (!event.eventId || !event.type) throw new ConflictException({ code: "WEBHOOK_INVALID" });
     const hash = sha256(rawBody);
-    const inserted = await this.query<{ id: string }>(this.databaseOrThrow(),
-      `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
-         processing_status,provider_session_id,provider_charge_id,provider_order_reference,payment_attempt_id)
-       values ('bachs',$1,$2,$3,clock_timestamp(),'received',$4,$5,$6,
-         (select id from payment_attempts where provider='bachs' and provider_session_id=$4 limit 1))
-       on conflict (provider,provider_event_id) do nothing returning id`,
-      [event.eventId, event.type, hash, event.providerSessionId ?? null, event.chargeId ?? null, event.orderReference ?? null]);
+    const inserted = await this.transaction(async (tx) => {
+      const paymentAttempt = event.providerSessionId
+        ? first(await this.query<{ id: string }>(tx,
+          "select id from payment_attempts where provider='bachs' and provider_session_id=$1 for update", [event.providerSessionId]))
+        : undefined;
+      return this.query<{ id: string }>(tx,
+        `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
+           processing_status,provider_session_id,provider_charge_id,provider_order_reference,payment_attempt_id)
+         values ('bachs',$1,$2,$3,clock_timestamp(),'received',$4,$5,$6,$7)
+         on conflict (provider,provider_event_id) do nothing returning id`,
+        [event.eventId, event.type, hash, event.providerSessionId ?? null, event.chargeId ?? null,
+          event.orderReference ?? null, paymentAttempt?.id ?? null]);
+    });
     return { accepted: true, duplicate: inserted.length === 0 };
   }
 
   /** Explicit operator recovery: bind a session independently verified in Bachs request logs/support. */
-  async adoptKnownSession(orderReference: string, providerSessionId: string): Promise<{ adopted: boolean }> {
-    if (!ORDER_REFERENCE_PATTERN.test(orderReference) || !/^[A-Za-z0-9_-]{1,128}$/.test(providerSessionId)) throw new NotFoundException();
+  async adoptKnownSession(orderReference: string, providerSessionId: string, evidenceRef: string): Promise<{ adopted: boolean }> {
+    if (!ORDER_REFERENCE_PATTERN.test(orderReference) || !/^[A-Za-z0-9_-]{1,128}$/.test(providerSessionId) ||
+      !/^[A-Za-z0-9_-]{1,80}$/.test(evidenceRef)) throw new NotFoundException();
     const apiKey = process.env.BACHS_API_KEY;
     if (!apiKey) throw new ServiceUnavailableException({ code: "PAYMENT_PROVIDER_UNAVAILABLE" });
     const scopeHash = sha256(`bachs:${process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox"}:${apiKey}`);
@@ -282,19 +331,153 @@ export class PaymentService {
         `update payment_attempts set provider_session_id=$2,updated_at=clock_timestamp()
          where id=$1 and provider='bachs' and provider_request_dispatched_at is not null
            and provider_scope_hash=$3 and status in ('pending','underpaid','on_hold')
-           and (provider_session_id is null or provider_session_id=$2) returning id`,
+           and (provider_session_id is null or provider_session_id=$2)
+           and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
         [candidate.id, providerSessionId, scopeHash]);
       if (adopted.length !== 1) throw new ConflictException({ code: "PAYMENT_SESSION_ADOPTION_NOT_ALLOWED" });
       await this.query(tx,
         `insert into payment_events (payment_attempt_id,event_type,previous_status,next_status,details)
          values ($1,'provider_session_operator_adopted',$2,$2,$3::jsonb)`,
-        [candidate.id, candidate.status, JSON.stringify({ providerSessionId, evidence: "bachs_request_logs_or_support" })]);
+        [candidate.id, candidate.status, JSON.stringify({ providerSessionId, evidenceSource: "bachs_request_logs_or_support", evidenceRef })]);
       await this.query(tx,
         `insert into audit_events (action,entity_type,entity_id,details)
          values ('payments.provider_session_adopted','payment_attempt',$1,$2::jsonb)`,
-        [candidate.id, JSON.stringify({ providerSessionId, orderReference })]);
+        [candidate.id, JSON.stringify({ providerSessionId, orderReference, evidenceSource: "bachs_request_logs_or_support", evidenceRef })]);
       return { adopted: true };
     });
+  }
+
+  /** Retry the original POST only after an operator checked Bachs logs and confirmed no effect. */
+  async retryVerifiedNoEffect(orderReference: string, evidenceRef: string): Promise<{ providerSessionId: string }> {
+    if (!ORDER_REFERENCE_PATTERN.test(orderReference) || !/^[A-Za-z0-9_-]{1,80}$/.test(evidenceRef)) throw new ConflictException({ code: "PAYMENT_RECOVERY_EVIDENCE_INVALID" });
+    const apiKey = process.env.BACHS_API_KEY;
+    if (!apiKey) throw new ServiceUnavailableException({ code: "PAYMENT_PROVIDER_UNAVAILABLE" });
+    const scopeHash = sha256(`bachs:${process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox"}:${apiKey}`);
+    const storefrontOrigin = validHttpsOrigin(process.env.AURAY_STOREFRONT_ORIGIN);
+    const leaseToken = randomUUID();
+    const intent = await this.transaction(async (tx) => {
+      const checkoutAttempt = first(await this.query<{ checkoutAttemptId: string }>(tx,
+        `select o.checkout_attempt_id as "checkoutAttemptId" from orders o join payment_attempts pa on pa.order_id=o.id
+         where o.order_reference=$1 and pa.provider='bachs'`, [orderReference]));
+      if (!checkoutAttempt) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, checkoutAttempt.checkoutAttemptId);
+      const candidate = first(await this.query<{
+        id: string; orderId: string; checkoutAttemptId: string; status: string; amount: string; email: string;
+        idempotencyKey: string; requestHash: string | null; scopeHash: string | null; sessionId: string | null;
+        providerReference: string | null;
+      }>(tx,
+        `select pa.id,o.id as "orderId",o.checkout_attempt_id as "checkoutAttemptId",pa.status,
+                pa.amount_kobo::text as amount,o.customer_email as email,pa.idempotency_key as "idempotencyKey",
+                pa.provider_request_hash as "requestHash",pa.provider_scope_hash as "scopeHash",
+                pa.provider_session_id as "sessionId",pa.provider_reference as "providerReference"
+         from orders o join payment_attempts pa on pa.order_id=o.id
+         where o.order_reference=$1 and pa.provider='bachs' and o.order_status='pending_payment'
+           and pa.status in ('pending','on_hold') and pa.provider_session_id is null
+           and pa.provider_reference is null and pa.provider_request_dispatched_at>=clock_timestamp()-interval '23 hours'
+           and (pa.reconcile_lease_until is null or pa.reconcile_lease_until<clock_timestamp())
+           and not exists (select 1 from provider_webhook_events e where e.provider='bachs'
+             and e.processing_status in ('received','processing')
+             and (e.payment_attempt_id=pa.id or e.provider_order_reference=o.order_reference))
+         for update of o,pa`, [orderReference]));
+      if (!candidate || candidate.checkoutAttemptId !== checkoutAttempt.checkoutAttemptId || candidate.scopeHash !== scopeHash ||
+        candidate.sessionId !== null || !candidate.requestHash) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      const amountKobo = parseMoney(candidate.amount);
+      const request = checkoutRequest(orderReference, amountKobo, candidate.email, candidate.idempotencyKey,
+        `${storefrontOrigin}/checkout/success`, `${storefrontOrigin}/checkout/cancel`);
+      const requestHash = sha256(JSON.stringify(request));
+      if (requestHash !== candidate.requestHash) throw new ConflictException({ code: "PAYMENT_INITIATION_SCOPE_CHANGED" });
+      const claimed = await this.query<{ id: string }>(tx,
+        `update payment_attempts set reconcile_lease_token=$2,reconcile_lease_until=clock_timestamp()+($3::int*interval '1 second'),
+           reconcile_attempted_at=clock_timestamp(),updated_at=clock_timestamp()
+         where id=$1 and provider_session_id is null and reconcile_lease_token is null returning id`,
+        [candidate.id, leaseToken, RECONCILE_LEASE_SECONDS]);
+      if (claimed.length !== 1) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      await this.writePaymentEvent(tx, candidate.id, candidate.status, candidate.status, "provider_ambiguous_retry_authorized", {
+        evidenceSource: "bachs_request_logs_or_support", evidenceRef,
+      });
+      await this.query(tx,
+        `insert into audit_events (action,entity_type,entity_id,details)
+         values ('payments.ambiguous_retry_authorized','payment_attempt',$1,$2::jsonb)`,
+        [candidate.id, JSON.stringify({ orderReference, evidenceSource: "bachs_request_logs_or_support", evidenceRef })]);
+      return { ...candidate, amountKobo, requestHash, leaseToken };
+    });
+
+    let checkout;
+    try {
+      checkout = await this.gateway.initiateCheckout({
+        orderReference, amountKobo: intent.amountKobo, currency: "NGN", customerEmail: intent.email,
+        idempotencyKey: intent.idempotencyKey, successUrl: `${storefrontOrigin}/checkout/success`,
+        cancelUrl: `${storefrontOrigin}/checkout/cancel`,
+      });
+    } catch {
+      await this.releaseLease({ id: intent.id, leaseToken }).catch(() => undefined);
+      throw new ServiceUnavailableException({ code: "PAYMENT_OUTCOME_UNKNOWN" });
+    }
+    await this.transaction(async (tx) => {
+      await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, intent.checkoutAttemptId);
+      await this.query(tx, "select id from orders where id=$1 for update", [intent.orderId]);
+      const persisted = await this.query<{ id: string }>(tx,
+        `update payment_attempts set provider_session_id=$2,provider_checkout_url=$3,provider_session_expires_at=$4,
+           reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp()
+         where id=$1 and provider_session_id is null and provider_request_hash=$5 and provider_scope_hash=$6
+           and reconcile_lease_token=$7 and reconcile_lease_until>clock_timestamp() returning id`,
+        [intent.id, checkout.providerSessionId, checkout.checkoutUrl, checkout.expiresAt, intent.requestHash, scopeHash, intent.leaseToken]);
+      if (persisted.length !== 1) throw new ConflictException({ code: "PAYMENT_SESSION_BINDING_CONFLICT" });
+      await this.query(tx,
+        `update provider_webhook_events set payment_attempt_id=$2,processing_status='processing'
+         where provider='bachs' and provider_session_id=$1 and payment_attempt_id is null
+           and processing_status='received' and (provider_order_reference is null or provider_order_reference=$3)`,
+        [checkout.providerSessionId, intent.id, orderReference]);
+      await this.writePaymentEvent(tx, intent.id, intent.status, intent.status, "provider_ambiguous_retry_session_bound", {
+        checkoutId: checkout.providerSessionId, evidenceRef,
+      });
+    });
+    return { providerSessionId: checkout.providerSessionId };
+  }
+
+  /** Close a no-session attempt only when an operator has authoritative provider evidence. */
+  async resolveVerifiedNoSession(orderReference: string, evidenceRef: string): Promise<{ closed: true }> {
+    if (!ORDER_REFERENCE_PATTERN.test(orderReference) || !/^[A-Za-z0-9_-]{1,80}$/.test(evidenceRef)) throw new ConflictException({ code: "PAYMENT_RECOVERY_EVIDENCE_INVALID" });
+    const apiKey = process.env.BACHS_API_KEY;
+    if (!apiKey) throw new ServiceUnavailableException({ code: "PAYMENT_PROVIDER_UNAVAILABLE" });
+    const scopeHash = sha256(`bachs:${process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox"}:${apiKey}`);
+    await this.transaction(async (tx) => {
+      const linkage = first(await this.query<{ checkoutAttemptId: string; orderId: string }>(tx,
+        `select o.checkout_attempt_id as "checkoutAttemptId",o.id as "orderId" from orders o
+         join payment_attempts pa on pa.order_id=o.id where o.order_reference=$1 and pa.provider='bachs'`, [orderReference]));
+      if (!linkage) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, linkage.checkoutAttemptId);
+      const attempt = first(await this.query<{ id: string; status: string; leaseToken: string | null }>(tx,
+        `select pa.id,pa.status,pa.reconcile_lease_token as "leaseToken" from payment_attempts pa
+         join orders o on o.id=pa.order_id where o.id=$1 and o.order_reference=$2 and pa.provider='bachs'
+           and pa.provider_session_id is null and pa.provider_reference is null and pa.provider_request_dispatched_at is not null
+           and pa.provider_scope_hash=$3 and pa.status in ('pending','on_hold')
+           and (pa.reconcile_lease_until is null or pa.reconcile_lease_until<clock_timestamp())
+           and not exists (select 1 from provider_webhook_events e where e.provider='bachs'
+             and e.processing_status in ('received','processing')
+             and (e.payment_attempt_id=pa.id or e.provider_order_reference=o.order_reference)) for update of o,pa`,
+        [linkage.orderId, orderReference, scopeHash]));
+      if (!attempt) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      const failed = await this.query<{ id: string }>(tx,
+        `update payment_attempts set status='failed',confirmed_at=clock_timestamp(),reconcile_lease_token=null,
+           reconcile_lease_until=null,updated_at=clock_timestamp()
+         where id=$1 and provider_session_id is null and provider_reference is null and status in ('pending','on_hold') returning id`,
+        [attempt.id]);
+      if (failed.length !== 1) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
+      await this.query(tx, "update checkout_attempts set status='failed' where id=$1 and status='ordered'", [linkage.checkoutAttemptId]);
+      await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','on_hold')", [linkage.orderId]);
+      await this.inventory.releaseAfterPaymentFailureInTransaction(tx as InventoryTransaction, linkage.checkoutAttemptId, {
+        confirmedAt: new Date(), paymentAttemptIds: [attempt.id],
+      });
+      await this.writePaymentEvent(tx, attempt.id, attempt.status, "failed", "provider_no_session_operator_confirmed", {
+        evidenceSource: "bachs_request_logs_or_support", evidenceRef,
+      });
+      await this.query(tx,
+        `insert into audit_events (action,entity_type,entity_id,details)
+         values ('payments.no_session_operator_confirmed','payment_attempt',$1,$2::jsonb)`,
+        [attempt.id, JSON.stringify({ orderReference, evidenceSource: "bachs_request_logs_or_support", evidenceRef })]);
+    });
+    return { closed: true };
   }
 
   private async adoptVerifiedWebhookSessions(): Promise<void> {
@@ -315,6 +498,7 @@ export class PaymentService {
          and e.provider_order_reference is not null and pa.provider_session_id is null
          and pa.provider_request_dispatched_at is not null and pa.provider_scope_hash=$1
          and pa.status in ('pending','underpaid','on_hold')
+         and (pa.reconcile_lease_token is null or pa.reconcile_lease_until<clock_timestamp())
        order by coalesce(e.processing_attempted_at,e.received_at),e.received_at,e.id limit 50`, [scopeHash]);
     for (const candidate of candidates) {
       try {
@@ -335,7 +519,8 @@ export class PaymentService {
           const bound = await this.query<{ id: string }>(tx,
             `update payment_attempts set provider_session_id=$2,updated_at=clock_timestamp()
              where id=$1 and provider_session_id is null and provider_request_dispatched_at is not null
-               and provider_scope_hash=$3 and status in ('pending','underpaid','on_hold') returning id`,
+               and provider_scope_hash=$3 and status in ('pending','underpaid','on_hold')
+               and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
             [candidate.attemptId, candidate.sessionId, scopeHash]);
           if (bound.length === 1) {
             await this.query(tx,
@@ -394,50 +579,68 @@ export class PaymentService {
     await this.transaction(async (tx) => {
       await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, attempt.checkoutAttemptId);
       await this.query(tx, "select id from orders where id=$1 for update", [attempt.orderId]);
-      const current = first(await this.query<{ status: string; leaseToken: string | null }>(tx,
-        "select status,reconcile_lease_token as \"leaseToken\" from payment_attempts where id=$1 for update", [attempt.id]));
-      if (!current || current.status !== "cancelled" || current.leaseToken !== attempt.leaseToken) return;
+      const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean }>(tx,
+        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\" from payment_attempts where id=$1 for update", [attempt.id]));
+      if (!current || current.status !== "cancelled" || current.leaseToken !== attempt.leaseToken || !current.leaseValid) return;
+      await this.query(tx,
+        `update provider_webhook_events set processing_attempted_at=clock_timestamp()
+         where payment_attempt_id=$1 and provider='bachs' and event_type='collection.succeeded'
+           and processing_status in ('received','processing')`, [attempt.id]);
       await this.query(tx,
         `update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null
-         where payment_attempt_id=$1 and processing_status in ('received','processing')`, [attempt.id]);
+         where payment_attempt_id=$1 and processing_status in ('received','processing')
+           and event_type <> 'collection.succeeded'`, [attempt.id]);
       await this.query(tx,
         "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1",
         [attempt.id]);
     });
   }
 
-  private async confirmSuccess(attempt: { id: string; checkoutAttemptId: string; orderId: string; amount: string; sessionId: string; leaseToken: string }, payment: BachsPaymentRecord): Promise<void> {
-    await this.transaction(async (tx) => {
+  private async confirmSuccess(attempt: { id: string; checkoutAttemptId: string; orderId: string; amount: string; sessionId: string; leaseToken: string }, payment: BachsPaymentRecord): Promise<"succeeded" | "held" | "unchanged"> {
+    return this.transaction(async (tx) => {
       await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, attempt.checkoutAttemptId);
       const order = first(await this.query<{ status: string }>(tx,
         "select order_status as status from orders where id=$1 for update", [attempt.orderId]));
-      const current = first(await this.query<{ status: string; leaseToken: string | null }>(tx,
-        "select status,reconcile_lease_token as \"leaseToken\" from payment_attempts where id=$1 for update", [attempt.id]));
+      const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean; providerReference: string | null }>(tx,
+        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\",provider_reference as \"providerReference\" from payment_attempts where id=$1 for update", [attempt.id]));
       if (!order || !current) throw new NotFoundException();
-      if (current.leaseToken !== attempt.leaseToken) return;
-      if (current.status === "succeeded" && order.status === "paid") return;
+      if (current.leaseToken !== attempt.leaseToken || !current.leaseValid) return "unchanged";
+      if (current.status === "succeeded" && order.status === "paid") return "unchanged";
+      if (current.status === "on_hold" && order.status === "on_hold" && current.providerReference === payment.paymentId) {
+        await this.query(tx,
+          "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$2",
+          [attempt.id, attempt.leaseToken]);
+        return "unchanged";
+      }
       const reservations = await this.query<{ status: string }>(tx,
         "select status from stock_reservations where checkout_attempt_id=$1 for update", [attempt.checkoutAttemptId]);
       if (!["pending_payment", "on_hold"].includes(order.status) || reservations.length === 0 || reservations.some((row) => row.status !== "active")) {
         await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
         await this.query(tx, `update payment_attempts set status='on_hold',provider_reference=$2,provider_amount_paid=$3,
-          provider_fee_amount=$4,provider_fee_currency=$5,provider_fee_paid_by=$6,provider_merchant_bears_cost=$7,
-          provider_payment_method=$8,confirmed_at=clock_timestamp(),reconcile_lease_token=null,
+          provider_currency=$4,provider_is_refundable=$5,provider_fee_amount=$6,provider_fee_currency=$7,
+          provider_fee_paid_by=$8,provider_merchant_bears_cost=$9,provider_payment_method=$10,
+          confirmed_at=clock_timestamp(),reconcile_lease_token=null,
           reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1`,
-          [attempt.id, payment.paymentId, payment.amountPaid ?? null, payment.feeAmount ?? null, payment.feeCurrency ?? null,
-            payment.feePaidBy ?? null, payment.merchantBearsCost ?? null, payment.paymentMethod ?? null]);
-        await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", "late_or_unreserved_success", { chargeId: payment.paymentId });
+          [attempt.id, payment.paymentId, payment.amountPaid ?? null, payment.currency ?? null, payment.refundable ?? null,
+            payment.feeAmount ?? null, payment.feeCurrency ?? null, payment.feePaidBy ?? null,
+            payment.merchantBearsCost ?? null, payment.paymentMethod ?? null]);
+        await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", "late_or_unreserved_success", {
+          checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: decimalNgn(parseMoney(attempt.amount)),
+          amount: payment.amount, amountPaid: payment.amountPaid, currency: payment.currency,
+          feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency, feePaidBy: payment.feePaidBy,
+          merchantBearsCost: payment.merchantBearsCost, paymentMethod: payment.paymentMethod, refundable: payment.refundable,
+        });
         await this.markWebhookEventsProcessed(tx, attempt.id);
-        return;
+        return "held";
       }
       await this.query(tx,
         `update payment_attempts set status='succeeded',provider_reference=$2,provider_amount=$3,provider_currency=$4,
            provider_amount_paid=$5,provider_fee_amount=$6,provider_fee_currency=$7,provider_fee_paid_by=$8,
-           provider_merchant_bears_cost=$9,provider_payment_method=$10,
+           provider_merchant_bears_cost=$9,provider_payment_method=$10,provider_is_refundable=$11,
            confirmed_at=clock_timestamp(),reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp()
          where id=$1`, [attempt.id, payment.paymentId, decimalNgn(parseMoney(attempt.amount)), payment.currency, payment.amountPaid ?? null,
           payment.feeAmount ?? null, payment.feeCurrency ?? null, payment.feePaidBy ?? null,
-          payment.merchantBearsCost ?? null, payment.paymentMethod ?? null]);
+          payment.merchantBearsCost ?? null, payment.paymentMethod ?? null, payment.refundable ?? null]);
       await this.inventory.consumeInTransaction(tx as InventoryTransaction, attempt.id);
       await this.query(tx, "update orders set order_status='paid',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "succeeded", "provider_reconciled_success", {
@@ -445,30 +648,64 @@ export class PaymentService {
         amountPaid: payment.amountPaid, feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency,
       });
       await this.markWebhookEventsProcessed(tx, attempt.id);
+      return "succeeded";
     });
   }
 
-  private async hold(attempt: { id: string; orderId: string; checkoutAttemptId: string; leaseToken: string }, reason: string): Promise<void> {
+  private async hold(attempt: { id: string; orderId: string; checkoutAttemptId: string; leaseToken: string }, reason: string, evidence?: BachsPaymentRecord): Promise<void> {
     await this.transaction(async (tx) => {
       await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, attempt.checkoutAttemptId);
-      const current = first(await this.query<{ status: string; leaseToken: string | null }>(tx,
-        "select status,reconcile_lease_token as \"leaseToken\" from payment_attempts where id=$1 for update", [attempt.id]));
-      if (!current || current.leaseToken !== attempt.leaseToken) return;
-      await this.query(tx, "update payment_attempts set status='on_hold',reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1", [attempt.id]);
-      await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status='pending_payment'", [attempt.orderId]);
-      await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", reason, {});
+      const current = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean }>(tx,
+        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\" from payment_attempts where id=$1 for update", [attempt.id]));
+      if (!current || current.leaseToken !== attempt.leaseToken || !current.leaseValid) return;
+      await this.query(tx,
+        `update payment_attempts set status='on_hold',provider_reference=coalesce($2,provider_reference),
+           provider_amount_paid=coalesce($3,provider_amount_paid),provider_currency=coalesce($4,provider_currency),
+           provider_fee_amount=coalesce($5,provider_fee_amount),provider_fee_currency=coalesce($6,provider_fee_currency),
+           provider_fee_paid_by=coalesce($7,provider_fee_paid_by),provider_merchant_bears_cost=coalesce($8,provider_merchant_bears_cost),
+           provider_payment_method=coalesce($9,provider_payment_method),provider_is_refundable=coalesce($10,provider_is_refundable),
+           reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1`,
+        [attempt.id, evidence?.paymentId ?? null, evidence?.amountPaid ?? null, evidence?.currency ?? null,
+          evidence?.feeAmount ?? null, evidence?.feeCurrency ?? null, evidence?.feePaidBy ?? null,
+          evidence?.merchantBearsCost ?? null, evidence?.paymentMethod ?? null, evidence?.refundable ?? null]);
+      await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','cancelled')", [attempt.orderId]);
+      await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", reason, evidence ? {
+        chargeId: evidence.paymentId, status: evidence.status, amount: evidence.amount, amountPaid: evidence.amountPaid,
+        currency: evidence.currency, feeAmount: evidence.feeAmount, feeCurrency: evidence.feeCurrency,
+        feePaidBy: evidence.feePaidBy, merchantBearsCost: evidence.merchantBearsCost,
+        paymentMethod: evidence.paymentMethod, refundable: evidence.refundable,
+      } : {});
       await this.markWebhookEventsProcessed(tx, attempt.id);
     });
   }
 
-  private async closeExpired(attempt: { id: string; checkoutAttemptId: string; orderId: string; amount: string; leaseToken: string }): Promise<void> {
-    await this.transaction(async (tx) => {
+  private async closeExpired(attempt: { id: string; checkoutAttemptId: string; orderId: string; amount: string; leaseToken: string }): Promise<boolean> {
+    return this.transaction(async (tx) => {
       await this.inventory.lockCheckoutAttemptForUpdate(tx as InventoryTransaction, attempt.checkoutAttemptId);
       const order = first(await this.query<{ status: string }>(tx,
         "select order_status as status from orders where id=$1 for update", [attempt.orderId]));
-      const payment = first(await this.query<{ status: string; leaseToken: string | null }>(tx,
-        "select status,reconcile_lease_token as \"leaseToken\" from payment_attempts where id=$1 for update", [attempt.id]));
-      if (!order || !payment || payment.leaseToken !== attempt.leaseToken || !["pending_payment", "on_hold"].includes(order.status) || !["pending", "underpaid", "on_hold"].includes(payment.status)) return;
+      const payment = first(await this.query<{ status: string; leaseToken: string | null; leaseValid: boolean; providerReference: string | null }>(tx,
+        "select status,reconcile_lease_token as \"leaseToken\",(reconcile_lease_until>clock_timestamp()) as \"leaseValid\",provider_reference as \"providerReference\" from payment_attempts where id=$1 for update", [attempt.id]));
+      if (!order || !payment || payment.leaseToken !== attempt.leaseToken || !payment.leaseValid || !["pending_payment", "on_hold"].includes(order.status) || !["pending", "underpaid", "on_hold"].includes(payment.status)) return false;
+      if (payment.providerReference !== null) {
+        await this.query(tx,
+          "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$2",
+          [attempt.id, attempt.leaseToken]);
+        return false;
+      }
+      const successHint = first(await this.query<{ id: string }>(tx,
+        `select id from provider_webhook_events where payment_attempt_id=$1 and provider='bachs'
+           and event_type='collection.succeeded' and processing_status in ('received','processing')
+         order by received_at,id limit 1 for update`, [attempt.id]));
+      if (successHint) {
+        await this.query(tx,
+          "update provider_webhook_events set processing_attempted_at=clock_timestamp() where id=$1 and processing_status in ('received','processing')",
+          [successHint.id]);
+        await this.query(tx,
+          "update payment_attempts set reconcile_lease_token=null,reconcile_lease_until=null,updated_at=clock_timestamp() where id=$1 and reconcile_lease_token=$2",
+          [attempt.id, attempt.leaseToken]);
+        return false;
+      }
       await this.query(tx, "update checkout_attempts set status='expired' where id=$1 and status='ordered'", [attempt.checkoutAttemptId]);
       await this.query(tx, "update payment_attempts set status='cancelled',reconcile_lease_token=null,reconcile_lease_until=null,confirmed_at=clock_timestamp(),updated_at=clock_timestamp() where id=$1", [attempt.id]);
       await this.inventory.releaseAfterPaymentFailureInTransaction(tx as InventoryTransaction, attempt.checkoutAttemptId, {
@@ -477,6 +714,7 @@ export class PaymentService {
       await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','on_hold')", [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, payment.status, "cancelled", "provider_terminal_checkout", {});
       await this.markWebhookEventsProcessed(tx, attempt.id);
+      return true;
     });
   }
 

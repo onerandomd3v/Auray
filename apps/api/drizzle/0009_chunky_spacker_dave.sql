@@ -1,0 +1,1 @@
+ALTER TABLE "payment_attempts" ADD COLUMN "provider_is_refundable" boolean;
