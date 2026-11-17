@@ -6,7 +6,7 @@
 
 On 17 November 2026, the API key, webhook secret, and environment variables were absent from the current process, Windows user environment, and machine environment. The conventional `.env.local` and `apps/api/.env` files were absent. The CLI was initially missing; after installation, `bachs 0.2.5` was paired with `bachs login --sandbox`, and sanitized `bachs whoami` output confirmed the sandbox environment and API base. CLI credentials are stored in `C:\Users\HP\.config\bachs\config.json`; its ACL grants access only to the current user, SYSTEM and local Administrators, and its contents were not read or recorded. The CLI session signing secret has not been generated because `bachs listen` has not been started. Provider environment values were checked only for presence; none were printed or recorded.
 
-Official Bachs instructions require a sandbox API key for checkout, a paired CLI session for signed local event forwarding, and an eligible sandbox payment plus the `refunds:write` permission for refund checks. These prerequisites were unavailable, so no authenticated provider request was attempted. No personal data, live credentials, or signing secrets were used.
+Official Bachs instructions require a sandbox API key for adapter checkout calls, a paired CLI session for signed local event forwarding, and an eligible sandbox payment plus the `refunds:write` permission for refund checks. CLI sandbox pairing is now complete, but no adapter API key is configured, no `bachs listen` forwarding session has been started, and no eligible sandbox payment exists. No authenticated provider API request or forwarded event has been attempted. No personal data, live credentials, or signing secrets were used.
 
 ## Verification results
 
