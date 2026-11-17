@@ -57,6 +57,13 @@
       "when": 1794907894244,
       "tag": "0007_left_gauntlet",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794927237424,
+      "tag": "0008_fair_payment_reconciliation",
+      "breakpoints": true
     }
   ]
 }

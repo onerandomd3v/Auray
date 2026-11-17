@@ -1439,6 +1439,63 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(settled.reserved, 0);
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_payment_integration' and processing_status='processed'")).rows[0]!.count), 1);
 
+        const rejectedFixture = await makeFixture(`rejected-payment-${randomUUID().slice(0, 8)}`, [5]);
+        const rejectedOrder = await commerce.checkout(`payment-rejected-${randomUUID()}`, { ...payload, items: [{ variantId: rejectedFixture.variantIds[0]!, quantity: 4 }] });
+        assert.equal(rejectedOrder.replay, false);
+        if (rejectedOrder.replay) assert.fail("new rejected payment order must return its token");
+        const rejectedReference = String(rejectedOrder.data.orderReference);
+        const rejectedToken = String(rejectedOrder.data.paymentInitiationToken);
+        const rejectingGateway = {
+          ...gateway,
+          initiateCheckout: async () => { throw new ProviderError("Bachs", "permission", false); },
+        };
+        const rejectingPayments = new PaymentService(database, inventory, rejectingGateway as never);
+        await assert.rejects(rejectingPayments.initiate(rejectedReference, rejectedToken), (error: unknown) => statusCode(error) === 503);
+        const rejectedState = (await pool.query<{ orderStatus: string; paymentStatus: string; reservationStatus: string; reserved: number }>(
+          `select o.order_status as "orderStatus",pa.status as "paymentStatus",sr.status as "reservationStatus",vs.reserved
+           from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+           join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [rejectedReference])).rows[0]!;
+        assert.deepEqual(rejectedState, { orderStatus: "cancelled", paymentStatus: "failed", reservationStatus: "released", reserved: 0 },
+          "a conclusive provider permission rejection closes the order and releases its reservation");
+
+        const fairFixture1 = await makeFixture(`fair-payment-a-${randomUUID().slice(0, 8)}`, [5]);
+        const fairFixture2 = await makeFixture(`fair-payment-b-${randomUUID().slice(0, 8)}`, [5]);
+        const fairOrder1 = await commerce.checkout(`payment-fair-a-${randomUUID()}`, { ...payload, items: [{ variantId: fairFixture1.variantIds[0]!, quantity: 4 }] });
+        const fairOrder2 = await commerce.checkout(`payment-fair-b-${randomUUID()}`, { ...payload, items: [{ variantId: fairFixture2.variantIds[0]!, quantity: 4 }] });
+        assert.equal(fairOrder1.replay, false);
+        assert.equal(fairOrder2.replay, false);
+        if (fairOrder1.replay || fairOrder2.replay) assert.fail("fairness fixtures must create new orders");
+        const fairReference1 = String(fairOrder1.data.orderReference);
+        const fairReference2 = String(fairOrder2.data.orderReference);
+        const fairSession2 = `chk_fair_${fairReference2}`;
+        const fairGateway = {
+          ...gateway,
+          initiateCheckout: async (input: { orderReference: string }) => {
+            const providerSessionId = `chk_fair_${input.orderReference}`;
+            return { providerSessionId, checkoutUrl: `https://sandbox-checkout.bachs.io/${providerSessionId}`,
+              expiresAt: new Date(Date.now() + 60_000), status: "open" };
+          },
+          getCheckoutSession: async (checkoutId: string) => {
+            const isPaid = checkoutId === fairSession2;
+            return { checkoutId, status: isPaid ? "completed" : "open", paymentStatus: isPaid ? "succeeded" : "open",
+              amount: "100.00", currency: "NGN", reference: isPaid ? fairReference2 : fairReference1,
+              ...(isPaid ? { chargeId: "ch_fair_second", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" } : {}) };
+          },
+          getPayment: async () => ({ paymentId: "ch_fair_second", checkoutId: fairSession2, status: "succeeded", refundable: true,
+            amount: "100.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: "customer" }),
+        };
+        const fairPayments = new PaymentService(database, inventory, fairGateway as never);
+        await fairPayments.initiate(fairReference1, String(fairOrder1.data.paymentInitiationToken));
+        await fairPayments.initiate(fairReference2, String(fairOrder2.data.paymentInitiationToken));
+        const firstFairScan = await fairPayments.reconcilePending(1);
+        assert.equal(firstFairScan.scanned, 1);
+        assert.equal(firstFairScan.succeeded, 0, "first, older open checkout gets its initial scan");
+        const secondFairScan = await fairPayments.reconcilePending(1);
+        assert.equal(secondFairScan.scanned, 1);
+        assert.equal(secondFairScan.succeeded, 1, "a repeated bounded scan advances to the newer successful payment");
+        assert.equal((await pool.query("select order_status from orders where order_reference=$1", [fairReference2])).rows[0]!.order_status, "paid");
+
         const ambiguousFixture = await makeFixture(`ambiguous-payment-${randomUUID().slice(0, 8)}`, [5]);
         const ambiguousOrder = await commerce.checkout(`payment-ambiguous-${randomUUID()}`, { ...payload, items: [{ variantId: ambiguousFixture.variantIds[0]!, quantity: 4 }] });
         assert.equal(ambiguousOrder.replay, false);
@@ -1446,15 +1503,22 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const ambiguousReference = String(ambiguousOrder.data.orderReference);
         const ambiguousToken = String(ambiguousOrder.data.paymentInitiationToken);
         let ambiguousProviderCalls = 0;
-        let sessionState: "open" | "expired" = "open";
+        let sessionState: "open" | "expired" | "succeeded" = "open";
         const ambiguousGateway = {
           ...gateway,
           initiateCheckout: async () => { ambiguousProviderCalls += 1; throw new ProviderError("Bachs", "ambiguous", true); },
           getCheckoutSession: async (checkoutId: string) => ({
-            checkoutId, status: sessionState, paymentStatus: sessionState === "expired" ? "expired" : "open",
+            checkoutId, status: sessionState === "succeeded" ? "completed" : sessionState,
+            paymentStatus: sessionState === "succeeded" ? "succeeded" : sessionState === "expired" ? "expired" : "open",
             amount: "100.00", currency: "NGN", reference: ambiguousReference,
+            ...(sessionState === "succeeded" ? { chargeId: "ch_late_success", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN" } : {}),
           }),
-          getPayment: async () => { throw new Error("an unpaid checkout must not query a charge"); },
+          getPayment: async () => sessionState === "succeeded" ? ({ paymentId: "ch_late_success", checkoutId: "chk_operator_adopted", status: "succeeded", refundable: true,
+            amount: "100.00", amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+            merchantBearsCost: false, feePaidBy: "customer" }) : (() => { throw new Error("an unpaid checkout must not query a charge"); })(),
+          normalizePaymentEvent: () => ({ eventId: "evt_late_success", type: "collection.succeeded", status: "succeeded" as const,
+            providerSessionId: "chk_operator_adopted", chargeId: "ch_late_success", orderReference: ambiguousReference,
+            amount: "100.00", currency: "NGN" }),
         };
         const ambiguousPayments = new PaymentService(database, inventory, ambiguousGateway as never);
         await assert.rejects(ambiguousPayments.initiate(ambiguousReference, ambiguousToken), (error: unknown) => statusCode(error) === 503);
@@ -1477,6 +1541,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
            join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [ambiguousReference])).rows[0]!;
         assert.deepEqual(released, { checkoutStatus: "expired", orderStatus: "cancelled", paymentStatus: "cancelled", reservationStatus: "released", reserved: 0 });
+        sessionState = "succeeded";
+        const lateEvent = Buffer.from(JSON.stringify({ id: "evt_late_success", type: "collection.succeeded", data: {
+          checkout_id: "chk_operator_adopted", payment_id: "ch_late_success", reference: ambiguousReference,
+          amount: "100.00", currency: "NGN",
+        } }));
+        assert.deepEqual(await ambiguousPayments.receiveWebhook(lateEvent, "signed-test-value", undefined), { accepted: true, duplicate: false });
+        const lateResult = await ambiguousPayments.reconcilePending();
+        assert.equal(lateResult.held, 0);
+        const lateState = (await pool.query<{ checkoutStatus: string; orderStatus: string; paymentStatus: string; reservationStatus: string; reserved: number; providerReference: string }>(
+          `select ca.status as "checkoutStatus",o.order_status as "orderStatus",pa.status as "paymentStatus",
+                  sr.status as "reservationStatus",vs.reserved,pa.provider_reference as "providerReference"
+           from orders o join checkout_attempts ca on ca.id=o.checkout_attempt_id
+           join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+           join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [ambiguousReference])).rows[0]!;
+        assert.deepEqual(lateState, { checkoutStatus: "expired", orderStatus: "on_hold", paymentStatus: "on_hold",
+          reservationStatus: "released", reserved: 0, providerReference: "ch_late_success" },
+          "a late successful collection is surfaced for manual resolution without reopening released stock");
+        assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_late_success' and processing_status='processed'")).rows[0]!.count), 1);
       });
 
       await catalogue.adminProductUpdate(fixture.productId, { name: "Product renamed after checkout" });

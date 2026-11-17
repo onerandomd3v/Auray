@@ -365,6 +365,7 @@ export const paymentAttempts = pgTable(
     providerRequestHash: varchar("provider_request_hash", { length: 64 }),
     providerScopeHash: varchar("provider_scope_hash", { length: 64 }),
     providerRequestDispatchedAt: timestamp("provider_request_dispatched_at", { withTimezone: true }),
+    reconcileAttemptedAt: timestamp("reconcile_attempted_at", { withTimezone: true }),
     reconcileLeaseToken: uuid("reconcile_lease_token"),
     reconcileLeaseUntil: timestamp("reconcile_lease_until", { withTimezone: true }),
     initiatedAt: timestamp("initiated_at", { withTimezone: true }),
@@ -387,7 +388,8 @@ export const paymentAttempts = pgTable(
     uniqueIndex("payment_attempts_provider_reference_uq").on(table.provider, table.providerReference).where(sql`${table.providerReference} is not null`),
     uniqueIndex("payment_attempts_provider_session_uq").on(table.provider, table.providerSessionId).where(sql`${table.providerSessionId} is not null`),
     index("payment_attempts_order_created_idx").on(table.orderId, table.createdAt),
-    index("payment_attempts_reconcile_idx").on(table.status, table.createdAt).where(sql`${table.status} in ('pending', 'underpaid', 'on_hold')`),
+    index("payment_attempts_reconcile_idx").on(table.status, table.reconcileAttemptedAt, table.createdAt)
+      .where(sql`${table.status} in ('pending', 'underpaid', 'on_hold', 'cancelled')`),
   ],
 );
 
@@ -422,6 +424,7 @@ export const providerWebhookEvents = pgTable(
     payloadSha256: varchar("payload_sha256", { length: 64 }).notNull(),
     signatureVerifiedAt: timestamp("signature_verified_at", { withTimezone: true }),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    processingAttemptedAt: timestamp("processing_attempted_at", { withTimezone: true }),
     processedAt: timestamp("processed_at", { withTimezone: true }),
     processingStatus: varchar("processing_status", { length: 24 }).notNull().default("received"),
     failureCode: varchar("failure_code", { length: 80 }),
