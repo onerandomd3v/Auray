@@ -96,6 +96,37 @@ test("Bachs inquiry retains the checkout ID returned by the provider", async () 
   assert.equal(inquiry.providerSessionId, "chk_provider");
 });
 
+test("Bachs reconciliation reads retain the checkout, charge, and processing-fee facts", async () => {
+  const calls: string[] = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input) => {
+    calls.push(String(input));
+    if (String(input).endsWith("/v1/checkout-sessions/chk_exact")) return response({
+      checkout_id: "chk_exact", status: "completed", payment_status: "succeeded", amount: "100.00", currency: "NGN",
+      reference: "AUR-ORDER-1", charge: { payment_id: "ch_exact", status: "succeeded", amount: "102.00", currency: "NGN" },
+    });
+    return response({
+      payment_id: "ch_exact", checkout_id: "chk_exact", status: "succeeded", is_refundable: true,
+      amount: "100.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
+      fees: { amount: "2.00", currency: "NGN" }, merchant_bears_cost: false, fee_paid_by: "customer",
+    });
+  });
+  const checkout = await gateway.getCheckoutSession("chk_exact");
+  const payment = await gateway.getPayment("ch_exact");
+  assert.deepEqual(checkout, {
+    checkoutId: "chk_exact", status: "completed", paymentStatus: "succeeded", amount: "100.00", currency: "NGN",
+    reference: "AUR-ORDER-1", chargeId: "ch_exact", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN",
+  });
+  assert.deepEqual(payment, {
+    paymentId: "ch_exact", checkoutId: "chk_exact", status: "succeeded", refundable: true, amount: "100.00",
+    amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+    merchantBearsCost: false, feePaidBy: "customer",
+  });
+  assert.deepEqual(calls, [
+    "https://sandbox-api.bachs.io/v1/checkout-sessions/chk_exact",
+    "https://sandbox-api.bachs.io/v1/payments/ch_exact",
+  ]);
+});
+
 test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
   const inProgress = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_IN_PROGRESS" }, 409));
   const conflict = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ error_code: "IDEMPOTENCY_CONFLICT" }, 409));

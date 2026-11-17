@@ -162,11 +162,11 @@ test("standalone fixture bundle mirrors and validates the OpenAPI examples", () 
   }
 });
 
-test("public routes cover browse, preview, current policy, checkout, and private read", () => {
+test("public routes cover browse, checkout, scoped payment, webhook ingress, and private read", () => {
   assert.deepEqual(spec.security, [{ GuestOrderToken: [] }]);
   for (const [path, method] of [
     ["/catalog/categories", "get"], ["/catalog/products", "get"], ["/catalog/products/{slug}", "get"],
-    ["/checkouts/preview", "post"], ["/policies/current", "get"], ["/checkouts", "post"],
+    ["/checkouts/preview", "post"], ["/policies/current", "get"], ["/checkouts", "post"], ["/webhooks/bachs", "post"],
   ]) {
     const op = operation(path, method);
     assert.ok(op?.operationId, `${method.toUpperCase()} ${path}`);
@@ -175,6 +175,10 @@ test("public routes cover browse, preview, current policy, checkout, and private
   const privateOrder = operation("/guest/orders/{orderReference}", "get");
   assert.ok(privateOrder?.operationId);
   assert.deepEqual(privateOrder.security, [{ GuestOrderToken: [] }]);
+  const payment = operation("/guest/orders/{orderReference}/payment", "post");
+  assert.ok(payment?.operationId);
+  assert.deepEqual(payment.security, [{ PaymentInitiationToken: [] }]);
+  assert.notDeepEqual(payment.security, privateOrder.security, "payment initiation requires a separate scoped bearer");
 });
 
 test("checkout accepts no client-controlled money, inventory, payment, or provider state", () => {
@@ -184,8 +188,8 @@ test("checkout accepts no client-controlled money, inventory, payment, or provid
   assert.equal(request.properties.policyAccepted.const, true);
   const cartLine = spec.components.schemas.CartLine.properties;
   assert.deepEqual(Object.keys(cartLine).sort(), ["quantity", "variantId"]);
-  assert.match(operation("/checkouts", "post").description, /configured Bachs adapter/);
-  assert.match(operation("/checkouts", "post").description, /does not advertise unverified international methods/);
+  assert.match(operation("/checkouts", "post").description, /Creates an unpaid product order/);
+  assert.match(operation("/guest/orders\/{orderReference}\/payment", "post").description, /does not advertise unverified international methods/);
 });
 
 test("checkout token is one-time; idempotent replay contains only order reference and recovery", () => {
@@ -200,6 +204,8 @@ test("checkout token is one-time; idempotent replay contains only order referenc
   assert.match(checkout.description, /\/receipt\/<orderReference>#guestAccessToken=/);
   assert.match(spec.components.schemas.CheckoutData.properties.orderReference.description, /does not authorize access/);
   assert.match(checkout.description, /never appears in a URL path or query/);
+  assert.match(spec.components.schemas.CheckoutData.properties.paymentInitiationToken.description, /24-hour/);
+  assert.ok(spec.components.securitySchemes.PaymentInitiationToken);
   const replay = spec.components.schemas.CheckoutReplayEnvelope.properties.data;
   assert.equal(spec.components.schemas.CheckoutReplayEnvelope.additionalProperties, false);
   assert.deepEqual(Object.keys(replay.properties).sort(), ["orderReference", "recovery"]);

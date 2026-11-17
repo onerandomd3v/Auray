@@ -22,10 +22,38 @@ export interface NormalizedPaymentEvent {
   eventId: string; type: string; status: "succeeded" | "failed" | "pending" | "expired" | "unknown";
   providerSessionId?: string; chargeId?: string; orderReference?: string; amount?: string; currency?: string; createdAt?: Date;
 }
+export interface BachsCheckoutRecord {
+  checkoutId: string;
+  status: string;
+  paymentStatus: string;
+  amount?: string;
+  currency?: string;
+  reference?: string;
+  chargeId?: string;
+  chargeStatus?: string;
+  chargeAmount?: string;
+  chargeCurrency?: string;
+}
+export interface BachsPaymentRecord {
+  paymentId: string;
+  checkoutId?: string;
+  status: string;
+  refundable?: boolean;
+  amount?: string;
+  amountPaid?: string;
+  currency?: string;
+  paymentMethod?: string;
+  feeAmount?: string;
+  feeCurrency?: string;
+  merchantBearsCost?: boolean;
+  feePaidBy?: string | null;
+}
 export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
 export interface RefundResult { providerRefundId: string; status: "pending" | "succeeded" | "failed" | "unknown"; amount: string | null; currency: string; }
 export interface PaymentGateway {
   initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout>;
+  getCheckoutSession(providerSessionId: string): Promise<BachsCheckoutRecord>;
+  getPayment(providerPaymentId: string): Promise<BachsPaymentRecord>;
   getPaymentStatus(providerSessionId: string): Promise<NormalizedPaymentEvent>;
   normalizePaymentEvent(payload: unknown): NormalizedPaymentEvent;
   verifyWebhook(rawBody: Buffer, signatureHeader: string | undefined, timestampHeader?: string): boolean;

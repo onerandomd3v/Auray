@@ -48,5 +48,5 @@ Follow the branch naming, review, and merge rules in the root [`AGENTS.md`](../A
 ## Dependency policy
 Use Node 24 and pnpm 10.20.0. Update and commit the root `pnpm-lock.yaml` whenever a dependency changes. CI uses `pnpm install --frozen-lockfile`. Pin GitHub Actions to full reviewed commit SHAs.
 
-## Database testing when implemented
-Use real PostgreSQL for Drizzle migration/inventory/payment concurrency tests. Document the target DB, backup and rollback plan before production migrations. This scaffold does not claim those tests have been implemented.
+## Database testing
+Use the isolated local PostgreSQL `auray_test` database for Drizzle migration/inventory/payment concurrency tests. Set `AURAY_TEST_DATABASE_URL` to that database before running `pnpm --filter @auray/api test`; the integration harness rejects any other database name. Document the target DB, backup and rollback plan before production migrations. To run the bounded Bachs reconciliation worker once, use `pnpm --filter @auray/api payments:reconcile -- --limit=50`. Manual session adoption requires all of `--adopt-reference`, `--session-id`, and `--confirm-adopt`; first verify the session in Bachs independently. Never print provider payloads or credentials.

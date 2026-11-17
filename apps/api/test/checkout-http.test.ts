@@ -75,6 +75,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
     deliveryDisclosure: "Delivery is quoted and paid separately outside this website.",
     productPayment: { status: "created" },
     guestAccessToken: "opaque-token-that-is-only-returned-on-initial-create-000000",
+    paymentInitiationToken: "separate-payment-initiation-token-returned-only-once",
   } };
 
   try {
@@ -97,6 +98,8 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal(created.status, 201, await created.clone().text());
   assert.equal(created.headers.get("cache-control"), "no-store");
   assert.equal(created.headers.get("referrer-policy"), "no-referrer");
+  assert.equal((await created.json() as { data: { paymentInitiationToken: string } }).data.paymentInitiationToken,
+    "separate-payment-initiation-token-returned-only-once");
   assert.equal(calls.checkout, 1);
   assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
 

@@ -184,6 +184,8 @@ export class CommerceService {
     validateGuest(input?.customer);
     const token = randomBytes(32).toString("base64url");
     const tokenHash = sha256(token);
+    const paymentInitiationToken = randomBytes(32).toString("base64url");
+    const paymentInitiationTokenHash = sha256(paymentInitiationToken);
     const result = await this.transaction(async (tx) => {
       const advisory = first(await this.query<{ acquired: boolean }>(tx,
         "select pg_try_advisory_xact_lock(hashtextextended('auray:guest-checkout:' || $1, 395397)) as acquired", [idempotencyKey]));
@@ -249,6 +251,11 @@ export class CommerceService {
         `insert into payment_attempts (order_id,idempotency_key,provider,status,amount_kobo,order_currency)
          values ($1,$2,'bachs','created',$3,'NGN') returning id`, [order.id, paymentAttemptIdempotencyKey, total.toString()]));
       if (!paymentAttempt) throw new InternalServerErrorException();
+      const paymentToken = first(await this.query<{ id: string }>(tx,
+        `insert into payment_initiation_tokens (payment_attempt_id,token_hash,issued_at,expires_at)
+         values ($1,$2,statement_timestamp(),statement_timestamp()+interval '24 hours') returning id`,
+        [paymentAttempt.id, paymentInitiationTokenHash]));
+      if (!paymentToken) throw new InternalServerErrorException();
       await this.query(tx,
         `insert into payment_events (payment_attempt_id,event_type,previous_status,next_status,details)
          values ($1,'checkout_order_created',null,'created','{}'::jsonb)`, [paymentAttempt.id]);
@@ -288,6 +295,7 @@ export class CommerceService {
           deliveryDisclosure: "Delivery is quoted and paid separately outside this website.",
           productPayment: { status: "created" },
           guestAccessToken: token,
+          paymentInitiationToken,
         },
       };
     });

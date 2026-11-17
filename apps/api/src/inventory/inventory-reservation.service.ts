@@ -33,6 +33,12 @@ export interface ProviderClosureEvidence {
   paymentAttemptIds: string[];
 }
 
+export interface ReservedOrderForPayment {
+  checkoutAttemptId: string;
+  orderId: string;
+  productTotalKobo: bigint;
+}
+
 type SqlRow = Record<string, unknown>;
 type SqlExecutor = Pick<Database, "execute">;
 export type InventoryTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -154,6 +160,118 @@ export class InventoryReservationService {
       to: "active",
       reason: "priced_checkout",
       orderId: linkedOrderId,
+      reservations: inserted.map(({ id, variantId, quantity }) => ({ id, variantId, quantity })),
+    });
+    return inserted;
+  }
+
+  /**
+   * COD-396 path: revalidate an already-created guest order against locked,
+   * current catalogue rows and reserve its snapshotted quantities atomically
+   * with the payment intent. This deliberately does not reuse released rows.
+   */
+  async reserveOrderForPaymentInTransaction(
+    tx: InventoryTransaction,
+    input: ReservedOrderForPayment,
+  ): Promise<InventoryReservation[]> {
+    const attemptId = requireUuid(input.checkoutAttemptId);
+    const orderId = requireUuid(input.orderId);
+    const checkout = await this.lockCheckoutAttempt(tx, attemptId);
+    if (checkout.status !== "ordered") throw new ConflictException("Only an ordered checkout can initiate payment.");
+    const order = first(await this.query<{ id: string; status: string; total: string }>(
+      tx,
+      `select id,order_status as status,product_total_kobo::text as total
+       from orders where id=$1 and checkout_attempt_id=$2 for update`,
+      [orderId, attemptId],
+    ));
+    if (!order || order.status !== "pending_payment" || parseNonnegativeMoney(order.total) !== input.productTotalKobo) {
+      throw new ConflictException("Order is not eligible for product payment.");
+    }
+    const items = await this.query<{
+      variantId: string; productId: string; sku: string; size: string; color: string;
+      productName: string; unitPrice: string; quantity: number; lineTotal: string;
+    }>(tx,
+      `select oi.variant_id as "variantId",oi.product_id as "productId",oi.sku_snapshot as sku,
+              oi.size_snapshot as size,oi.color_snapshot as color,oi.product_name_snapshot as "productName",
+              oi.unit_price_kobo::text as "unitPrice",oi.quantity,oi.line_total_kobo::text as "lineTotal"
+       from order_items oi where oi.order_id=$1 order by oi.variant_id for share`, [orderId]);
+    if (items.length === 0 || items.length > MAX_CART_LINES) throw new ConflictException("Order has no payable product lines.");
+    const lines = items.map((item) => ({ variantId: requireUuid(item.variantId), quantity: item.quantity }));
+    const total = items.reduce((sum, item) => {
+      if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_LINE_QUANTITY) {
+        throw new ConflictException("Order quantity snapshot is invalid.");
+      }
+      const price = parseNonnegativeMoney(item.unitPrice);
+      const lineTotal = parseNonnegativeMoney(item.lineTotal);
+      if (price * BigInt(item.quantity) !== lineTotal) throw new ConflictException("Order line total no longer matches its snapshot.");
+      return sum + lineTotal;
+    }, 0n);
+    if (total !== input.productTotalKobo) throw new ConflictException("Order product total no longer matches its snapshots.");
+
+    const variantIds = lines.map((line) => line.variantId).sort(compareUuid);
+    await this.lockCatalogueRows(tx, variantIds, true);
+    const current = await this.query<{
+      variantId: string; productId: string; sku: string; size: string; color: string;
+      productName: string; price: string;
+    }>(tx,
+      `select v.id as "variantId",v.product_id as "productId",v.sku,v.size,v.color,p.name as "productName",
+              v.price_kobo::text as price
+       from product_variants v join products p on p.id=v.product_id
+       where v.id=any($1::uuid[]) order by v.id`, [variantIds]);
+    if (current.length !== items.length) throw new ConflictException("Order catalogue snapshot changed.");
+    const currentById = new Map(current.map((item) => [item.variantId.toLowerCase(), item]));
+    for (const item of items) {
+      const row = currentById.get(item.variantId.toLowerCase());
+      if (!row || row.productId.toLowerCase() !== item.productId.toLowerCase() || row.sku !== item.sku ||
+        row.size !== item.size || row.color !== item.color || row.productName !== item.productName ||
+        parseNonnegativeMoney(row.price) !== parseNonnegativeMoney(item.unitPrice)) {
+        throw new ConflictException("Order catalogue or price changed before payment.");
+      }
+    }
+
+    const existing = await this.reservationsForCheckout(tx, attemptId, true);
+    if (existing.length > 0) {
+      if (existing.length !== lines.length || existing.some((reservation) => reservation.status !== "active" ||
+        reservation.orderId?.toLowerCase() !== orderId.toLowerCase())) {
+        throw new ConflictException("Order has a terminal or mismatched stock reservation.");
+      }
+      if (lines.some((line) => !existing.some((reservation) => reservation.variantId.toLowerCase() === line.variantId && reservation.quantity === line.quantity))) {
+        throw new ConflictException("Order reservation does not match its item snapshots.");
+      }
+      return existing;
+    }
+
+    for (const line of lines) {
+      const stock = first(await this.query<{ onHand: number; reserved: number }>(
+        tx,
+        "select on_hand as \"onHand\",reserved from variant_stock where variant_id=$1 for update",
+        [line.variantId],
+      ));
+      if (!stock || stock.onHand - stock.reserved < line.quantity) throw new ConflictException("Requested variant stock is unavailable.");
+      const changed = await this.query<{ variant_id: string }>(
+        tx,
+        `update variant_stock set reserved=reserved+$2,updated_at=now()
+         where variant_id=$1 and on_hand-reserved >= $2 returning variant_id`,
+        [line.variantId, line.quantity],
+      );
+      if (changed.length !== 1) throw new ConflictException("Requested variant stock is unavailable.");
+    }
+    const inserted: InventoryReservation[] = [];
+    for (const line of lines) {
+      const reservation = first(await this.query<InventoryReservation>(
+        tx,
+        `insert into stock_reservations (checkout_attempt_id,order_id,variant_id,quantity,status)
+         values ($1,$2,$3,$4,'active')
+         returning id,checkout_attempt_id as "checkoutAttemptId",order_id as "orderId",variant_id as "variantId",
+           quantity,status,provider_expiry_confirmed_at as "providerExpiryConfirmedAt",
+           released_at as "releasedAt",consumed_at as "consumedAt"`,
+        [attemptId, orderId, line.variantId, line.quantity],
+      ));
+      if (!reservation) throw new InternalServerErrorException();
+      inserted.push(reservation);
+    }
+    await this.writeAudit(tx, "inventory.reservations_reserved", attemptId, {
+      from: null, to: "active", reason: "payment_initiation", orderId,
       reservations: inserted.map(({ id, variantId, quantity }) => ({ id, variantId, quantity })),
     });
     return inserted;
@@ -530,6 +648,13 @@ function requireUuid(value: unknown): string {
 
 function compareUuid(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function parseNonnegativeMoney(value: string): bigint {
+  if (typeof value !== "string" || !/^(?:0|[1-9]\d*)$/.test(value)) throw new ConflictException("Stored order money is invalid.");
+  const parsed = BigInt(value);
+  if (parsed > BigInt(Number.MAX_SAFE_INTEGER)) throw new ConflictException("Stored order money exceeds the supported range.");
+  return parsed;
 }
 
 function sameCart(reservations: InventoryReservation[], lines: ReservationLine[]): boolean {

@@ -13,7 +13,7 @@ import { validateEnvironment } from "./runtime-config.js";
 loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
 
 export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
-  const app = await NestFactory.create(module, { logger: ["error", "warn"] });
+  const app = await NestFactory.create(module, { logger: ["error", "warn"], rawBody: true });
   const requestLogging = new RequestLoggingMiddleware();
   app.use(requestLogging.use.bind(requestLogging));
   app.useGlobalPipes(new ValidationPipe({

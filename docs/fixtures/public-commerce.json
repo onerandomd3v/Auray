@@ -196,10 +196,10 @@
         "deliveryChargeExcluded": true,
         "deliveryDisclosure": "Delivery is quoted and paid separately outside this website.",
         "productPayment": {
-          "status": "pending"
+          "status": "created"
         },
-        "checkoutUrl": "https://payments.example.invalid/checkout/sample",
-        "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000"
+        "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000",
+        "paymentInitiationToken": "fixture-only-payment-initiation-token-never-use-000000000000000000"
       }
     },
     "replay": {
