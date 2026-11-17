@@ -64,6 +64,27 @@
       "when": 1794927237424,
       "tag": "0008_fair_payment_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794931214054,
+      "tag": "0009_chunky_spacker_dave",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794932700959,
+      "tag": "0010_familiar_sheva_callister",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794934583000,
+      "tag": "0011_validate_payment_evidence_constraint",
+      "breakpoints": true
     }
   ]
 }

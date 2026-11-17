@@ -308,15 +308,25 @@ export class InventoryReservationService {
         confirmed_at: Date | null;
         amount_kobo: string;
         order_currency: string;
+        provider: string;
+        provider_reference: string | null;
+        provider_session_id: string | null;
+        provider_amount: string | null;
+        provider_amount_paid: string | null;
+        provider_currency: string | null;
       }>(
         tx,
-        `select id,order_id,status,confirmed_at,amount_kobo::text,order_currency
+        `select id,order_id,status,confirmed_at,amount_kobo::text,order_currency,provider,
+                provider_reference,provider_session_id,provider_amount,provider_amount_paid,provider_currency
          from payment_attempts where id=$1 for update`,
         [paymentId],
       ));
       if (!payment || payment.order_id !== order.id || payment.status !== "succeeded" || !payment.confirmed_at ||
-        payment.amount_kobo !== order.product_total_kobo || payment.order_currency !== "NGN") {
-        throw new ConflictException("A matching confirmed successful payment is required to consume stock.");
+        payment.amount_kobo !== order.product_total_kobo || payment.order_currency !== "NGN" || payment.provider !== "bachs" ||
+        !payment.provider_reference || !payment.provider_session_id || payment.provider_currency !== "NGN" ||
+        payment.provider_amount !== koboToNgnDecimal(parseNonnegativeMoney(order.product_total_kobo)) ||
+        parseDecimalNgn(payment.provider_amount_paid) === null || parseDecimalNgn(payment.provider_amount_paid)! < parseNonnegativeMoney(order.product_total_kobo)) {
+        throw new ConflictException("A matching confirmed Bachs payment with provider identifiers and amount evidence is required to consume stock.");
       }
 
       const reservations = await this.reservationsForCheckout(tx, checkoutId, true);
@@ -655,6 +665,16 @@ function parseNonnegativeMoney(value: string): bigint {
   const parsed = BigInt(value);
   if (parsed > BigInt(Number.MAX_SAFE_INTEGER)) throw new ConflictException("Stored order money exceeds the supported range.");
   return parsed;
+}
+
+function koboToNgnDecimal(amountKobo: bigint): string {
+  return `${amountKobo / 100n}.${(amountKobo % 100n).toString().padStart(2, "0")}`;
+}
+
+function parseDecimalNgn(value: string | null): bigint | null {
+  if (!value || !/^(?:0|[1-9]\d*)\.\d{2}$/.test(value)) return null;
+  const [major, minor] = value.split(".");
+  return BigInt(major!) * 100n + BigInt(minor!);
 }
 
 function sameCart(reservations: InventoryReservation[], lines: ReservationLine[]): boolean {

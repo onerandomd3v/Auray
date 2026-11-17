@@ -357,6 +357,7 @@ export const paymentAttempts = pgTable(
     providerFeePaidBy: varchar("provider_fee_paid_by", { length: 24 }),
     providerMerchantBearsCost: boolean("provider_merchant_bears_cost"),
     providerPaymentMethod: varchar("provider_payment_method", { length: 80 }),
+    providerIsRefundable: boolean("provider_is_refundable"),
     conversionBasis: jsonb("conversion_basis").$type<Record<string, unknown>>(),
     providerReference: varchar("provider_reference", { length: 180 }),
     providerSessionId: varchar("provider_session_id", { length: 128 }),
@@ -375,6 +376,7 @@ export const paymentAttempts = pgTable(
   },
   (table) => [
     check("payment_attempts_status_check", sql`${table.status} in ('created', 'pending', 'succeeded', 'failed', 'cancelled', 'disputed', 'underpaid', 'on_hold')`),
+    check("payment_attempts_succeeded_evidence_check", sql`${table.status} <> 'succeeded' or (${table.provider} = 'bachs' and ${table.providerReference} is not null and ${table.providerSessionId} is not null and ${table.providerCurrency} = 'NGN' and ${table.providerAmount} is not null and ${table.providerAmountPaid} is not null and ${table.confirmedAt} is not null)`),
     check("payment_attempts_amount_nonnegative", sql`${table.amountKobo} >= 0`),
     check("payment_attempts_order_currency_ngn", sql`${table.orderCurrency} = 'NGN'`),
     check("payment_attempts_provider_currency_format", sql`${table.providerCurrency} is null or ${table.providerCurrency} ~ '^[A-Z]{3}$'`),
@@ -387,6 +389,7 @@ export const paymentAttempts = pgTable(
     check("payment_attempts_provider_tuple_complete", sql`${table.status} = 'created' or (${table.providerAmount} is not null and ${table.providerCurrency} is not null and ${table.providerAmountUnit} is not null and (${table.providerCurrency} = 'NGN' or ${table.conversionBasis} is not null))`),
     uniqueIndex("payment_attempts_provider_reference_uq").on(table.provider, table.providerReference).where(sql`${table.providerReference} is not null`),
     uniqueIndex("payment_attempts_provider_session_uq").on(table.provider, table.providerSessionId).where(sql`${table.providerSessionId} is not null`),
+    uniqueIndex("payment_attempts_one_capture_per_order_uq").on(table.orderId).where(sql`${table.provider} = 'bachs' and ${table.status} in ('succeeded', 'on_hold') and ${table.providerReference} is not null`),
     index("payment_attempts_order_created_idx").on(table.orderId, table.createdAt),
     index("payment_attempts_reconcile_idx").on(table.status, table.reconcileAttemptedAt, table.createdAt)
       .where(sql`${table.status} in ('pending', 'underpaid', 'on_hold', 'cancelled')`),

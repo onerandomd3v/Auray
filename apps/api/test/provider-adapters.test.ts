@@ -100,6 +100,17 @@ test("Bachs null checkout payment status normalizes to the documented no-payment
   assert.equal(inquiry.chargeId, undefined);
 });
 
+test("Bachs missing and malformed checkout payment statuses remain unknown", async () => {
+  const values: unknown[] = [undefined, 0, {}];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => {
+    const paymentStatus = values.shift();
+    return response({ checkout_id: "chk_unknown", status: "expired", ...(paymentStatus === undefined ? {} : { payment_status: paymentStatus }) });
+  });
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+});
+
 test("Bachs inquiry retains the checkout ID returned by the provider", async () => {
   const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_id: "chk_provider", status: "completed", payment_status: "succeeded" }));
   const inquiry = await gateway.getPaymentStatus("chk_requested");
