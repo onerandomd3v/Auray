@@ -6,6 +6,8 @@ One client-provided VPS with Docker Compose and Caddy serving independently depl
 ## Environments
 Local dev, CI, and production. No permanent staging infrastructure required; use isolated integration tests and Bachs/SendByte sandbox. No production credentials in PRs or CI logs.
 
+Required production configuration for the storefront: `NEXT_PUBLIC_SITE_URL` set to the public storefront origin. It is inlined at build time, so set it in the image build environment; without it, social preview URLs point at localhost.
+
 ## Releases
 Build immutable tagged images, require green PR checks, review Drizzle migration SQL, take a verified backup before risky production migrations, deploy only affected services, and smoke-test storefront, admin auth, API health, Bachs and SendByte integration configuration. Never automatically deploy from unreviewed PR code.
 
