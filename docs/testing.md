@@ -11,6 +11,7 @@ Each PR requires applicable lint, TypeScript checks, focused tests and builds. A
 - **Admin:** secure session creation/revocation/inactivity, authorization enforcement through API, CSRF/origin checks, login throttling, audit.
 - **Guest:** token expiry/revocation, order reference not authorization, no private caching or token leakage.
 - **Media:** constrained R2 uploads, type/size verification, authorization and safe object naming.
+- **Admin media and stock interactions:** deterministic tests for a stale inventory refresh completing after a newer stock save; metadata and stock saves sharing a per-variant exclusion window; stock Enter submitting only the stock form; an initial media read completing after an upload; upload/reorder/delete serialization; alt-text edits made during a pending save; delete failure feedback remaining visible in its confirmation dialog; and preview/object URL ownership across list, remount, metadata update and delete. These UI tests do not replace API authorization, R2 validation or PostgreSQL reservation concurrency tests.
 - **Operations:** independent deploy rollback/smoke checks, backup restore evidence, origin restriction and reconciliation recovery.
 
 ## Required test environment discipline

@@ -1,5 +1,5 @@
 import { CatalogueError } from "./errors";
-import type { Category, CategoryInput, Product, ProductInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
 
 export interface CatalogueAdapter {
   listCategories(): Promise<Category[]>;
@@ -12,7 +12,11 @@ export interface CatalogueAdapter {
   setProductStatus(id: string, status: ProductStatus): Promise<Product>;
   listVariants(productId: string): Promise<Variant[]>;
   createVariant(productId: string, input: VariantInput): Promise<Variant>;
-  updateVariant(id: string, input: Partial<VariantInput> & { isActive?: boolean }): Promise<Variant>;
+  updateVariant(id: string, input: Partial<VariantInput> & { isActive?: boolean; onHand?: number }): Promise<Variant>;
+  listProductMedia(productId: string): Promise<ProductMedia[]>;
+  uploadProductMedia(productId: string, file: File, altText: string): Promise<ProductMedia>;
+  updateProductMedia(id: string, input: ProductMediaInput): Promise<ProductMedia>;
+  deleteProductMedia(id: string): Promise<void>;
 }
 
 export const unavailableCatalogueAdapter: CatalogueAdapter = {
@@ -27,6 +31,10 @@ export const unavailableCatalogueAdapter: CatalogueAdapter = {
   async listVariants() { return unavailable(); },
   async createVariant() { return unavailable(); },
   async updateVariant() { return unavailable(); },
+  async listProductMedia() { return unavailable(); },
+  async uploadProductMedia() { return unavailable(); },
+  async updateProductMedia() { return unavailable(); },
+  async deleteProductMedia() { return unavailable(); },
 };
 
 function unavailable<T>(): Promise<T> {

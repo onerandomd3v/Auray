@@ -9,6 +9,13 @@ export class CatalogueError extends Error {
   }
 }
 
+export function isConflictError(error: unknown): boolean {
+  if (error instanceof CatalogueError) return error.status === 409;
+  if (typeof error !== "object" || error === null) return false;
+  const value = error as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } };
+  return value.status === 409 || value.statusCode === 409 || value.response?.status === 409;
+}
+
 export function userMessage(error: unknown): string {
   if (error instanceof CatalogueError) {
     if (error.code === "ADMIN_INTEGRATION_UNAVAILABLE") {
