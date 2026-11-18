@@ -16,6 +16,7 @@ import { SelectField, TextField, TextareaField } from "../components/form-field"
 import { Button } from "../components/button";
 import { PageHeader } from "../components/page-header";
 import { VariantsEditor } from "./variants-editor";
+import { ProductMediaEditor } from "./product-media-editor";
 import { productStatusTransitions, statusConfirmation } from "./status-confirmation";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { shouldConfirmUnsavedNavigation } from "./navigation-guard";
@@ -213,7 +214,9 @@ export function ProductEditorPageView({
         </section>
         <section className="border-b border-border py-7" aria-labelledby="media-heading">
           <div className="mb-5"><p className="m-0 eyebrow text-text-muted">Product assets</p><h2 id="media-heading" className="mt-1 mb-0 font-display text-title font-normal">Media</h2></div>
-            <p className="m-0 text-small text-text-muted">Product images can be added once image uploads are available.</p>
+          {product && adapter
+            ? <ProductMediaEditor adapter={adapter} productId={product.id} isMock={isMock} />
+            : <p className="m-0 text-small text-text-muted">Save product details first, then add product images.</p>}
         </section>
         </fieldset>
         <div className="sticky bottom-0 z-10 mt-6 flex items-center justify-end gap-4 border-t border-border bg-surface/95 py-4 backdrop-blur max-sm:flex-col max-sm:items-stretch">

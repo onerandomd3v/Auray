@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { CatalogueAdapter } from "./adapter";
-import { userMessage } from "./errors";
+import { isConflictError, userMessage } from "./errors";
 import { koboToNgnInput, ngnToKobo } from "./money";
+import { validateOnHand } from "./inventory-validation";
 import { validateVariant } from "./validation";
 import type { FieldErrors } from "./validation";
 import type { Variant, VariantInput } from "./types";
@@ -40,6 +41,11 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
     } finally { if (currentRequest === requestId.current) setLoading(false); }
   }, [adapter, productId]);
   useEffect(() => { void load(); return () => { requestId.current += 1; }; }, [load]);
+  const refreshInventory = useCallback(async () => {
+    const refreshed = await adapter.listVariants(productId);
+    setVariants(refreshed);
+    return refreshed;
+  }, [adapter, productId]);
 
   async function addVariant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,7 +77,7 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
     {saveError && <Feedback title="Variant could not be saved">{saveError}</Feedback>}
     {error !== null && <Feedback title="Variants could not be loaded" action={<Button type="button" variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
     {loading ? <LoadingState label="Loading variants" /> : !error && <>
-      {variants.length === 0 ? <p className="py-3 text-caption text-text-muted">No variants yet. Add the first size and colour option below.</p> : <div className="grid gap-5">{variants.map((variant) => <VariantRow key={variant.id} adapter={adapter} variant={variant} onSaved={(saved) => setVariants((current) => current.map((item) => item.id === saved.id ? saved : item))} />)}</div>}
+      {variants.length === 0 ? <p className="py-3 text-caption text-text-muted">No variants yet. Add the first size and colour option below.</p> : <div className="grid gap-5">{variants.map((variant) => <VariantRow key={variant.id} adapter={adapter} variant={variant} onSaved={(saved) => setVariants((current) => current.map((item) => item.id === saved.id ? saved : item))} refreshInventory={refreshInventory} />)}</div>}
       <form ref={addFormRef} className="mt-5 border-t border-border py-5" onSubmit={(event) => void addVariant(event)} noValidate>
         <fieldset disabled={adding} className="contents">
         <h3 className="mt-0 mb-4 font-display text-title font-normal">Add a variant</h3>
@@ -89,14 +95,31 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
   </section>;
 }
 
-export function VariantRow({ adapter, variant, onSaved }: { adapter: CatalogueAdapter; variant: Variant; onSaved: (variant: Variant) => void }) {
+export function VariantRow({ adapter, variant, onSaved, refreshInventory = async () => undefined }: { adapter: CatalogueAdapter; variant: Variant; onSaved: (variant: Variant) => void; refreshInventory?: () => Promise<Variant[] | undefined> }) {
   const [draft, setDraft] = useState<VariantDraft>(() => ({ sku: variant.sku, size: variant.size, color: variant.color, colorCode: variant.colorCode ?? "", price: koboToNgnInput(variant.priceKobo), isActive: variant.isActive }));
   const [errors, setErrors] = useState<FieldErrors<keyof VariantInput>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
+  const [stockDraft, setStockDraft] = useState(String(variant.onHand));
+  const [stockValidationError, setStockValidationError] = useState("");
+  const [stockError, setStockError] = useState("");
+  const [stockNotice, setStockNotice] = useState("");
+  const [savingStock, setSavingStock] = useState(false);
+  const [refreshingStock, setRefreshingStock] = useState(false);
   const saveLock = useRef(new SubmissionLock());
+  const stockLock = useRef(new SubmissionLock());
+  const refreshLock = useRef(new SubmissionLock());
   const formRef = useRef<HTMLFormElement>(null);
+  const onHandRef = useRef(variant.onHand);
+
+  useEffect(() => {
+    const previousOnHand = onHandRef.current;
+    onHandRef.current = variant.onHand;
+    if (previousOnHand !== variant.onHand) {
+      setStockDraft((current) => current === String(previousOnHand) ? String(variant.onHand) : current);
+    }
+  }, [variant.onHand]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -119,6 +142,59 @@ export function VariantRow({ adapter, variant, onSaved }: { adapter: CatalogueAd
     finally { saveLock.current.release(); setSaving(false); }
   }
 
+  async function refreshStock() {
+    if (!refreshLock.current.tryAcquire()) return;
+    setRefreshingStock(true);
+    try {
+      const refreshed = await refreshInventory();
+      const current = refreshed?.find((item) => item.id === variant.id);
+      if (current) {
+        onSaved(current);
+        setStockNotice("Inventory refreshed. Review the current on-hand count before saving again.");
+        setStockError("");
+      } else {
+        setStockError("The stock changed, but the current on-hand quantity could not be confirmed. Try refreshing inventory again.");
+      }
+    } catch {
+      setStockError("Inventory could not be refreshed. Your entered quantity is retained. Try again before saving.");
+    } finally {
+      refreshLock.current.release();
+      setRefreshingStock(false);
+    }
+  }
+
+  async function saveStock() {
+    const validated = validateOnHand(stockDraft);
+    if ("error" in validated) {
+      setStockValidationError(validated.error);
+      requestAnimationFrame(() => document.getElementById(`stock-${variant.id}`)?.focus());
+      return;
+    }
+    setStockValidationError("");
+    if (!stockLock.current.tryAcquire()) return;
+    setSavingStock(true);
+    setStockError("");
+    setStockNotice("");
+    try {
+      const updated = await adapter.updateVariant(variant.id, { onHand: validated.value });
+      onSaved(updated);
+      setStockDraft(String(updated.onHand));
+      setStockNotice("Stock saved.");
+    } catch (reason) {
+      if (isConflictError(reason)) {
+        setStockError("This stock change conflicts with active reservations. Inventory is being refreshed. Review the current on-hand count before retrying.");
+        await refreshStock();
+      } else {
+        setStockError(userMessage(reason));
+      }
+    } finally {
+      stockLock.current.release();
+      setSavingStock(false);
+    }
+  }
+
+  const stockDirty = stockDraft !== String(variant.onHand);
+
   return <form ref={formRef} className="border-t border-border py-5" onSubmit={(event) => void save(event)} noValidate aria-label={`Edit variant ${variant.sku}`}>
     <fieldset disabled={saving} className="contents">
     <div className="mb-4 flex items-center justify-between"><div><p className="m-0 eyebrow text-text-muted">Variant</p><strong className="text-small font-normal">{variant.sku}</strong></div><Badge tone={draft.isActive ? "success" : "neutral"}>{draft.isActive ? "Active" : "Inactive"}</Badge></div>
@@ -128,10 +204,37 @@ export function VariantRow({ adapter, variant, onSaved }: { adapter: CatalogueAd
       <TextField id={`color-${variant.id}`} label="Colour" value={draft.color} onChange={(event) => setDraft({ ...draft, color: event.target.value })} error={errors.color} required />
       <TextField id={`color-code-${variant.id}`} label="Colour code" value={draft.colorCode} onChange={(event) => setDraft({ ...draft, colorCode: event.target.value })} error={errors.colorCode} />
       <TextField id={`price-${variant.id}`} label="Price (NGN)" inputMode="decimal" value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} error={errors.priceKobo} required />
-      <div className="grid min-w-0 content-start gap-1"><span className="text-caption text-text-muted">Stock on hand</span><output className="flex min-h-12 items-center border-b border-border px-3 py-2">{variant.onHand}</output><span className="text-caption text-text-muted">Managed in the stock workflow.</span></div>
+      <div className="grid min-w-0 content-start gap-1"><span className="text-caption text-text-muted">Authoritative stock on hand</span><output className="flex min-h-12 items-center border-b border-border px-3 py-2" aria-label={`Current stock on hand for ${variant.sku}`}>{variant.onHand}</output><span className="text-caption text-text-muted">Reserved and available counts are not shown.</span></div>
     </div>
     <label className="mt-3 flex min-h-11 items-center gap-3 text-body"><input className="h-5 w-5 accent-olive" type="checkbox" checked={draft.isActive} onChange={(event) => setDraft({ ...draft, isActive: event.target.checked })} /><span>Variant is available for sale</span></label>
     <div className="mt-4 flex items-center gap-4"><Button variant="secondary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save variant"}</Button>{saved && <span className="text-caption text-success" role="status">{saved}</span>}</div>
+    <section className="mt-5 border-t border-border pt-5" aria-label={`Stock management for ${variant.sku}`}>
+      <h3 className="mt-0 mb-2 font-display text-title font-normal">Stock</h3>
+      <p className="mt-0 mb-3 text-caption text-text-muted">Set the on-hand quantity. The server checks active reservations before saving.</p>
+      <label className="grid max-w-xs min-w-0 gap-1 text-caption text-text" htmlFor={`stock-${variant.id}`}>On hand quantity</label>
+      <input
+        id={`stock-${variant.id}`}
+        className="mt-1 min-h-12 w-full max-w-xs border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger disabled:bg-surface-sunken"
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={2_147_483_647}
+        step={1}
+        value={stockDraft}
+        disabled={savingStock || refreshingStock}
+        aria-invalid={Boolean(stockValidationError)}
+        aria-describedby={stockValidationError ? `stock-error-${variant.id}` : `stock-hint-${variant.id}`}
+        onChange={(event) => { setStockDraft(event.target.value); setStockValidationError(""); setStockError(""); setStockNotice(""); }}
+      />
+      <p id={`stock-hint-${variant.id}`} className="mt-1 text-caption text-text-muted">Whole number from 0 to 2,147,483,647.</p>
+      {stockValidationError && <p id={`stock-error-${variant.id}`} className="mt-1 text-caption text-danger" role="alert">{stockValidationError}</p>}
+      {stockError && <Feedback title="Stock could not be saved" action={stockError.includes("refreshed") || stockError.includes("refresh") ? <Button type="button" variant="quiet" disabled={refreshingStock} onClick={() => void refreshStock()}>{refreshingStock ? "Refreshing…" : "Refresh inventory"}</Button> : undefined}>{stockError}</Feedback>}
+      {stockNotice && <p className="mt-2 text-caption text-success" role="status">{stockNotice}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button type="button" disabled={!stockDirty || savingStock || refreshingStock} onClick={() => void saveStock()}>{savingStock ? "Saving stock…" : "Save stock"}</Button>
+        {stockDirty && <Button type="button" variant="secondary" disabled={savingStock || refreshingStock} onClick={() => { setStockDraft(String(variant.onHand)); setStockValidationError(""); setStockError(""); setStockNotice(""); }}>Cancel</Button>}
+      </div>
+    </section>
     </fieldset>
     {error && <Feedback title="Variant was not saved">{error}</Feedback>}
   </form>;

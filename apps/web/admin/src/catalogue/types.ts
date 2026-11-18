@@ -34,6 +34,19 @@ export interface Variant {
   onHand: number;
 }
 
+export interface ProductMedia {
+  id: string;
+  productId: string;
+  url: string;
+  altText: string;
+  position: number;
+}
+
+export interface ProductMediaInput {
+  altText?: string;
+  position?: number;
+}
+
 export interface CategoryInput {
   name: string;
   slug: string;

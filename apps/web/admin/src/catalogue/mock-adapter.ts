@@ -1,12 +1,14 @@
 import { CatalogueError } from "./errors";
 import { mockCategories, mockProducts, mockVariants } from "./mock-fixtures";
 import type { CatalogueAdapter } from "./adapter";
-import type { Category, CategoryInput, Product, ProductInput, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
 import { wouldCreateCategoryCycle } from "./category-hierarchy";
 
 let nextId = 10;
 const id = () => `90000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`;
 const conflict = (message: string) => new CatalogueError(message, "CONFLICT", 409);
+const mockMedia = new Map<string, ProductMedia[]>();
+const mockMediaFiles = new Map<string, File>();
 
 export const mockCatalogueAdapter: CatalogueAdapter = {
   async listCategories() { return [...mockCategories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)); },
@@ -80,13 +82,55 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
     mockVariants.push(variant);
     return variant;
   },
-  async updateVariant(variantId: string, input: Partial<VariantInput> & { isActive?: boolean }) {
+  async updateVariant(variantId: string, input: Partial<VariantInput> & { isActive?: boolean; onHand?: number }) {
     const variant = mockVariants.find((item) => item.id === variantId);
     if (!variant) throw new CatalogueError("Variant was not found.", "NOT_FOUND", 404);
     if (input.sku && mockVariants.some((item) => item.id !== variantId && item.sku === input.sku)) throw conflict("A variant already uses that SKU.");
+    if (input.onHand !== undefined && (!Number.isInteger(input.onHand) || input.onHand < 0 || input.onHand > 2_147_483_647)) {
+      throw new CatalogueError("Stock must be a whole number in the supported range.", "BAD_REQUEST", 400);
+    }
     const { priceKobo, ...rest } = input;
     Object.assign(variant, rest);
     if (priceKobo !== undefined) variant.priceKobo = String(priceKobo);
     return variant;
+  },
+  async listProductMedia(productId: string) {
+    await this.getProduct(productId);
+    return (mockMedia.get(productId) ?? []).map((item) => {
+      const file = mockMediaFiles.get(item.id);
+      return file ? { ...item, url: URL.createObjectURL(file) } : item;
+    });
+  },
+  async uploadProductMedia(productId: string, file: File, altText: string) {
+    await this.getProduct(productId);
+    const items = mockMedia.get(productId) ?? [];
+    const media: ProductMedia = {
+      id: id(), productId, url: URL.createObjectURL(file), altText,
+      position: items.length,
+    };
+    mockMediaFiles.set(media.id, file);
+    mockMedia.set(productId, [...items, media]);
+    return media;
+  },
+  async updateProductMedia(mediaId: string, input: ProductMediaInput) {
+    for (const [productId, items] of mockMedia) {
+      const index = items.findIndex((item) => item.id === mediaId);
+      if (index < 0) continue;
+      const updated = { ...items[index]!, ...input };
+      const next = [...items];
+      next[index] = updated;
+      mockMedia.set(productId, next);
+      return updated;
+    }
+    throw new CatalogueError("Product image was not found.", "NOT_FOUND", 404);
+  },
+  async deleteProductMedia(mediaId: string) {
+    for (const [productId, items] of mockMedia) {
+      if (!items.some((item) => item.id === mediaId)) continue;
+      mockMedia.set(productId, items.filter((item) => item.id !== mediaId).map((item, position) => ({ ...item, position })));
+      mockMediaFiles.delete(mediaId);
+      return;
+    }
+    throw new CatalogueError("Product image was not found.", "NOT_FOUND", 404);
   },
 };
