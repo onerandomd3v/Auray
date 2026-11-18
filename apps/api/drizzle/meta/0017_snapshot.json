@@ -1,6 +1,6 @@
 {
-  "id": "9a792075-11fc-4e22-b4ad-db3c5bcc7cd6",
-  "prevId": "a38db6f2-e42d-4ef9-9ff7-d0c6db4c8e6c",
+  "id": "a38db6f2-e42d-4ef9-9ff7-d0c6db4c8e6c",
+  "prevId": "07a3178c-2513-4ef6-a456-092fb9e9f4f5",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2795,6 +2795,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -2820,6 +2827,10 @@
         "policy_drafts_singleton_id": {
           "name": "policy_drafts_singleton_id",
           "value": "\"policy_drafts\".\"id\" = 1"
+        },
+        "policy_drafts_revision_positive": {
+          "name": "policy_drafts_revision_positive",
+          "value": "\"policy_drafts\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -3661,12 +3672,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "dispatch_fee_bearer": {
-          "name": "dispatch_fee_bearer",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status": {
           "name": "status",
           "type": "varchar(24)",
@@ -3892,10 +3897,6 @@
         "refund_attempts_fee_amount_format": {
           "name": "refund_attempts_fee_amount_format",
           "value": "\"refund_attempts\".\"provider_fee_amount\" is null or \"refund_attempts\".\"provider_fee_amount\" ~ '^[0-9]+(\\.[0-9]+)?$'"
-        },
-        "refund_attempts_dispatch_fee_bearer_check": {
-          "name": "refund_attempts_dispatch_fee_bearer_check",
-          "value": "\"refund_attempts\".\"dispatch_fee_bearer\" is null or \"refund_attempts\".\"dispatch_fee_bearer\" in ('org','customer')"
         }
       },
       "isRLSEnabled": false

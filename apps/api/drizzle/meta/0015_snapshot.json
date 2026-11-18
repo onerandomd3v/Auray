@@ -1,6 +1,6 @@
 {
-  "id": "07a3178c-2513-4ef6-a456-092fb9e9f4f5",
-  "prevId": "0e429346-9b00-4dc6-b7ad-9adfa12ea380",
+  "id": "0e429346-9b00-4dc6-b7ad-9adfa12ea380",
+  "prevId": "cc63d76b-dfd6-4752-b7fc-af965955a4d8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2795,6 +2795,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -2820,6 +2827,10 @@
         "policy_drafts_singleton_id": {
           "name": "policy_drafts_singleton_id",
           "value": "\"policy_drafts\".\"id\" = 1"
+        },
+        "policy_drafts_revision_positive": {
+          "name": "policy_drafts_revision_positive",
+          "value": "\"policy_drafts\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -3774,28 +3785,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "refund_attempts_one_active_per_charge_uq": {
-          "name": "refund_attempts_one_active_per_charge_uq",
-          "columns": [
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "provider_charge_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"refund_attempts\".\"provider_charge_id\" is not null and \"refund_attempts\".\"status\" in ('requested', 'pending', 'ambiguous', 'succeeded')",
           "concurrently": false,
           "method": "btree",
           "with": {}

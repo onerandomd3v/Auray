@@ -1,10 +1,12 @@
 import "reflect-metadata";
+import type { IncomingMessage } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { config as loadEnv } from "dotenv";
 import type { INestApplication, Type } from "@nestjs/common";
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AppModule } from "./app.module.js";
 import { ApiExceptionFilter } from "./http/api-exception.filter.js";
 import { RequestLoggingMiddleware } from "./http/request-logging.middleware.js";
@@ -13,7 +15,16 @@ import { validateEnvironment } from "./runtime-config.js";
 loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
 
 export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
-  const app = await NestFactory.create(module, { logger: ["error", "warn"], rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(module, { logger: ["error", "warn"], rawBody: true });
+  // A 100,000-character policy draft can expand to 600 KB when JSON escapes controls.
+  // Keep the larger bound on draft saves only; Nest retains rawBody for signed webhooks.
+  app.useBodyParser("json", {
+    limit: "640kb",
+    type: (request: IncomingMessage) => request.method === "PUT" &&
+      /^\/(?:v1\/)?admin\/policies\/draft(?:\?|$)/.test(request.url ?? "") &&
+      request.headers["content-type"]?.startsWith("application/json") === true,
+  });
+  app.useBodyParser("json");
   app.use((request: { path?: string; originalUrl?: string }, response: { setHeader(name: string, value: string): void }, next: () => void) => {
     const requestPath = request.path ?? request.originalUrl?.split("?", 1)[0] ?? "";
     if (requestPath.startsWith("/v1/admin/") || requestPath.startsWith("/admin/")) {

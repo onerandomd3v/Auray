@@ -1,6 +1,6 @@
 {
-  "id": "f8617d17-ada0-4871-aec5-27d1cbfaf570",
-  "prevId": "9a792075-11fc-4e22-b4ad-db3c5bcc7cd6",
+  "id": "9a792075-11fc-4e22-b4ad-db3c5bcc7cd6",
+  "prevId": "a38db6f2-e42d-4ef9-9ff7-d0c6db4c8e6c",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2795,6 +2795,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -2820,6 +2827,10 @@
         "policy_drafts_singleton_id": {
           "name": "policy_drafts_singleton_id",
           "value": "\"policy_drafts\".\"id\" = 1"
+        },
+        "policy_drafts_revision_positive": {
+          "name": "policy_drafts_revision_positive",
+          "value": "\"policy_drafts\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -3495,12 +3506,6 @@
         "processing_attempted_at": {
           "name": "processing_attempted_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "processing_claim_token": {
-          "name": "processing_claim_token",
-          "type": "uuid",
           "primaryKey": false,
           "notNull": false
         },

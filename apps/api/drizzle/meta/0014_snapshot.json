@@ -1,5 +1,5 @@
 {
-  "id": "0e429346-9b00-4dc6-b7ad-9adfa12ea380",
+  "id": "cc63d76b-dfd6-4752-b7fc-af965955a4d8",
   "prevId": "6ebc64c0-3858-415b-944c-c1cde8ec8772",
   "version": "7",
   "dialect": "postgresql",
@@ -2783,6 +2783,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
         "updated_by": {
           "name": "updated_by",
           "type": "smallint",
@@ -2820,6 +2827,10 @@
         "policy_drafts_singleton_id": {
           "name": "policy_drafts_singleton_id",
           "value": "\"policy_drafts\".\"id\" = 1"
+        },
+        "policy_drafts_revision_positive": {
+          "name": "policy_drafts_revision_positive",
+          "value": "\"policy_drafts\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -3619,48 +3630,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "provider_idempotency_key": {
-          "name": "provider_idempotency_key",
-          "type": "varchar(160)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_refund_id": {
-          "name": "provider_refund_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_charge_id": {
-          "name": "provider_charge_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "requested_amount": {
-          "name": "requested_amount",
-          "type": "varchar(100)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "refunded_amount": {
-          "name": "refunded_amount",
-          "type": "varchar(100)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_fee_amount": {
-          "name": "provider_fee_amount",
-          "type": "varchar(100)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_fee_bearer": {
-          "name": "provider_fee_bearer",
-          "type": "varchar(32)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status": {
           "name": "status",
           "type": "varchar(24)",
@@ -3677,30 +3646,6 @@
         "provider_currency": {
           "name": "provider_currency",
           "type": "varchar(3)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "dispatched_at": {
-          "name": "dispatched_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reconcile_lease_token": {
-          "name": "reconcile_lease_token",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "reconcile_lease_until": {
-          "name": "reconcile_lease_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "failure_code": {
-          "name": "failure_code",
-          "type": "varchar(80)",
           "primaryKey": false,
           "notNull": false
         },
@@ -3741,43 +3686,6 @@
           "method": "btree",
           "with": {}
         },
-        "refund_attempts_provider_refund_id_uq": {
-          "name": "refund_attempts_provider_refund_id_uq",
-          "columns": [
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "provider_refund_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"refund_attempts\".\"provider_refund_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "refund_attempts_one_attempt_per_request_uq": {
-          "name": "refund_attempts_one_attempt_per_request_uq",
-          "columns": [
-            {
-              "expression": "refund_request_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "refund_attempts_refund_idx": {
           "name": "refund_attempts_refund_idx",
           "columns": [
@@ -3795,28 +3703,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "refund_attempts_reconcile_idx": {
-          "name": "refund_attempts_reconcile_idx",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "initiated_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"refund_attempts\".\"status\" in ('pending', 'ambiguous')",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -3843,7 +3729,7 @@
       "checkConstraints": {
         "refund_attempts_status_check": {
           "name": "refund_attempts_status_check",
-          "value": "\"refund_attempts\".\"status\" in ('requested', 'pending', 'ambiguous', 'succeeded', 'failed')"
+          "value": "\"refund_attempts\".\"status\" in ('pending', 'succeeded', 'failed')"
         },
         "refund_attempts_provider_currency_format": {
           "name": "refund_attempts_provider_currency_format",
@@ -3852,18 +3738,6 @@
         "refund_attempts_provider_amount_format": {
           "name": "refund_attempts_provider_amount_format",
           "value": "\"refund_attempts\".\"provider_amount\" is null or \"refund_attempts\".\"provider_amount\" ~ '^[0-9]+(\\.[0-9]+)?$'"
-        },
-        "refund_attempts_requested_amount_format": {
-          "name": "refund_attempts_requested_amount_format",
-          "value": "\"refund_attempts\".\"requested_amount\" is null or \"refund_attempts\".\"requested_amount\" ~ '^[0-9]+(\\.[0-9]+)?$'"
-        },
-        "refund_attempts_refunded_amount_format": {
-          "name": "refund_attempts_refunded_amount_format",
-          "value": "\"refund_attempts\".\"refunded_amount\" is null or \"refund_attempts\".\"refunded_amount\" ~ '^[0-9]+(\\.[0-9]+)?$'"
-        },
-        "refund_attempts_fee_amount_format": {
-          "name": "refund_attempts_fee_amount_format",
-          "value": "\"refund_attempts\".\"provider_fee_amount\" is null or \"refund_attempts\".\"provider_fee_amount\" ~ '^[0-9]+(\\.[0-9]+)?$'"
         }
       },
       "isRLSEnabled": false
@@ -3896,24 +3770,6 @@
           "type": "varchar(100)",
           "primaryKey": false,
           "notNull": true
-        },
-        "provider_event_id": {
-          "name": "provider_event_id",
-          "type": "varchar(200)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "payload_sha256": {
-          "name": "payload_sha256",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "signature_verified_at": {
-          "name": "signature_verified_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         },
         "status": {
           "name": "status",
@@ -3957,22 +3813,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "refund_events_provider_event_uq": {
-          "name": "refund_events_provider_event_uq",
-          "columns": [
-            {
-              "expression": "provider_event_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"refund_events\".\"provider_event_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -4009,11 +3849,7 @@
       "checkConstraints": {
         "refund_events_status_check": {
           "name": "refund_events_status_check",
-          "value": "\"refund_events\".\"status\" in ('requested', 'pending', 'ambiguous', 'succeeded', 'failed', 'cancelled')"
-        },
-        "refund_events_hash_format": {
-          "name": "refund_events_hash_format",
-          "value": "\"refund_events\".\"payload_sha256\" is null or \"refund_events\".\"payload_sha256\" ~ '^[0-9a-f]{64}$'"
+          "value": "\"refund_events\".\"status\" in ('requested', 'pending', 'succeeded', 'failed', 'cancelled')"
         }
       },
       "isRLSEnabled": false
@@ -4040,18 +3876,6 @@
           "type": "varchar(160)",
           "primaryKey": false,
           "notNull": true
-        },
-        "request_hash": {
-          "name": "request_hash",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_scope_hash": {
-          "name": "provider_scope_hash",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": false
         },
         "amount_kobo": {
           "name": "amount_kobo",
@@ -4121,22 +3945,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "refund_requests_one_active_per_payment_uq": {
-          "name": "refund_requests_one_active_per_payment_uq",
-          "columns": [
-            {
-              "expression": "payment_attempt_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"refund_requests\".\"status\" in ('requested', 'pending', 'ambiguous', 'succeeded')",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -4189,15 +3997,7 @@
         },
         "refund_requests_status_check": {
           "name": "refund_requests_status_check",
-          "value": "\"refund_requests\".\"status\" in ('requested', 'pending', 'ambiguous', 'succeeded', 'failed', 'cancelled')"
-        },
-        "refund_requests_hash_format": {
-          "name": "refund_requests_hash_format",
-          "value": "\"refund_requests\".\"request_hash\" is null or \"refund_requests\".\"request_hash\" ~ '^[0-9a-f]{64}$'"
-        },
-        "refund_requests_scope_hash_format": {
-          "name": "refund_requests_scope_hash_format",
-          "value": "\"refund_requests\".\"provider_scope_hash\" is null or \"refund_requests\".\"provider_scope_hash\" ~ '^[0-9a-f]{64}$'"
+          "value": "\"refund_requests\".\"status\" in ('requested', 'pending', 'succeeded', 'failed', 'cancelled')"
         }
       },
       "isRLSEnabled": false

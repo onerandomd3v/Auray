@@ -1,6 +1,6 @@
 {
-  "id": "a38db6f2-e42d-4ef9-9ff7-d0c6db4c8e6c",
-  "prevId": "07a3178c-2513-4ef6-a456-092fb9e9f4f5",
+  "id": "07a3178c-2513-4ef6-a456-092fb9e9f4f5",
+  "prevId": "0e429346-9b00-4dc6-b7ad-9adfa12ea380",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2795,6 +2795,13 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
         }
       },
       "indexes": {},
@@ -2820,6 +2827,10 @@
         "policy_drafts_singleton_id": {
           "name": "policy_drafts_singleton_id",
           "value": "\"policy_drafts\".\"id\" = 1"
+        },
+        "policy_drafts_revision_positive": {
+          "name": "policy_drafts_revision_positive",
+          "value": "\"policy_drafts\".\"revision\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -4075,18 +4086,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "provider_merchant_id": {
-          "name": "provider_merchant_id",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "provider_environment": {
-          "name": "provider_environment",
-          "type": "varchar(16)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "amount_kobo": {
           "name": "amount_kobo",
           "type": "bigint",
@@ -4232,14 +4231,6 @@
         "refund_requests_scope_hash_format": {
           "name": "refund_requests_scope_hash_format",
           "value": "\"refund_requests\".\"provider_scope_hash\" is null or \"refund_requests\".\"provider_scope_hash\" ~ '^[0-9a-f]{64}$'"
-        },
-        "refund_requests_provider_merchant_id_format": {
-          "name": "refund_requests_provider_merchant_id_format",
-          "value": "\"refund_requests\".\"provider_merchant_id\" is null or \"refund_requests\".\"provider_merchant_id\" ~ '^[A-Za-z0-9_-]{1,128}$'"
-        },
-        "refund_requests_provider_environment_check": {
-          "name": "refund_requests_provider_environment_check",
-          "value": "\"refund_requests\".\"provider_environment\" is null or \"refund_requests\".\"provider_environment\" in ('sandbox','production')"
         }
       },
       "isRLSEnabled": false

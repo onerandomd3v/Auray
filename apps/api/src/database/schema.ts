@@ -133,10 +133,14 @@ export const policyDrafts = pgTable(
   {
     id: smallint("id").primaryKey().default(1),
     content: text("content").notNull(),
+    revision: integer("revision").notNull().default(1),
     updatedBy: smallint("updated_by").references(() => adminUsers.id, { onDelete: "restrict" }),
     updatedAt: updatedAt(),
   },
-  (table) => [check("policy_drafts_singleton_id", sql`${table.id} = 1`)],
+  (table) => [
+    check("policy_drafts_singleton_id", sql`${table.id} = 1`),
+    check("policy_drafts_revision_positive", sql`${table.revision} > 0`),
+  ],
 );
 
 export const policyVersions = pgTable(
