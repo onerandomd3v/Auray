@@ -111,6 +111,56 @@ test("stock saves send only onHand, update the authoritative count, and can be c
   assert.equal(calls.length, 1, "cancel does not send an update");
 });
 
+test("stock Enter submits only the stock form and cannot invoke the metadata save", async () => {
+  const calls: unknown[] = [];
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async updateVariant(_id, input) {
+      calls.push(input);
+      return validVariant({ onHand: input.onHand ?? 7 });
+    },
+  };
+  testing.render(<VariantRow adapter={adapter} variant={validVariant({ onHand: 7 })} onSaved={() => undefined} />);
+  const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
+  testing.fireEvent.change(stock, { target: { value: "9" } });
+  const stockForm = testing.screen.getByRole("form", { name: `Stock quantity for ${validVariant().sku}` });
+  assert.notEqual(stock.closest("form"), testing.screen.getByRole("form", { name: `Edit variant ${validVariant().sku}` }));
+  testing.fireEvent.submit(stockForm);
+  await testing.screen.findByText("Stock saved.");
+  assert.deepEqual(calls, [{ onHand: 9 }]);
+});
+
+test("metadata and stock mutations for one variant cannot overlap", async () => {
+  const pendingMetadata = deferred<ReturnType<typeof validVariant>>();
+  const calls: unknown[] = [];
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async updateVariant(id, input) {
+      calls.push([id, input]);
+      if (calls.length === 1) return pendingMetadata.promise;
+      return validVariant({ onHand: input.onHand ?? 7 });
+    },
+  };
+  testing.render(<VariantRow adapter={adapter} variant={validVariant({ onHand: 7 })} onSaved={() => undefined} />);
+  const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
+  testing.fireEvent.change(stock, { target: { value: "12" } });
+  const metadataForm = testing.screen.getByRole("form", { name: `Edit variant ${validVariant().sku}` });
+  testing.fireEvent.submit(metadataForm);
+  assert.equal(calls.length, 1);
+  testing.fireEvent.submit(stock.closest("form")!);
+  assert.equal(calls.length, 1, "the stock update waits while metadata save owns the row lock");
+  await testing.act(async () => {
+    pendingMetadata.resolve(validVariant({ onHand: 7 }));
+    await pendingMetadata.promise;
+  });
+  testing.fireEvent.submit(stock.closest("form")!);
+  await testing.screen.findByText("Stock saved.");
+  assert.deepEqual(calls, [
+    [validVariant().id, { sku: "LINEN-M", size: "M", color: "Olive", colorCode: null, priceKobo: 1250000, isActive: true }],
+    [validVariant().id, { onHand: 12 }],
+  ]);
+});
+
 test("stock conflict refreshes authoritative inventory and retains the attempted quantity for review", async () => {
   let refreshes = 0;
   const adapter: CatalogueAdapter = {
@@ -131,6 +181,74 @@ test("stock conflict refreshes authoritative inventory and retains the attempted
   assert.equal(testing.screen.getByLabelText(`Current stock on hand for ${validVariant().sku}`).textContent, "5");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
   assert.equal(stock.value, "5", "cancel uses refreshed server inventory");
+});
+
+test("an older inventory refresh cannot replace a stock save completed while it was pending", async () => {
+  const first = validVariant({ id: "variant-conflict", sku: "CONFLICT", onHand: 8 });
+  const second = validVariant({ id: "variant-newer", sku: "NEWER", onHand: 3 });
+  const pendingRefresh = deferred<ReturnType<typeof validVariant>[]>();
+  let reads = 0;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() {
+      reads += 1;
+      return reads === 1 ? [first, second] : pendingRefresh.promise;
+    },
+    async updateVariant(id, input) {
+      if (id === first.id) throw new CatalogueError("Reservation conflict", "CONFLICT", 409);
+      return validVariant({ ...second, onHand: input.onHand ?? second.onHand });
+    },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  await testing.screen.findAllByLabelText("On hand quantity");
+  const stocks = testing.screen.getAllByLabelText("On hand quantity") as HTMLInputElement[];
+  testing.fireEvent.change(stocks[0]!, { target: { value: "7" } });
+  testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save stock" })[0]!);
+  await testing.screen.findByRole("button", { name: "Refreshing…" });
+
+  testing.fireEvent.change(stocks[1]!, { target: { value: "22" } });
+  testing.fireEvent.submit(stocks[1]!.closest("form")!);
+  await testing.screen.findByText("Stock saved.");
+  await testing.act(async () => {
+    pendingRefresh.resolve([first, second]);
+    await pendingRefresh.promise;
+  });
+  assert.equal(testing.screen.getByLabelText("Current stock on hand for NEWER").textContent, "22");
+});
+
+test("a late earlier inventory refresh cannot replace a newer refresh result", async () => {
+  const first = validVariant({ id: "variant-refresh-first", sku: "REFRESH-FIRST", onHand: 8 });
+  const second = validVariant({ id: "variant-refresh-second", sku: "REFRESH-SECOND", onHand: 4 });
+  const olderRefresh = deferred<ReturnType<typeof validVariant>[]>();
+  const newerRefresh = deferred<ReturnType<typeof validVariant>[]>();
+  let reads = 0;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() {
+      reads += 1;
+      if (reads === 1) return [first, second];
+      return reads === 2 ? olderRefresh.promise : newerRefresh.promise;
+    },
+    async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];
+  testing.fireEvent.change(stocks[0]!, { target: { value: "6" } });
+  testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save stock" })[0]!);
+  await testing.screen.findByRole("button", { name: "Refreshing…" });
+  testing.fireEvent.change(stocks[1]!, { target: { value: "2" } });
+  testing.fireEvent.submit(stocks[1]!.closest("form")!);
+  await testing.screen.findAllByRole("button", { name: "Refreshing…" });
+  await testing.act(async () => {
+    newerRefresh.resolve([validVariant({ ...first, onHand: 15 }), validVariant({ ...second, onHand: 20 })]);
+    await newerRefresh.promise;
+  });
+  await testing.act(async () => {
+    olderRefresh.resolve([validVariant({ ...first, onHand: 5 }), validVariant({ ...second, onHand: 3 })]);
+    await olderRefresh.promise;
+  });
+  assert.equal(testing.screen.getByLabelText("Current stock on hand for REFRESH-FIRST").textContent, "15");
+  assert.equal(testing.screen.getByLabelText("Current stock on hand for REFRESH-SECOND").textContent, "20");
 });
 
 test("failed stock save preserves its draft and prevents duplicate submissions", async () => {

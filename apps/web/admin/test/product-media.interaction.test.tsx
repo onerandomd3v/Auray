@@ -4,16 +4,19 @@ import type { CatalogueAdapter } from "../src/catalogue/adapter";
 import { unavailableCatalogueAdapter } from "../src/catalogue/adapter";
 import { CatalogueError } from "../src/catalogue/errors";
 import { ProductMediaEditor } from "../src/catalogue/product-media-editor";
+import { mockCatalogueAdapter } from "../src/catalogue/mock-adapter";
 import type { ProductMedia } from "../src/catalogue/types";
 import { maximumProductImageBytes } from "../src/catalogue/media-validation";
 import { deferred, dom, testing, validProduct } from "./interaction-test-setup";
 
 let nextBlob = 0;
+let nextMediaId = 0;
+const revokedBlobUrls: string[] = [];
 Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => `blob:media-test-${++nextBlob}` });
-Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
+Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: (url: string) => { revokedBlobUrls.push(url); } });
 
 function media(overrides: Partial<ProductMedia> = {}): ProductMedia {
-  return { id: `media-${Math.random()}`, productId: validProduct().id, url: "https://example.test/product.webp", altText: "Olive linen shirt", position: 0, ...overrides };
+  return { id: `media-${++nextMediaId}`, productId: validProduct().id, url: "https://example.test/product.webp", altText: "Olive linen shirt", position: 0, ...overrides };
 }
 
 function imageFile(name = "linen.webp", type = "image/webp", size = 4): File {
@@ -155,13 +158,103 @@ test("failed image removal keeps confirmation open and allows retry", async () =
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Remove image" }));
   let dialog = testing.screen.getByRole("dialog", { name: "Remove this product image?" });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Remove image" }));
-  await testing.screen.findByText("Image changes could not be saved");
+  await testing.screen.findByText("Image could not be removed");
   assert.ok(testing.screen.getByRole("dialog", { name: "Remove this product image?" }), "failed delete keeps its confirmation available");
   dialog = testing.screen.getByRole("dialog", { name: "Remove this product image?" });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Remove image" }));
   await testing.screen.findByText("Image removed.");
   assert.equal(attempts, 2);
   assert.equal(testing.screen.queryByRole("img", { name: "Wine linen dress" }), null);
+});
+
+test("a list request started before upload cannot replace the uploaded image", async () => {
+  const initialRead = deferred<ProductMedia[]>();
+  const saved = media({ id: "uploaded-during-read", url: "https://example.test/new.webp", altText: "New linen shirt" });
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return initialRead.promise; },
+    async uploadProductMedia() { return saved; },
+  };
+  renderMedia(adapter);
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "New linen shirt" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Upload image" }));
+  await testing.screen.findByText("Image uploaded.");
+  await testing.act(async () => {
+    initialRead.resolve([]);
+    await initialRead.promise;
+  });
+  await testing.screen.findByRole("img", { name: "New linen shirt" });
+});
+
+test("alt text typed during a pending save remains as a draft after the submitted value saves", async () => {
+  const pending = deferred<ProductMedia>();
+  const item = media({ id: "alt-pending", altText: "Original shirt" });
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return [item]; },
+    async updateProductMedia(_id, input) { return pending.promise.then(() => ({ ...item, ...input })); },
+  };
+  renderMedia(adapter);
+  await testing.screen.findByRole("img", { name: "Original shirt" });
+  const alt = testing.screen.getByLabelText("Alternative text") as HTMLInputElement;
+  testing.fireEvent.change(alt, { target: { value: "Submitted description" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save text" }));
+  testing.fireEvent.change(alt, { target: { value: "Newer description" } });
+  await testing.act(async () => {
+    pending.resolve(item);
+    await pending.promise;
+  });
+  assert.equal(alt.value, "Newer description");
+  assert.equal(testing.screen.getByRole("img", { name: "Submitted description" }).getAttribute("alt"), "Submitted description");
+  assert.ok(testing.screen.getByRole("button", { name: "Save text" }).hasAttribute("disabled") === false);
+});
+
+test("upload controls cannot overlap a pending reorder and media controls are outside product forms", async () => {
+  const item = media({ id: "move-pending", position: 0 });
+  const other = media({ id: "move-other", position: 1, altText: "Second garment" });
+  const pendingMove = deferred<ProductMedia>();
+  let uploads = 0;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return [item, other]; },
+    async updateProductMedia(id, input) {
+      if (input.position !== undefined) return pendingMove.promise.then(() => ({ ...(id === item.id ? item : other), ...input }));
+      return { ...(id === item.id ? item : other), ...input };
+    },
+    async uploadProductMedia() { uploads += 1; return media({ id: "overlap-upload" }); },
+  };
+  renderMedia(adapter);
+  await testing.screen.findByRole("img", { name: "Olive linen shirt" });
+  const imageInput = testing.screen.getByLabelText("Choose images") as HTMLInputElement;
+  assert.equal(imageInput.closest("form"), null);
+  testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Move image down" })[0]!);
+  testing.fireEvent.change(imageInput, { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "New garment" } });
+  const upload = testing.screen.getByRole("button", { name: "Upload image" });
+  assert.equal(upload.hasAttribute("disabled"), true);
+  testing.fireEvent.click(upload);
+  assert.equal(uploads, 0);
+  await testing.act(async () => {
+    pendingMove.resolve({ ...item, position: 1 });
+    await pendingMove.promise;
+  });
+  await testing.screen.findByText("Image order saved.");
+});
+
+test("mock media URLs remain live and stable across reads and alt updates, then revoke on deletion", async () => {
+  const productId = validProduct().id;
+  const saved = await mockCatalogueAdapter.uploadProductMedia(productId, imageFile(), "Linen garment");
+  const firstRead = await mockCatalogueAdapter.listProductMedia(productId);
+  const secondRead = await mockCatalogueAdapter.listProductMedia(productId);
+  assert.equal(firstRead[0]?.url, saved.url);
+  assert.equal(secondRead[0]?.url, saved.url);
+  assert.equal(revokedBlobUrls.includes(saved.url), false);
+  const updated = await mockCatalogueAdapter.updateProductMedia(saved.id, { altText: "Updated linen garment" });
+  assert.equal(updated.url, saved.url);
+  assert.equal((await mockCatalogueAdapter.listProductMedia(productId))[0]?.url, saved.url);
+  await mockCatalogueAdapter.deleteProductMedia(saved.id);
+  assert.equal(revokedBlobUrls.filter((url) => url === saved.url).length, 1);
 });
 
 test("a pending upload shows loading and an empty alternative-text value is rejected", async () => {

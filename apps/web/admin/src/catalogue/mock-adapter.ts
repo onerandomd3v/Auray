@@ -8,7 +8,6 @@ let nextId = 10;
 const id = () => `90000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`;
 const conflict = (message: string) => new CatalogueError(message, "CONFLICT", 409);
 const mockMedia = new Map<string, ProductMedia[]>();
-const mockMediaFiles = new Map<string, File>();
 
 export const mockCatalogueAdapter: CatalogueAdapter = {
   async listCategories() { return [...mockCategories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)); },
@@ -96,10 +95,7 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
   },
   async listProductMedia(productId: string) {
     await this.getProduct(productId);
-    return (mockMedia.get(productId) ?? []).map((item) => {
-      const file = mockMediaFiles.get(item.id);
-      return file ? { ...item, url: URL.createObjectURL(file) } : item;
-    });
+    return (mockMedia.get(productId) ?? []).map((item) => ({ ...item }));
   },
   async uploadProductMedia(productId: string, file: File, altText: string) {
     await this.getProduct(productId);
@@ -108,7 +104,6 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
       id: id(), productId, url: URL.createObjectURL(file), altText,
       position: items.length,
     };
-    mockMediaFiles.set(media.id, file);
     mockMedia.set(productId, [...items, media]);
     return media;
   },
@@ -128,7 +123,8 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
     for (const [productId, items] of mockMedia) {
       if (!items.some((item) => item.id === mediaId)) continue;
       mockMedia.set(productId, items.filter((item) => item.id !== mediaId).map((item, position) => ({ ...item, position })));
-      mockMediaFiles.delete(mediaId);
+      const removed = items.find((item) => item.id === mediaId);
+      if (removed?.url.startsWith("blob:")) URL.revokeObjectURL(removed.url);
       return;
     }
     throw new CatalogueError("Product image was not found.", "NOT_FOUND", 404);

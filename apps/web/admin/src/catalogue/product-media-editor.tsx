@@ -46,51 +46,45 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
   const [moving, setMoving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ProductMedia | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const requestId = useRef(0);
+  const mutationVersion = useRef(0);
   const nextUploadId = useRef(0);
   const uploadLock = useRef(new SubmissionLock());
   const altLock = useRef(new SubmissionLock());
-  const moveLock = useRef(new SubmissionLock());
-  const deleteLock = useRef(new SubmissionLock());
-  const blobUrls = useRef(new Set<string>());
-
-  const trackUrl = useCallback((url: string) => {
-    if (url.startsWith("blob:")) blobUrls.current.add(url);
-  }, []);
+  const galleryLock = useRef(new SubmissionLock());
+  const previewUrls = useRef(new Set<string>());
 
   const releaseUrl = useCallback((url: string) => {
     if (!url.startsWith("blob:")) return;
     URL.revokeObjectURL(url);
-    blobUrls.current.delete(url);
+    previewUrls.current.delete(url);
   }, []);
 
   const load = useCallback(async () => {
     const currentRequest = ++requestId.current;
+    const startingMutationVersion = mutationVersion.current;
     setLoading(true);
     setLoadError("");
     setMediaError("");
     try {
       const result = await adapter.listProductMedia(productId);
-      if (currentRequest !== requestId.current) {
-        result.forEach((item) => { if (item.url.startsWith("blob:")) URL.revokeObjectURL(item.url); });
-        return;
-      }
-      result.forEach((item) => trackUrl(item.url));
+      if (currentRequest !== requestId.current || startingMutationVersion !== mutationVersion.current) return;
       setMedia([...result].sort((a, b) => a.position - b.position));
     } catch (error) {
       if (currentRequest === requestId.current) setLoadError(mediaMessage(error));
     } finally {
       if (currentRequest === requestId.current) setLoading(false);
     }
-  }, [adapter, productId, trackUrl]);
+  }, [adapter, productId]);
 
   useEffect(() => {
     void load();
     return () => {
       requestId.current += 1;
-      for (const url of blobUrls.current) URL.revokeObjectURL(url);
-      blobUrls.current.clear();
+      for (const url of previewUrls.current) URL.revokeObjectURL(url);
+      previewUrls.current.clear();
     };
   }, [load]);
 
@@ -105,7 +99,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
         continue;
       }
       const previewUrl = URL.createObjectURL(file);
-      trackUrl(previewUrl);
+      previewUrls.current.add(previewUrl);
       nextUploads.push({ id: ++nextUploadId.current, file, previewUrl, altText: "", altError: "", status: "ready", error: "" });
     }
     setUploads((current) => [...current, ...nextUploads]);
@@ -136,13 +130,17 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       return;
     }
     if (!uploadLock.current.tryAcquire()) return;
+    if (!galleryLock.current.tryAcquire()) {
+      uploadLock.current.release();
+      return;
+    }
+    mutationVersion.current += 1;
     setUploadingId(upload.id);
     setNotice("");
     setMediaError("");
     updateUpload(upload.id, { status: "uploading", error: "", altError: "" });
     try {
       const saved = await adapter.uploadProductMedia(productId, upload.file, altText);
-      trackUrl(saved.url);
       setMedia((current) => [...current, saved].sort((a, b) => a.position - b.position));
       setUploads((current) => current.filter((item) => item.id !== upload.id));
       if (saved.url !== upload.previewUrl) releaseUrl(upload.previewUrl);
@@ -151,12 +149,14 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       updateUpload(upload.id, { status: "failed", error: mediaMessage(error) });
     } finally {
       uploadLock.current.release();
+      galleryLock.current.release();
       setUploadingId(null);
     }
   }
 
   async function saveAltText(item: ProductMedia) {
-    const altText = (altDrafts[item.id] ?? item.altText).trim();
+    const submittedText = altDrafts[item.id] ?? item.altText;
+    const altText = submittedText.trim();
     if (!altText) {
       setAltErrors((current) => ({ ...current, [item.id]: "Describe the garment shown in this image." }));
       return;
@@ -171,8 +171,11 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     setNotice("");
     try {
       const saved = await adapter.updateProductMedia(item.id, { altText });
-      setMedia((current) => current.map((row) => row.id === item.id ? saved : row));
-      setAltDrafts((current) => { const next = { ...current }; delete next[item.id]; return next; });
+      setMedia((current) => current.map((row) => row.id === item.id ? { ...saved, url: row.url } : row));
+      setAltDrafts((current) => {
+        if (current[item.id] !== submittedText) return current;
+        const next = { ...current }; delete next[item.id]; return next;
+      });
       setAltErrors((current) => { const next = { ...current }; delete next[item.id]; return next; });
       setNotice("Alternative text saved.");
     } catch (error) {
@@ -184,46 +187,49 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
   }
 
   async function move(item: ProductMedia, direction: -1 | 1) {
-    if (!isMock || !moveLock.current.tryAcquire()) return;
+    if (!isMock || !galleryLock.current.tryAcquire()) return;
     const index = media.findIndex((row) => row.id === item.id);
     const targetIndex = index + direction;
     if (index < 0 || targetIndex < 0 || targetIndex >= media.length) {
-      moveLock.current.release();
+      galleryLock.current.release();
       return;
     }
+    mutationVersion.current += 1;
     setMoving(true);
     setMediaError("");
     setNotice("");
     const next = [...media];
     [next[index], next[targetIndex]] = [next[targetIndex]!, next[index]!];
     try {
-      await Promise.all(next.map((row, position) => adapter.updateProductMedia(row.id, { position })));
-      setMedia(next.map((row, position) => ({ ...row, position })));
+      const reordered = await Promise.all(next.map((row, position) => adapter.updateProductMedia(row.id, { position })));
+      const savedById = new Map(reordered.map((row) => [row.id, row]));
+      setMedia(next.map((row, position) => ({ ...savedById.get(row.id)!, url: row.url, position })));
       setNotice("Image order saved.");
     } catch (error) {
       setMediaError(mediaMessage(error));
       await load();
     } finally {
-      moveLock.current.release();
+      galleryLock.current.release();
       setMoving(false);
     }
   }
 
   async function remove() {
-    if (!pendingDelete || !deleteLock.current.tryAcquire()) return;
+    if (!pendingDelete || !galleryLock.current.tryAcquire()) return;
+    mutationVersion.current += 1;
     setDeleting(true);
     setMediaError("");
+    setDeleteError("");
     setNotice("");
     try {
       await adapter.deleteProductMedia(pendingDelete.id);
-      releaseUrl(pendingDelete.url);
       setMedia((current) => current.filter((item) => item.id !== pendingDelete.id).map((item, position) => ({ ...item, position })));
       setPendingDelete(null);
       setNotice("Image removed.");
     } catch (error) {
-      setMediaError(mediaMessage(error));
+      setDeleteError(mediaMessage(error));
     } finally {
-      deleteLock.current.release();
+      galleryLock.current.release();
       setDeleting(false);
     }
   }
@@ -265,6 +271,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
           id={`upload-alt-${upload.id}`}
           className="mt-1 min-h-12 w-full min-w-0 border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger"
           value={upload.altText}
+          disabled={uploadingId === upload.id}
           maxLength={maximumAltTextLength}
           aria-invalid={Boolean(upload.altError)}
           aria-describedby={upload.altError ? `upload-alt-error-${upload.id}` : undefined}
@@ -273,7 +280,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
         {upload.altError && <p id={`upload-alt-error-${upload.id}`} className="mt-1 text-caption text-danger" role="alert">{upload.altError}</p>}
         {upload.error && <Feedback title="Upload failed">{upload.error}</Feedback>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button type="button" disabled={uploadingId !== null} onClick={() => void uploadFile(upload)}>
+          <Button type="button" disabled={uploadingId !== null || moving || deleting} onClick={() => void uploadFile(upload)}>
             {uploadingId === upload.id && <LoaderCircle aria-hidden="true" className="animate-spin" size={16} />}
             {uploadingId === upload.id ? "Uploading…" : upload.status === "failed" ? <><RotateCcw aria-hidden="true" size={15} />Try again</> : "Upload image"}
           </Button>
@@ -286,7 +293,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       {media.map((item, index) => {
         const altText = altDrafts[item.id] ?? item.altText;
         const altDirty = altText !== item.altText;
-        const busy = savingAltId !== null || moving || deleting;
+        const busy = savingAltId !== null || uploadingId !== null || moving || deleting;
         return <article key={item.id} className="min-w-0 border border-border p-3">
           <Image className="aspect-[4/5] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={1000} height={1250} unoptimized />
           <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
@@ -310,7 +317,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
               <IconButton label="Move image up" disabled={index === 0 || busy} onClick={() => void move(item, -1)}><ArrowUp aria-hidden="true" size={16} /></IconButton>
               <IconButton label="Move image down" disabled={index === media.length - 1 || busy} onClick={() => void move(item, 1)}><ArrowDown aria-hidden="true" size={16} /></IconButton>
             </>}
-            <IconButton label="Remove image" disabled={busy} onClick={() => setPendingDelete(item)}><Trash2 aria-hidden="true" size={16} /></IconButton>
+            <IconButton label="Remove image" disabled={busy} onClick={() => { setDeleteError(""); setPendingDelete(item); }}><Trash2 aria-hidden="true" size={16} /></IconButton>
           </div>
           <p className="sr-only" aria-live="polite">Image {index + 1} of {media.length}</p>
         </article>;
@@ -327,6 +334,8 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       pending={deleting}
       onCancel={() => setPendingDelete(null)}
       onConfirm={() => void remove()}
-    />
+    >
+      {deleteError && <Feedback title="Image could not be removed">{deleteError}</Feedback>}
+    </ConfirmationDialog>
   </div>;
 }
