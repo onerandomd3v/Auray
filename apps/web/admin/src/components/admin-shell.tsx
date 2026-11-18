@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, Menu, Package, Tags, X, type LucideIcon } from "lucide-react";
+import { LayoutDashboard, Menu, Package, ShoppingBag, Tags, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "./button";
@@ -12,6 +12,7 @@ const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
   { label: "Products", href: "/products", icon: Package },
   { label: "Categories", href: "/categories", icon: Tags },
+  { label: "Orders", href: "/orders", icon: ShoppingBag },
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {

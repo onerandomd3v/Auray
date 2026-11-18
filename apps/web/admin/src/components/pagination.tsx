@@ -1,15 +1,16 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "./button";
 
-export function Pagination({ page, busy, canPrevious, canNext, onPrevious, onNext }: {
+export function Pagination({ page, busy, canPrevious, canNext, onPrevious, onNext, label = "Product pages" }: {
   page: number;
   busy: boolean;
   canPrevious: boolean;
   canNext: boolean;
   onPrevious: () => void;
   onNext: () => void;
+  label?: string;
 }) {
-  return <nav className="flex items-center justify-center gap-4 py-6" aria-label="Product pages">
+  return <nav className="flex items-center justify-center gap-4 py-6" aria-label={label}>
     <Button variant="secondary" className="px-3" disabled={!canPrevious || busy} onClick={onPrevious}>
       <ChevronLeft aria-hidden="true" size={16} /> <span>Previous</span>
     </Button>
