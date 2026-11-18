@@ -2196,11 +2196,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
               providerCallStarted();
               await providerGate;
               return { providerRefundId: "rf_payment_integration", status: "pending" as const, chargeId: input.chargeId,
-                reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00", feeBearer: "org" };
+                reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00", currency: "NGN", feeBearer: "org" };
             },
             getRefundStatus: async () => ({ providerRefundId: "rf_payment_integration", status: refundState,
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
-              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", feeBearer: "org" }),
+              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", currency: "NGN", feeBearer: "org" }),
             getRefundByCharge: async () => null,
             normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const, chargeId: "ch_payment_integration" }),
           };

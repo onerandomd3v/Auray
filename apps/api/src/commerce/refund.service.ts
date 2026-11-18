@@ -331,13 +331,19 @@ export class RefundService {
     const saved = await this.transaction(async (client) => {
       const current = await this.findRequest(client, claimed.requestId, true);
       if (!current || current.leaseToken !== token || !current.leaseValid || current.requestStatus === "succeeded") return false;
+      const responseIdentityMatches = refundIdentityMatches(current, accepted);
       await client.query(
         `update refund_attempts set provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
            provider_amount=coalesce($3,provider_amount),refunded_amount=coalesce($4,refunded_amount),provider_fee_amount=coalesce($5,provider_fee_amount),
            provider_fee_bearer=coalesce($6,provider_fee_bearer),failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
          where id=$1 and reconcile_lease_token=$7`,
-        [current.attemptId, accepted.providerRefundId, accepted.requestedAmount ?? accepted.amount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token],
+        [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", accepted.requestedAmount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token],
       );
+      if (!responseIdentityMatches) await this.appendRefundEvent(client, current.requestId, current.attemptId, "provider.refund_acknowledgment_mismatch", "pending", {
+        providerRefundId: accepted.providerRefundId || null, chargeId: accepted.chargeId ?? null, reference: accepted.reference ?? null,
+        requestedAmount: accepted.requestedAmount ?? null, refundedAmount: accepted.refundedAmount ?? null,
+        currency: accepted.currency ?? null, feeAmount: accepted.feeAmount ?? null, feeBearer: accepted.feeBearer ?? null,
+      });
       return true;
     });
     if (saved) await this.reconcile(claimed.requestId, adminId);
@@ -562,7 +568,7 @@ function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: str
 
 function refundIdentityMatches(intent: RefundRecord, result: RefundResult): boolean {
   return result.providerRefundId.length > 0 && result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
-    (result.currency === undefined || result.currency === "NGN");
+    result.currency === "NGN";
 }
 
 function parsePositiveKobo(input: string): bigint {
