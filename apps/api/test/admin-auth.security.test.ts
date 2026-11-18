@@ -230,13 +230,17 @@ test("production startup requires bounded BFF and TOTP encryption keyrings plus 
 
 test("admin authentication routes require the BFF key and a session; auth responses are never cacheable", async (context) => {
   const oldKeys = process.env.ADMIN_BFF_KEYS;
+  const oldOrigin = process.env.ADMIN_AUTH_ORIGIN;
   delete process.env.ADMIN_BFF_KEYS;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.invalid";
   const app = await createApiApplication(AppModule);
   await app.listen(0, "127.0.0.1");
   context.after(async () => {
     await app.close();
     if (oldKeys === undefined) delete process.env.ADMIN_BFF_KEYS;
     else process.env.ADMIN_BFF_KEYS = oldKeys;
+    if (oldOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = oldOrigin;
   });
   const address = app.getHttpServer().address();
   assert.ok(address && typeof address === "object");
@@ -270,6 +274,19 @@ test("admin authentication routes require the BFF key and a session; auth respon
     `the transport key does not grant owner authorization: ${await validKeyButNoSession.text()}`,
   );
   assert.equal(validKeyButNoSession.headers.get("cache-control"), "no-store");
+  const nullRecoveryPassword = await fetch(`${base}/v1/admin/auth/mfa/recovery-enrollment/confirm`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: "https://admin.example.invalid",
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+      "x-auray-client-id": randomBytes(32).toString("base64url"),
+    },
+    body: JSON.stringify({ code: "123456", password: null }),
+  });
+  assert.equal(nullRecoveryPassword.status, 400,
+    "a supplied null password must fail DTO validation before recovery service work");
   const mixedCaseAdminPath = await fetch(`${base}/v1/ADMIN/auth/session`, {
     headers: {
       "x-auray-bff-key-id": "current",

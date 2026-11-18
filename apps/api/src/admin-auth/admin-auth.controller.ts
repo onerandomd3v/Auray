@@ -14,7 +14,7 @@ import {
   MaxLength,
   MinLength,
   Matches,
-  IsOptional,
+  ValidateIf,
 } from "class-validator";
 import { AdminAuthService, type AuthRequest } from "./admin-auth.service.js";
 import { AdminBffGuard } from "./admin-bff.guard.js";
@@ -33,7 +33,8 @@ class RecoveryDto {
 }
 class RecoveryEnrollmentDto {
   @IsString() @Matches(/^\d{6}$/) code!: string;
-  @IsOptional() @IsString() @MinLength(12) @MaxLength(256) password?: string;
+  @ValidateIf((_body, value) => value !== undefined)
+  @IsString() @MinLength(12) @MaxLength(256) password?: string;
 }
 class RecoveryRotationDto {
   @IsString() @Matches(/^\d{6}$/) code!: string;
