@@ -2186,7 +2186,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
               requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00" }),
             getRefundByCharge: async () => null,
-            normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const }),
+            normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const, chargeId: "ch_payment_integration" }),
           };
           const refunds = new RefundService(pool, refundGateway as never);
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
@@ -2196,6 +2196,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const replayRefund = await refunds.create(input);
           assert.equal((replayRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1, "a concurrent same-key replay cannot dispatch another provider refund");
+           const refundWebhook = Buffer.from(JSON.stringify({ type: "refund.paid", id: "evt_refund_test" }));
+           assert.deepEqual(await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined), { received: true });
+           assert.deepEqual(await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined), { received: true },
+             "a duplicate signed refund event is acknowledged without duplicating its evidence");
+           assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.count), 1,
+             "an early refund event is matched by charge ID before Bachs returns the refund ID");
+           assert.equal(Number((await pool.query("select count(*)::int as count from refund_events where provider_event_id='evt_refund_test'")).rows[0]!.count), 1,
+             "the signed refund event is separately persisted as refund evidence");
           releaseProviderCall();
           const createdRefund = await firstRefund;
           assert.equal((createdRefund as { status: string }).status, "pending");

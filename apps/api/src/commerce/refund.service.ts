@@ -211,16 +211,17 @@ export class RefundService {
     const eventRow = await this.transaction(async (client) => {
       const match = (await client.query<{ requestId: string; attemptId: string; status: RefundStatus }>(
         `select rr.id as "requestId",ra.id as "attemptId",rr.status from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id
-         where ra.provider='bachs' and (($1::text is not null and ra.provider_refund_id=$1) or ($2::text is not null and ra.provider_reference=$2))
+         where ra.provider='bachs' and (($1::text is not null and ra.provider_refund_id=$1) or ($2::text is not null and ra.provider_reference=$2)
+           or ($3::varchar is not null and ra.provider_charge_id=$3))
          order by rr.requested_at desc limit 1 for update of rr,ra`,
-        [event.providerRefundId ?? null, event.reference ?? null],
+        [event.providerRefundId ?? null, event.reference ?? null, event.chargeId ?? null],
       )).rows[0];
       const attempt = match ? await this.findRequest(client, match.requestId, true) : null;
       await client.query(
         `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
-           provider_charge_id,provider_order_reference,processing_status)
-         values ('bachs',$1,$2,$3,clock_timestamp(),$4,$5,'received') on conflict (provider,provider_event_id) do nothing`,
-        [event.eventId, event.type, bodyHash, event.chargeId ?? null, event.reference ?? null],
+          provider_charge_id,processing_status)
+         values ('bachs',$1,$2,$3,clock_timestamp(),$4,'received') on conflict (provider,provider_event_id) do nothing`,
+        [event.eventId, event.type, bodyHash, event.chargeId ?? null],
       );
       if (!attempt || !match) return null;
       await client.query(
