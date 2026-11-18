@@ -162,18 +162,24 @@ export class RefundService {
 
   async reconcile(requestId: string, adminId: number | null): Promise<void> {
     const token = randomUUID();
-    const intent = await this.transaction(async (client) => {
+    const claim = await this.transaction(async (client) => {
       const row = await this.findRequest(client, requestId, true);
       if (!row || ["succeeded", "failed", "cancelled"].includes(row.requestStatus)) return null;
+      if (row.requestStatus === "requested" && !row.dispatchedAt) return { kind: "dispatch" as const, row };
       const claim = await client.query(
         `update refund_attempts set reconcile_lease_token=$2,reconcile_lease_until=clock_timestamp()+($3::int*interval '1 second')
          where id=$1 and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
         [row.attemptId, token, REFUND_LEASE_SECONDS],
       );
       if ((claim.rowCount ?? 0) !== 1) return null;
-      return { ...row, leaseToken: token, leaseValid: true };
+      return { kind: "reconcile" as const, intent: { ...row, leaseToken: token, leaseValid: true } };
     });
-    if (!intent) return;
+    if (!claim) return;
+    if (claim.kind === "dispatch") {
+      await this.dispatch(claim.row, adminId);
+      return;
+    }
+    const intent = claim.intent;
     if (intent.providerScopeHash !== this.currentProviderScope()) {
       await this.finishAmbiguous(intent, "refund_provider_scope_changed", adminId);
       return;
@@ -257,7 +263,12 @@ export class RefundService {
       providerPayment = await this.gateway.getPayment(claimed.chargeId);
       providerCheckout = await this.gateway.getCheckoutSession(claimed.sessionId);
     } catch (error) {
-      await this.finishAmbiguous(claimed, error instanceof ProviderError ? error.kind : "provider_payment_inquiry_failed", adminId);
+      const reason = error instanceof ProviderError ? error.kind : "provider_payment_inquiry_failed";
+      if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
+        await this.failUnsent(claimed, reason, adminId);
+      } else {
+        await this.retryPreflight(claimed, reason, adminId);
+      }
       return;
     }
     if (!providerEvidenceMatches(claimed, providerPayment, providerCheckout)) {
@@ -380,6 +391,26 @@ export class RefundService {
 
   private async failUnsent(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
     await this.finishFailed(intent, reason, adminId, false);
+  }
+
+  private async retryPreflight(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
+    await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || current.dispatchedAt) return;
+      await client.query(
+        `update refund_attempts set failure_code=$2,reconcile_lease_token=null,reconcile_lease_until=null
+         where id=$1 and status='requested' and dispatched_at is null and reconcile_lease_token=$3`,
+        [current.attemptId, safeCode(reason), intent.leaseToken],
+      );
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.preflight_retryable", "requested", {
+        failureCode: safeCode(reason), dispatched: false,
+      });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.preflight_retryable','refund_request',$2,$3::jsonb)`,
+        [adminId, current.requestId, JSON.stringify({ failureCode: safeCode(reason), dispatched: false })],
+      );
+    });
   }
 
   private async failAfterDefiniteRejection(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {

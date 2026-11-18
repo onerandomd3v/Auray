@@ -2172,8 +2172,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const providerGate = new Promise<void>((resolve) => { releaseProviderCall = resolve; });
           const providerStarted = new Promise<void>((resolve) => { providerCallStarted = resolve; });
           let acceptedIdentity: { chargeId: string; reference: string } | undefined;
+           let failRefundPreflightOnce = true;
           const refundGateway = {
             ...gateway,
+             getPayment: async () => {
+               if (failRefundPreflightOnce) {
+                 failRefundPreflightOnce = false;
+                 throw new ProviderError("Bachs", "ambiguous", true);
+               }
+               return gateway.getPayment();
+             },
             initiateRefund: async (input: { chargeId: string; reference: string }) => {
               providerRefundCalls += 1;
               acceptedIdentity = input;
@@ -2191,6 +2199,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const refunds = new RefundService(pool, refundGateway as never);
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
           const input = { paymentAttemptId, amountKobo: "10000", idempotencyKey, reason: "owner approved product refund", confirmed: true, adminId: 1 };
+           const retryablePreflight = await refunds.create(input);
+           assert.equal((retryablePreflight as { status: string }).status, "requested",
+             "a transient eligibility inquiry failure remains retryable while the refund is undispatched");
+           assert.equal(providerRefundCalls, 0, "a failed preflight never calls the refund endpoint");
+           const persistedPreflight = await pool.query(
+             "select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1) and status='requested' and dispatched_at is null",
+             [idempotencyKey],
+           );
+           assert.equal(Number(persistedPreflight.rows[0]!.count), 1, "retryable preflight evidence preserves an undispatched request");
           const firstRefund = refunds.create(input);
           await providerStarted;
           const replayRefund = await refunds.create(input);
