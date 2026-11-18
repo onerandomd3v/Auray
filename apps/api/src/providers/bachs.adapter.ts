@@ -124,8 +124,11 @@ export class BachsPaymentGateway implements PaymentGateway {
   async getRefundByCharge(chargeId: string): Promise<RefundResult | null> {
     const result = await this.call(`/v1/refunds/by-charge/${encodeURIComponent(requireIdentifier(chargeId))}`, { method: "GET" }, true);
     if (!result) return null;
-    const refund = record(result.refund) ?? result;
-    if (result.refund === null || result.refund === undefined && !string(refund.refund_id)) return null;
+    const wrappedRefund = Object.prototype.hasOwnProperty.call(result, "refund");
+    const refund = wrappedRefund ? record(result.refund) : result;
+    if (!refund || !string(refund.refund_id) || !string(refund.charge_id) || !string(refund.reference) || !string(refund.status)) {
+      throw new ProviderError("Bachs", "terminal", false, "INVALID_REFUND_RESPONSE");
+    }
     return refundResult(refund);
   }
 
@@ -185,6 +188,7 @@ function refundResult(value: JsonRecord): RefundResult {
     chargeId: string(value.charge_id), reference: string(value.reference), requestedAmount, refundedAmount,
     refundedAmountPresent: Object.prototype.hasOwnProperty.call(value, "refunded_amount"),
     amount: refundedAmount ?? requestedAmount ?? null, currency: string(value.currency),
+    currencyPresent: Object.prototype.hasOwnProperty.call(value, "currency"),
     feeAmount: string(value.refund_fee_amount), feeBearer: string(value.fee_bearer),
   };
 }

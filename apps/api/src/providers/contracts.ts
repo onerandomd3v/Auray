@@ -60,6 +60,7 @@ export interface RefundResult {
   refundedAmountPresent?: boolean;
   amount: string | null;
   currency?: string;
+  currencyPresent?: boolean;
   feeAmount?: string | null;
   feeBearer?: string | null;
 }

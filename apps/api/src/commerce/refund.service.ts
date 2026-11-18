@@ -48,6 +48,7 @@ interface RefundRecord {
   providerMerchantId: string | null;
   providerEnvironment: string | null;
   providerFeeBearer: string | null;
+  dispatchFeeBearer: "org" | "customer" | null;
   reason: string | null;
   attemptId: string;
   providerReference: string;
@@ -235,28 +236,30 @@ export class RefundService {
           : null;
     } catch (error) {
       await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "provider_inquiry_failed", adminId);
-      return true;
+      return false;
     }
     if (!result) {
       if (!intent.providerRefundId && intent.dispatchedAt && Date.now() - intent.dispatchedAt.getTime() < BachsRefundIdempotencyWindowMs) {
-        await this.recoverDispatchWithProviderIdempotency(intent, adminId);
-        return true;
+        return this.recoverDispatchWithProviderIdempotency(intent, adminId);
       }
       await this.finishAmbiguous(intent, "refund_lookup_inconclusive", adminId);
-      return true;
+      return false;
     }
     if (!refundIdentityMatches(intent, result)) {
-      await this.finishAmbiguous(intent, "provider_refund_mismatch", adminId, result);
-      return true;
+      return this.finishAmbiguous(intent, "provider_refund_mismatch", adminId, result);
     }
-    await this.applyProviderResult(intent, result, adminId);
-    return true;
+    return this.applyProviderResult(intent, result, adminId);
   }
 
-  private async recoverDispatchWithProviderIdempotency(intent: RefundRecord, adminId: number | null): Promise<void> {
-    await this.transaction(async (client) => {
+  private async recoverDispatchWithProviderIdempotency(intent: RefundRecord, adminId: number | null): Promise<boolean> {
+    const writeScopeMatches = intent.providerScopeHash === this.currentProviderScope() &&
+      intent.dispatchFeeBearer !== null && intent.dispatchFeeBearer === process.env.BACHS_REFUND_FEE_BEARER;
+    if (!writeScopeMatches) return this.finishAmbiguous(intent, "refund_idempotent_recovery_scope_changed", adminId);
+    const canRecover = await this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
-      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || !current.dispatchedAt || current.providerRefundId) return;
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || !current.dispatchedAt || current.providerRefundId ||
+          current.providerScopeHash !== intent.providerScopeHash || current.dispatchFeeBearer !== intent.dispatchFeeBearer ||
+          ["succeeded", "failed", "cancelled"].includes(current.requestStatus)) return false;
       await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.idempotent_dispatch_recovery_started", "pending", {
         provider: "bachs", providerIdempotencyKey: current.providerIdempotencyKey, dispatchMarkedAt: current.dispatchedAt.toISOString(),
       });
@@ -265,7 +268,9 @@ export class RefundService {
          values ($1,'refund.idempotent_dispatch_recovery_started','refund_request',$2,$3::jsonb)`,
         [adminId, current.requestId, JSON.stringify({ providerIdempotencyKey: current.providerIdempotencyKey })],
       );
+      return true;
     });
+    if (!canRecover) return false;
     let accepted: RefundResult;
     try {
       accepted = await this.gateway.initiateRefund({ chargeId: intent.chargeId, amountKobo: BigInt(intent.requestAmountKobo), currency: "NGN",
@@ -276,13 +281,12 @@ export class RefundService {
       } else {
         await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "provider_recovery_write_ambiguous", adminId);
       }
-      return;
+      return error instanceof ProviderError && error.code === "INSUFFICIENT_BALANCE";
     }
     if (!refundIdentityMatches(intent, accepted)) {
-      await this.finishAmbiguous(intent, "provider_refund_recovery_mismatch", adminId, accepted);
-      return;
+      return this.finishAmbiguous(intent, "provider_refund_recovery_mismatch", adminId, accepted);
     }
-    await this.applyProviderResult(intent, accepted, adminId);
+    return this.applyProviderResult(intent, accepted, adminId);
   }
 
   async receiveWebhook(rawBody: Buffer, signature: string | undefined, timestamp: string | undefined): Promise<{ received: true }> {
@@ -322,6 +326,12 @@ export class RefundService {
       const webhook = insertedEvent.rows[0];
       if (!attempt || !match || webhook?.processingStatus === "processed" || webhook?.processingStatus === "ignored" ||
           (webhook?.processingStatus === "processing" && webhook.attemptedAt && Date.now() - webhook.attemptedAt.getTime() < REFUND_LEASE_SECONDS * 1000)) return null;
+      const lockedIdentityMatches = (!event.providerRefundId || !attempt.providerRefundId || event.providerRefundId === attempt.providerRefundId) &&
+        (!event.reference || event.reference === attempt.providerReference) && (!event.chargeId || event.chargeId === attempt.chargeId);
+      if (!lockedIdentityMatches) {
+        await client.query("update provider_webhook_events set processing_status='ignored',processed_at=clock_timestamp(),failure_code='refund_identity_changed' where id=$1", [webhook.id]);
+        return null;
+      }
       await client.query(
         `insert into refund_events (refund_request_id,refund_attempt_id,event_type,provider_event_id,payload_sha256,signature_verified_at,status,details)
          values ($1,$2,'provider.refund_hint',$3,$4,clock_timestamp(),$5,$6::jsonb) on conflict (provider_event_id) where provider_event_id is not null do nothing`,
@@ -422,7 +432,7 @@ export class RefundService {
       const current = await this.findRequest(client, claimed.requestId, true);
       if (!current || current.requestStatus !== "requested" || current.leaseToken !== token || !current.leaseValid || current.providerScopeHash !== this.currentProviderScope()) return false;
       const update = await client.query(
-        `update refund_attempts set dispatched_at=clock_timestamp(),status='pending',provider_amount=$2,provider_fee_bearer=$5,
+        `update refund_attempts set dispatched_at=clock_timestamp(),status='pending',provider_amount=$2,dispatch_fee_bearer=$5,
            reconcile_lease_until=clock_timestamp()+($4::int*interval '1 second')
          where id=$1 and status='requested' and dispatched_at is null and reconcile_lease_token=$3 and reconcile_lease_until>clock_timestamp() returning id`,
         [current.attemptId, current.requestedAmount, token, REFUND_LEASE_SECONDS, process.env.BACHS_REFUND_FEE_BEARER],
@@ -472,12 +482,17 @@ export class RefundService {
         requestedAmount: accepted.requestedAmount ?? null, refundedAmount: accepted.refundedAmount ?? null,
         currency: accepted.currency ?? null, feeAmount: accepted.feeAmount ?? null, feeBearer: accepted.feeBearer ?? null,
       });
+      if (responseIdentityMatches && accepted.feeBearer && current.dispatchFeeBearer && accepted.feeBearer !== current.dispatchFeeBearer) {
+        await this.appendRefundEvent(client, current.requestId, current.attemptId, "provider.refund_fee_policy_mismatch", "pending", {
+          providerRefundId: accepted.providerRefundId, dispatchedFeeBearer: current.dispatchFeeBearer, reportedFeeBearer: accepted.feeBearer,
+        });
+      }
       return true;
     });
     if (saved) await this.reconcile(claimed.requestId, adminId);
   }
 
-  private async applyProviderResult(intent: RefundRecord, result: RefundResult, adminId: number | null): Promise<void> {
+  private async applyProviderResult(intent: RefundRecord, result: RefundResult, adminId: number | null): Promise<boolean> {
     const requested = parseNgnDecimal(result.requestedAmount);
     const refunded = parseNgnDecimal(result.refundedAmount);
     const fee = parseNgnDecimal(result.feeAmount);
@@ -485,23 +500,24 @@ export class RefundService {
     const failedHasNoPayout = result.refundedAmountPresent === undefined
       ? result.refundedAmount == null || refunded === 0n
       : result.refundedAmountPresent ? result.refundedAmount != null && refunded === 0n : true;
-    const expectedFeeBearer = intent.providerFeeBearer;
-    const successAmountMatches = feeBearer === expectedFeeBearer && feeBearer === "org"
+    const expectedFeeBearer = intent.dispatchFeeBearer;
+    const feePolicyMatches = expectedFeeBearer !== null && feeBearer === expectedFeeBearer;
+    const successAmountMatches = feePolicyMatches && feeBearer === "org"
       ? refunded === BigInt(intent.requestAmountKobo)
-      : feeBearer === expectedFeeBearer && feeBearer === "customer" && fee !== null && fee <= BigInt(intent.requestAmountKobo)
+      : feePolicyMatches && feeBearer === "customer" && fee !== null && fee <= BigInt(intent.requestAmountKobo)
         ? refunded === BigInt(intent.requestAmountKobo) - fee
         : false;
     let next: RefundStatus;
     let failureCode: string | null = null;
     if (result.status === "succeeded" && requested === BigInt(intent.requestAmountKobo) && successAmountMatches) next = "succeeded";
-    else if (result.status === "failed" && failedHasNoPayout && requested === BigInt(intent.requestAmountKobo)) next = "failed";
-    else if (result.status === "pending" && requested === BigInt(intent.requestAmountKobo)) next = "pending";
+    else if (result.status === "failed" && feePolicyMatches && failedHasNoPayout && requested === BigInt(intent.requestAmountKobo)) next = "failed";
+    else if (result.status === "pending" && feePolicyMatches && requested === BigInt(intent.requestAmountKobo)) next = "pending";
     else { next = "ambiguous"; failureCode = "provider_refund_amount_or_status_mismatch"; }
-    await this.transaction(async (client) => {
+    return this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
-      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return;
-      if (current.requestStatus === "succeeded") return;
-      if (current.requestStatus === "failed" && next !== "failed") return;
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return false;
+      if (current.requestStatus === "succeeded") return true;
+      if (current.requestStatus === "failed" && next !== "failed") return false;
       await client.query(
         `update refund_attempts set status=$2,provider_refund_id=coalesce(nullif($3,''),provider_refund_id),
            provider_amount=coalesce($4,provider_amount),refunded_amount=coalesce($5,refunded_amount),provider_currency=coalesce($9,provider_currency),
@@ -523,17 +539,19 @@ export class RefundService {
         [adminId, `refund.${next}`, current.requestId, JSON.stringify({ providerRefundId: result.providerRefundId || null,
           amountKobo: current.requestAmountKobo, refundedAmount: result.refundedAmount ?? null, currency: "NGN", failureCode })],
       );
+      return true;
     });
   }
 
-  private async finishAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<void> {
-    await this.setAttemptAmbiguous(intent, reason, adminId, result);
+  private async finishAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<boolean> {
+    return this.setAttemptAmbiguous(intent, reason, adminId, result);
   }
 
-  private async setAttemptAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<void> {
-    await this.transaction(async (client) => {
+  private async setAttemptAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<boolean> {
+    return this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
-      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || current.requestStatus === "succeeded") return;
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return false;
+      if (["succeeded", "failed", "cancelled"].includes(current.requestStatus)) return true;
       const trustedRefundId = result && refundIdentityMatches(current, result) ? result.providerRefundId : "";
       await client.query(
         `update refund_attempts set status='ambiguous',provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
@@ -551,6 +569,7 @@ export class RefundService {
          values ($1,'refund.outcome_ambiguous','refund_request',$2,$3::jsonb)`,
         [adminId, current.requestId, JSON.stringify({ failureCode: safeCode(reason) })],
       );
+      return true;
     });
   }
 
@@ -627,7 +646,8 @@ export class RefundService {
               rr.provider_scope_hash as "providerScopeHash",rr.provider_merchant_id as "providerMerchantId",
               rr.provider_environment as "providerEnvironment",rr.reason,ra.id as "attemptId",ra.provider_reference as "providerReference",
               ra.provider_idempotency_key as "providerIdempotencyKey",ra.provider_refund_id as "providerRefundId",
-              ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.provider_fee_bearer as "providerFeeBearer",ra.dispatched_at as "dispatchedAt",
+              ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.provider_fee_bearer as "providerFeeBearer",
+              ra.dispatch_fee_bearer as "dispatchFeeBearer",ra.dispatched_at as "dispatchedAt",
               ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
        from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id
         join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra" : ""}`,
@@ -704,7 +724,7 @@ function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: str
 
 function refundIdentityMatches(intent: RefundRecord, result: RefundResult): boolean {
   return result.providerRefundId.length > 0 && result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
-    (result.currency === "NGN" || (result.currency === undefined && intent.paymentCurrency === "NGN"));
+    (result.currency === "NGN" || (result.currency === undefined && result.currencyPresent !== true && intent.paymentCurrency === "NGN"));
 }
 
 function parsePositiveKobo(input: string): bigint {

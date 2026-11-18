@@ -206,6 +206,7 @@ test("Bachs refund requests carry stable idempotency and retain provider identit
   assert.equal(created.refundedAmount, "0.00");
   assert.equal(created.refundedAmountPresent, true);
   assert.equal(created.currency, undefined, "the adapter does not invent a provider-reported currency");
+  assert.equal(created.currencyPresent, false, "a genuinely omitted currency remains distinguishable from an invalid explicit value");
   assert.equal(created.feeAmount, "1.00");
   assert.equal(created.feeBearer, "org");
   assert.equal(new Headers(calls[0]?.init?.headers).get("Idempotency-Key"), "auray-refund-stable-123");
@@ -238,6 +239,16 @@ test("Bachs refund recovery reads by charge and normalizes signed refund event i
   assert.equal(recovered?.requestedAmount, "12.34");
   assert.equal(recovered?.refundedAmount, "12.34");
   assert.equal(recovered?.currency, undefined);
+  assert.equal(recovered?.currencyPresent, false);
+  const malformedSuccess = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({}));
+  await assert.rejects(() => malformedSuccess.getRefundByCharge("ch_malformed"),
+    (error: unknown) => error instanceof ProviderError && error.code === "INVALID_REFUND_RESPONSE",
+    "only an HTTP 404 is treated as a confirmed by-charge miss");
+  const emptyCurrency = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ refund_id: "rf_empty_currency",
+    charge_id: "ch_found", reference: "AUR-REF-FOUND", status: "success", currency: "" }));
+  const invalidCurrency = await emptyCurrency.getRefundStatus("rf_empty_currency");
+  assert.equal(invalidCurrency.currency, undefined);
+  assert.equal(invalidCurrency.currencyPresent, true, "an explicitly present empty currency is not normalized as omission");
   assert.deepEqual(gateway.normalizeRefundEvent({ id: "evt_refund", type: "refund.paid", data: {
     refund_id: "rf_found", charge_id: "ch_found", reference: "AUR-REF-FOUND", requested_amount: "12.34", refunded_amount: "12.34",
     refund_fee_amount: "0.00", fee_bearer: "org",
