@@ -1,6 +1,7 @@
-import { Body, Controller, Get, Inject, Param, Post, Put, Query, Req, UnprocessableEntityException, ValidationPipe } from "@nestjs/common";
+import { Body, Controller, Get, Inject, Param, Post, Put, Query, Req, UnprocessableEntityException, ValidationPipe, type Type } from "@nestjs/common";
 import { Equals, IsInt, IsString, IsUUID, MaxLength, Min, MinLength, ValidateIf } from "class-validator";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
+import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { PolicyService } from "./policy.service.js";
 
 class SaveDraftDto {
@@ -13,6 +14,18 @@ class PublishDraftDto {
   @IsInt() @Min(1) expectedRevision!: number;
   @IsUUID() expectedActiveVersionId!: string;
   @Equals(true) confirm!: true;
+}
+
+function policyBody(expectedType: Type<unknown>): ValidationPipe {
+  return new ValidationPipe({
+    expectedType,
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    forbidUnknownValues: true,
+    transformOptions: { enableImplicitConversion: false },
+    exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
+  });
 }
 
 @Controller("admin/policies")
@@ -29,7 +42,7 @@ export class AdminPolicyController {
 
   @Put("draft")
   async saveDraft(
-    @Body(new ValidationPipe({ expectedType: SaveDraftDto })) body: SaveDraftDto,
+    @Body(policyBody(SaveDraftDto)) body: SaveDraftDto,
     @Req() request: AuthRequest,
   ) {
     const actor = await this.auth.authenticate(request);
@@ -43,7 +56,7 @@ export class AdminPolicyController {
 
   @Post("publish")
   async publish(
-    @Body(new ValidationPipe({ expectedType: PublishDraftDto })) body: PublishDraftDto,
+    @Body(policyBody(PublishDraftDto)) body: PublishDraftDto,
     @Req() request: AuthRequest,
   ) {
     const actor = await this.auth.authenticate(request);
@@ -52,7 +65,7 @@ export class AdminPolicyController {
 
   @Get("history")
   async history(@Query("beforeVersion") beforeVersion?: string) {
-    if (beforeVersion !== undefined && !/^[1-9]\d{0,8}$/.test(beforeVersion))
+    if (beforeVersion !== undefined && (!/^[1-9]\d{0,15}$/.test(beforeVersion) || !Number.isSafeInteger(Number(beforeVersion))))
       throw new UnprocessableEntityException({ code: "POLICY_HISTORY_CURSOR_INVALID" });
     return { data: await this.policies.history(beforeVersion === undefined ? undefined : Number(beforeVersion)) };
   }

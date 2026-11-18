@@ -26,11 +26,13 @@ All paths below are under `/v1/admin/policies` and require the COD-385 BFF key p
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /draft` | none | `{data: PolicyDraft | null}` |
+| `GET /draft` | none | `{data: PolicyDraft \| null}` |
 | `PUT /draft` | `{content, expectedRevision}` | `{data: PolicyDraft}`; use `null` only to create the first draft, then supply the last seen integer revision |
 | `GET /draft/preview` | none | `{data: PolicyDraft}`; render saved text with escaped HTML and no executable Markdown/HTML |
 | `POST /publish` | `{expectedRevision, expectedActiveVersionId, confirm: true}` | `{data: PublishedPolicy}` after one atomic publication |
-| `GET /history?beforeVersion=N` | optional positive integer cursor | `{data: PublishedPolicy[]}` newest first, at most 50 rows |
+| `GET /history?beforeVersion=N` | optional positive safe-integer cursor | `{data: PublishedPolicy[]}` newest first, at most 50 rows |
 | `GET /history/:versionId` | published UUID | `{data: PublishedPolicy}` |
 
 `PolicyDraft` has `content`, monotonic `revision`, `updatedAt` and `updatedBy`. `PublishedPolicy` has `versionId`, integer `version`, `publishedAt` and `content`. Drafts and history are private; the existing public `GET /v1/policies/current` reads only the published active pointer. A stale draft revision, stale active version, or unchanged content returns 409 and cannot create a duplicate version. After publication the draft revision advances, so a tab that still holds the old revision must reload. The admin must show the saved draft preview and explicit confirmation before calling publish. Published history is immutable at the database level. The server derives the publisher from the validated session and revalidates that session inside the publication transaction.
+
+Draft content is limited to 100,000 JavaScript string units. `PUT /draft` accepts JSON bodies up to 640 KiB so escaped Unicode and control characters within that content limit can reach validation; other JSON routes keep Nest's default 100 KiB bound. The history cursor is a positive safe integer, and a cursor above the latest version simply returns the newest page.

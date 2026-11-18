@@ -132,7 +132,7 @@ export class PolicyService {
       throw new UnprocessableEntityException({ code: "POLICY_HISTORY_CURSOR_INVALID" });
     return this.query<PublishedPolicy>(this.databaseOrThrow(),
       `select id as "versionId", version_number as "version", published_at as "publishedAt", content
-       from policy_versions where ($1::integer is null or version_number < $1)
+       from policy_versions where ($1::bigint is null or version_number < $1)
        order by version_number desc limit 50`, [beforeVersion ?? null]);
   }
 

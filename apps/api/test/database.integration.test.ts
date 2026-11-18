@@ -3024,14 +3024,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(preview.status, 200);
       assert.equal(((await preview.json()) as { data: { content: string } }).data.content, "Private draft text");
       assert.equal((await policyService.current()).versionId, activeBefore.versionId);
-      assert.notEqual((await (await fetch(`${base}/policies/current`)).text()).includes("Private draft text"), true,
-        "the public policy endpoint never exposes a private draft");
+      const publicPolicyResponse = await fetch(`${base}/policies/current`);
+      assert.equal(publicPolicyResponse.status, 200);
+      const publicPolicy = (await publicPolicyResponse.json()) as { data: { versionId: string; content: string } };
+      assert.equal(publicPolicy.data.versionId, activeBefore.versionId);
+      assert.equal(publicPolicy.data.content, activeBefore.content);
+      assert.equal(publicPolicy.data.content.includes("Private draft text"), false,
+        "the public policy endpoint serves only the active published text");
       assert.equal((await send("/admin/policies/draft", "PUT", { content: "Stale edit", expectedRevision: null })).status, 409);
       const saved = await send("/admin/policies/draft", "PUT", { content: "Policy version from owner", expectedRevision: 1 });
       assert.equal(saved.status, 200);
       assert.equal(((await saved.json()) as { data: { revision: number } }).data.revision, 2);
-      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId })).status, 400,
+      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId })).status, 422,
         "publication requires an explicit confirmation flag");
+      const unknownDraftField = await send("/admin/policies/draft", "PUT", { content: "Unknown field", expectedRevision: 2, actorAdminId: 1 });
+      assert.equal(unknownDraftField.status, 422,
+        "the explicit policy DTO pipe rejects unknown fields in tsx and built code");
+      assert.equal((await unknownDraftField.json() as { code: string }).code, "VALIDATION_FAILED");
       assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 1, expectedActiveVersionId: activeBefore.versionId, confirm: true })).status, 409);
       assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: randomUUID(), confirm: true })).status, 409);
       const publishedResponse = await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId, confirm: true });
@@ -3075,6 +3084,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(olderPage.status, 200);
       assert.equal(((await olderPage.json()) as { data: { version: number }[] }).data[0]!.version, activeBefore.version,
         "history cursor returns earlier versions in descending order");
+      assert.equal((await send("/admin/policies/history?beforeVersion=1000000000")).status, 200,
+        "the HTTP cursor accepts the documented safe-integer range");
+      assert.equal((await send("/admin/policies/history?beforeVersion=9007199254740992")).status, 422);
+      await assert.rejects(policyService.history(9007199254740992),
+        (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 422);
       assert.deepEqual({
         activeId: (await policyService.current()).versionId,
         draftRevision: (await policyService.draft())!.revision,
@@ -3151,6 +3165,22 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         expectedHistory.map((row) => [row.id, row.version_number]),
         "cursor pages preserve descending order with no missing or duplicate published versions");
       assert.equal(new Set(allPages.map((row) => row.versionId)).size, expectedHistory.length);
+      const unicodeDraft = await send("/admin/policies/draft", "PUT", {
+        content: "é".repeat(60_000), expectedRevision: 6,
+      });
+      assert.equal(unicodeDraft.status, 200, "a valid Unicode draft fits the bounded JSON parser");
+      assert.equal(((await unicodeDraft.json()) as { data: { revision: number } }).data.revision, 7);
+      const escapedDraft = await send("/admin/policies/draft", "PUT", {
+        content: "\u0001".repeat(100_000), expectedRevision: 7,
+      });
+      assert.equal(escapedDraft.status, 200, "the full character limit fits even when JSON escaping expands the body");
+      assert.equal(((await escapedDraft.json()) as { data: { revision: number } }).data.revision, 8);
+      assert.equal((await send("/admin/policies/draft", "PUT", {
+        content: "x".repeat(100_001), expectedRevision: 8,
+      })).status, 422, "the DTO still rejects content above 100,000 characters");
+      assert.equal((await send("/admin/policies/publish", "POST", {
+        padding: "x".repeat(120_000),
+      })).status, 413, "unrelated JSON routes retain their smaller request-body limit");
       const credential = await app.get(AdminAuthService).authenticate({ headers, method: "PUT" });
       const draftBeforeRevocation = await policyService.draft();
       const auditBeforeRevocation = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count);
