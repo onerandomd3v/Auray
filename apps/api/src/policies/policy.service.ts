@@ -5,11 +5,13 @@ import {
   InternalServerErrorException,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { sql, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { DATABASE, type Database } from "../database/database.module.js";
+import type { AdminCredential } from "../admin-auth/admin-auth.service.js";
 
 export interface PolicyAcceptanceInput {
   acceptedPolicyVersionId: unknown;
@@ -29,6 +31,13 @@ export interface PublishedPolicy {
   content: string;
 }
 
+export interface PolicyDraft {
+  content: string;
+  revision: number;
+  updatedAt: Date;
+  updatedBy: number | null;
+}
+
 type PolicyRow = PublishedPolicy;
 type AcceptedPolicyRow = PolicyRow & { acceptedAt: string };
 type SqlExecutor = Pick<Database, "execute">;
@@ -39,10 +48,123 @@ export const INITIAL_POLICY_SOURCE_COMMIT = "bb51f71413b67dd90f2331c98768c223bd0
 export const INITIAL_POLICY_CONTENT_SHA256 = "8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b";
 const POLICY_WRITER_ADVISORY_LOCK = 397397;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_POLICY_CONTENT_LENGTH = 100_000;
 
 @Injectable()
 export class PolicyService {
   constructor(@Inject(DATABASE) private readonly database: Database | undefined) {}
+
+  /** Private owner draft. A missing row means no draft has been created yet. */
+  async draft(): Promise<PolicyDraft | null> {
+    const rows = await this.query<PolicyDraft>(this.databaseOrThrow(),
+      `select content, revision, updated_at as "updatedAt", updated_by as "updatedBy"
+       from policy_drafts where id = 1`);
+    return rows[0] ?? null;
+  }
+
+  /** A preview is the saved draft text and revision; the admin renders it safely. */
+  async previewDraft(): Promise<PolicyDraft> {
+    const draft = await this.draft();
+    if (!draft) throw new NotFoundException({ code: "POLICY_DRAFT_NOT_FOUND" });
+    return draft;
+  }
+
+  async saveDraft(content: string, expectedRevision: number | null, actor: AdminCredential): Promise<PolicyDraft> {
+    this.validateDraftInput(content, expectedRevision);
+    return this.databaseOrThrow().transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level read committed`);
+      await this.assertLiveOwnerSession(tx, actor);
+      await this.lockPolicyWriter(tx);
+      const [existing] = await this.query<{ revision: number }>(tx,
+        "select revision from policy_drafts where id = 1 for update");
+      if (existing?.revision !== (expectedRevision ?? undefined))
+        throw new ConflictException({ code: "POLICY_DRAFT_STALE", currentRevision: existing?.revision ?? null });
+      const rows = existing
+        ? await this.query<PolicyDraft>(tx,
+          `update policy_drafts set content=$1, revision=revision+1, updated_by=$2, updated_at=clock_timestamp()
+           where id=1 returning content, revision, updated_at as "updatedAt", updated_by as "updatedBy"`,
+          [content, actor.adminId])
+        : await this.query<PolicyDraft>(tx,
+          `insert into policy_drafts(id, content, revision, updated_by) values (1, $1, 1, $2)
+           returning content, revision, updated_at as "updatedAt", updated_by as "updatedBy"`,
+          [content, actor.adminId]);
+      const saved = rows[0];
+      if (!saved) throw new InternalServerErrorException();
+      await this.query(tx,
+        `insert into audit_events(actor_admin_id, action, entity_type, entity_id, details)
+         values ($1, $2, 'policy_draft', '1', $3::jsonb)`,
+        [actor.adminId, existing ? "policy.draft_updated" : "policy.draft_created",
+          JSON.stringify({ revision: saved.revision, contentSha256: sha256(content) })]);
+      return saved;
+    });
+  }
+
+  async publishDraft(expectedRevision: number, expectedActiveVersionId: string, actor: AdminCredential): Promise<PublishedPolicy> {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
+        typeof expectedActiveVersionId !== "string" || !UUID_PATTERN.test(expectedActiveVersionId))
+      throw new UnprocessableEntityException({ code: "POLICY_PUBLISH_PRECONDITION_INVALID" });
+    return this.databaseOrThrow().transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level read committed`);
+      await this.assertLiveOwnerSession(tx, actor);
+      await this.lockPolicyWriter(tx);
+      const [draft] = await this.query<{ content: string; revision: number }>(tx,
+        "select content, revision from policy_drafts where id=1 for update");
+      if (!draft) throw new ConflictException({ code: "POLICY_DRAFT_NOT_FOUND" });
+      if (draft.revision !== expectedRevision)
+        throw new ConflictException({ code: "POLICY_DRAFT_STALE", currentRevision: draft.revision });
+      const [active] = await this.query<{ policy_version_id: string; content_sha256: string }>(tx,
+        `select a.policy_version_id, p.content_sha256 from active_policy a
+         join policy_versions p on p.id=a.policy_version_id where a.id=1 for update of a`);
+      if (!active) throw new ConflictException({ code: "INITIAL_POLICY_NOT_ACTIVATED" });
+      if (active.policy_version_id !== expectedActiveVersionId.toLowerCase())
+        throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: active.policy_version_id });
+      if (active.content_sha256 === sha256(draft.content))
+        throw new ConflictException({ code: "POLICY_DRAFT_UNCHANGED" });
+      const published = await this.publishVersionInTransaction(tx, draft.content, actor.adminId);
+      await this.query(tx,
+        "update policy_drafts set revision=revision+1, updated_at=clock_timestamp() where id=1");
+      return published;
+    });
+  }
+
+  async history(beforeVersion?: number): Promise<PublishedPolicy[]> {
+    if (beforeVersion !== undefined && (!Number.isSafeInteger(beforeVersion) || beforeVersion < 1))
+      throw new UnprocessableEntityException({ code: "POLICY_HISTORY_CURSOR_INVALID" });
+    return this.query<PublishedPolicy>(this.databaseOrThrow(),
+      `select id as "versionId", version_number as "version", published_at as "publishedAt", content
+       from policy_versions where ($1::integer is null or version_number < $1)
+       order by version_number desc limit 50`, [beforeVersion ?? null]);
+  }
+
+  async version(versionId: string): Promise<PublishedPolicy> {
+    if (!UUID_PATTERN.test(versionId)) throw new UnprocessableEntityException({ code: "POLICY_VERSION_INVALID" });
+    const [version] = await this.query<PublishedPolicy>(this.databaseOrThrow(),
+      `select id as "versionId", version_number as "version", published_at as "publishedAt", content
+       from policy_versions where id=$1`, [versionId.toLowerCase()]);
+    if (!version) throw new NotFoundException({ code: "POLICY_VERSION_NOT_FOUND" });
+    return version;
+  }
+
+  private validateDraftInput(content: string, expectedRevision: number | null): void {
+    if (typeof content !== "string" || content.trim().length === 0 || content.length > MAX_POLICY_CONTENT_LENGTH || content.includes("\0"))
+      throw new UnprocessableEntityException({ code: "POLICY_CONTENT_INVALID" });
+    if (expectedRevision !== null && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1))
+      throw new UnprocessableEntityException({ code: "POLICY_DRAFT_REVISION_INVALID" });
+  }
+
+  /** Locks in the same owner-then-session order as logout and recovery. */
+  private async assertLiveOwnerSession(tx: PolicyTransaction, actor: AdminCredential): Promise<void> {
+    if (actor.adminId !== 1) throw new UnauthorizedException();
+    const [owner] = await this.query<{ credential_version: number }>(tx,
+      `select credential_version from admin_users
+       where id=1 and disabled_at is null and mfa_state='active' for share`);
+    if (!owner) throw new UnauthorizedException();
+    const [session] = await this.query<{ id: string }>(tx,
+      `select id from admin_sessions where id=$1 and admin_user_id=1 and credential_version=$2
+       and csrf_token_hash=$3 and revoked_at is null and expires_at>clock_timestamp() for share`,
+      [actor.sessionId, owner.credential_version, actor.csrfTokenHash]);
+    if (!session) throw new UnauthorizedException();
+  }
 
   /** Publicly readable immutable policy currently selected by the singleton pointer. */
   async current(): Promise<PublishedPolicy> {

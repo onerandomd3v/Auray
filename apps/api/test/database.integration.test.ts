@@ -103,12 +103,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const hashFor = async (name: string) => createHash("sha256").update(await readFile(new URL(`../drizzle/${name}`, import.meta.url))).digest("hex");
     const recoveryMigrationHash = await hashFor("0013_admin_auth_recovery_state.sql");
     const securityMigrationHash = await hashFor("0012_admin_auth_security.sql");
+    const draftRevisionMigrationHash = await hashFor("0014_policy_draft_revision.sql");
     assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
       "the schema migration ledger contains the COD-385 recovery migration");
     const revertRecoveryStateMigration = async () => {
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        // Rewind later migrations too; Drizzle only reapplies versions after its latest ledger entry.
+        await migrationClient.query("alter table policy_drafts drop constraint policy_drafts_revision_positive");
+        await migrationClient.query("alter table policy_drafts drop column revision");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [draftRevisionMigrationHash]);
         await migrationClient.query("drop table admin_mfa_recovery_grants");
         await migrationClient.query("alter table admin_auth_challenges drop constraint admin_auth_challenges_purpose_check");
         await migrationClient.query("alter table admin_auth_challenges add constraint admin_auth_challenges_purpose_check check (purpose in ('enroll','verify'))");
@@ -125,12 +130,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     };
     await revertRecoveryStateMigration();
     await pool.query("truncate admin_auth_challenges, admin_auth_rate_limits, admin_recovery_codes, admin_sessions, admin_users, audit_events cascade");
+    await pool.query("insert into policy_drafts(id,content) values (1,'pre-revision draft')");
     await pool.query("alter table admin_users drop constraint admin_users_single_owner_id");
     await pool.query("insert into admin_users (id,email,password_hash) values (1,'legacy-owner@example.invalid','legacy-hash'),(2,'active-legacy@example.invalid','legacy-hash'),(3,'operator-reset@example.invalid','unknown-password-hash')");
     await pool.query("update admin_users set totp_secret_encrypted='encrypted-key:v1',totp_enabled_at=clock_timestamp() where id=2");
     await pool.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.bootstrap_completed','admin_user','1','{}'),(1,'admin.mfa_recovery_started','admin_auth_challenge','legacy-grant','{}'),(2,'admin.bootstrap_completed','admin_user','2','{}'),(2,'admin.mfa_enrolled','admin_user','2','{}'),(3,'admin.bootstrap_completed','admin_user','3','{}'),(null,'admin.operator_recovery','admin_user','3','{}')");
     await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(2,$3,$4,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(3,$5,$6,1,clock_timestamp(),clock_timestamp()+interval '1 hour')", ["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64), "f".repeat(64)]);
     await migrate(db, { migrationsFolder });
+    assert.equal((await pool.query("select revision from policy_drafts where id=1")).rows[0]!.revision, 1,
+      "the new draft revision migration backfills a populated older draft");
     const migratedOwners = await pool.query<{ id: number; mfa_state: string }>("select id,mfa_state from admin_users order by id");
     assert.deepEqual(migratedOwners.rows.map((owner) => [owner.id, owner.mfa_state]), [[1, "recovery_pending"], [2, "active"], [3, "recovery_pending"]],
       "legacy recovery, active TOTP, and NULL-actor operator reset rows receive safe distinct states");
@@ -2953,5 +2961,272 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await pool.query("drop function if exists cod395_pause_variant_update()");
       }
     });
+  });
+
+  await context.test("owner policy draft and publication lifecycle is authorized, revisioned, and atomic", async () => {
+    const previousEnv = new Map(["DATABASE_URL", "ADMIN_BFF_KEYS", "ADMIN_AUTH_ORIGIN", "ADMIN_AUTH_ENCRYPTION_KEYS", "ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID"]
+      .map((key) => [key, process.env[key]] as const));
+    const bffKey = randomBytes(32).toString("base64url");
+    process.env.DATABASE_URL = connectionString;
+    process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: bffKey });
+    process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.invalid";
+    process.env.ADMIN_AUTH_ENCRYPTION_KEYS = JSON.stringify({ current: randomBytes(32).toString("base64url") });
+    process.env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID = "current";
+    await pool.query("delete from policy_drafts");
+    await pool.query("update admin_users set mfa_state='active', disabled_at=null where id=1");
+    const sessionToken = randomBytes(32).toString("base64url");
+    const csrfToken = randomBytes(32).toString("base64url");
+    const tokenHash = createHash("sha256").update(sessionToken).digest("hex");
+    const csrfHash = createHash("sha256").update(csrfToken).digest("hex");
+    await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,expires_at)
+      values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()+interval '1 hour')`,
+    [tokenHash, csrfHash]);
+    const app = await createApiApplication(AppModule);
+    await app.listen(0, "127.0.0.1");
+    const address = app.getHttpServer().address() as AddressInfo;
+    const base = `http://127.0.0.1:${address.port}/v1`;
+    const headers = {
+      "content-type": "application/json", origin: "https://admin.example.invalid",
+      "x-auray-bff-key-id": "current", "x-auray-bff-key": bffKey,
+      authorization: `Bearer ${sessionToken}`, "x-csrf-token": csrfToken,
+    };
+    const send = (path: string, method = "GET", body?: unknown, overrides: Record<string, string> = {}) =>
+      fetch(`${base}${path}`, { method, headers: { ...headers, ...overrides }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const waitForApiLock = async (pattern: string) => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const waiting = await pool.query<{ count: number }>(
+          `select count(*)::int as count from pg_stat_activity
+           where pid <> pg_backend_pid() and wait_event_type='Lock' and query ilike $1`,
+          [`%${pattern}%`]);
+        if (waiting.rows[0]!.count > 0) return;
+        await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
+      }
+      assert.fail(`timed out waiting for API lock on ${pattern}`);
+    };
+    try {
+      const activeBefore = await policyService.current();
+      const noBff = await send("/admin/policies/draft", "GET", undefined, { "x-auray-bff-key": "invalid" });
+      assert.equal(noBff.status, 401);
+      const noSession = await send("/admin/policies/draft", "GET", undefined, { authorization: "" });
+      assert.equal(noSession.status, 401);
+      const noCsrf = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { "x-csrf-token": "" });
+      assert.equal(noCsrf.status, 403);
+      const wrongOrigin = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { origin: "https://wrong.example.invalid" });
+      assert.equal(wrongOrigin.status, 403);
+      assert.equal((await send("/admin/policies/draft")).status, 200);
+      assert.equal((await send("/admin/policies/draft", "PUT", { content: "invalid\u0000copy", expectedRevision: null })).status, 422,
+        "policy text containing NUL is rejected before PostgreSQL text handling");
+      const created = await send("/admin/policies/draft", "PUT", { content: "Private draft text", expectedRevision: null });
+      assert.equal(created.status, 200, await created.clone().text());
+      assert.equal(((await created.json()) as { data: { revision: number } }).data.revision, 1);
+      const preview = await send("/admin/policies/draft/preview");
+      assert.equal(preview.status, 200);
+      assert.equal(((await preview.json()) as { data: { content: string } }).data.content, "Private draft text");
+      assert.equal((await policyService.current()).versionId, activeBefore.versionId);
+      assert.notEqual((await (await fetch(`${base}/policies/current`)).text()).includes("Private draft text"), true,
+        "the public policy endpoint never exposes a private draft");
+      assert.equal((await send("/admin/policies/draft", "PUT", { content: "Stale edit", expectedRevision: null })).status, 409);
+      const saved = await send("/admin/policies/draft", "PUT", { content: "Policy version from owner", expectedRevision: 1 });
+      assert.equal(saved.status, 200);
+      assert.equal(((await saved.json()) as { data: { revision: number } }).data.revision, 2);
+      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId })).status, 400,
+        "publication requires an explicit confirmation flag");
+      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 1, expectedActiveVersionId: activeBefore.versionId, confirm: true })).status, 409);
+      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: randomUUID(), confirm: true })).status, 409);
+      const publishedResponse = await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId, confirm: true });
+      assert.equal(publishedResponse.status, 201, await publishedResponse.clone().text());
+      const published = ((await publishedResponse.json()) as { data: { versionId: string; version: number } }).data;
+      assert.equal((await policyService.current()).versionId, published.versionId);
+      assert.equal(published.version, activeBefore.version + 1);
+      assert.equal((await policyService.draft())!.revision, 3,
+        "publishing advances the draft revision to invalidate stale tabs");
+      const publishedRow = (await pool.query<{ content: string; published_by: number; content_sha256: string }>(
+        "select content,published_by,content_sha256 from policy_versions where id=$1", [published.versionId])).rows[0]!;
+      assert.equal(publishedRow.content, "Policy version from owner");
+      assert.equal(publishedRow.published_by, adminId,
+        "publisher identity comes from the server-verified owner session");
+      assert.equal(publishedRow.content_sha256, createHash("sha256").update(publishedRow.content).digest("hex"));
+      assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId, confirm: true })).status, 409,
+        "the same draft revision cannot be published twice");
+      const auditCountBeforeUnchanged = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count);
+      const versionCountBeforeUnchanged = Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count);
+      const unchanged = await send("/admin/policies/publish", "POST", { expectedRevision: 3, expectedActiveVersionId: published.versionId, confirm: true });
+      assert.equal(unchanged.status, 409, "the active text cannot be republished as a new version");
+      assert.equal((await policyService.current()).versionId, published.versionId);
+      assert.equal((await policyService.draft())!.revision, 3);
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), versionCountBeforeUnchanged);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), auditCountBeforeUnchanged);
+      const stateBeforeReads = {
+        activeId: (await policyService.current()).versionId,
+        draftRevision: (await policyService.draft())!.revision,
+        versionCount: Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count),
+        auditCount: Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count),
+      };
+      assert.equal((await send("/admin/policies/draft/preview")).status, 200);
+      const historyResponse = await send("/admin/policies/history");
+      assert.equal(historyResponse.status, 200);
+      assert.equal(((await historyResponse.json()) as { data: { versionId: string }[] }).data[0]!.versionId, published.versionId);
+      const oldVersionResponse = await send(`/admin/policies/history/${activeBefore.versionId}`);
+      assert.equal(oldVersionResponse.status, 200);
+      assert.equal(((await oldVersionResponse.json()) as { data: { content: string } }).data.content, activeBefore.content,
+        "historical published text is retrieved exactly");
+      const olderPage = await send(`/admin/policies/history?beforeVersion=${published.version}`);
+      assert.equal(olderPage.status, 200);
+      assert.equal(((await olderPage.json()) as { data: { version: number }[] }).data[0]!.version, activeBefore.version,
+        "history cursor returns earlier versions in descending order");
+      assert.deepEqual({
+        activeId: (await policyService.current()).versionId,
+        draftRevision: (await policyService.draft())!.revision,
+        versionCount: Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count),
+        auditCount: Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count),
+      }, stateBeforeReads, "preview and history reads never publish or mutate draft state");
+      await assert.rejects(pool.query("update policy_versions set content='tampered' where id=$1", [published.versionId]), { code: "55000" });
+      await assert.rejects(pool.query("delete from policy_versions where id=$1", [published.versionId]), { code: "55000" });
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action in ('policy.draft_created','policy.draft_updated')")).rows[0]!.count), 2);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action in ('policy.version_published','policy.version_activated')", [published.versionId])).rows[0]!.count), 2);
+      const pointerActor = (await pool.query<{ activated_by: number }>("select activated_by from active_policy where id=1")).rows[0]!;
+      assert.equal(pointerActor.activated_by, adminId);
+      const publicationAudits = (await pool.query<{ actor_admin_id: number; action: string; details: { version: number; previousVersionId: string; contentSha256: string } }>(
+        "select actor_admin_id,action,details from audit_events where entity_id=$1 and action in ('policy.version_published','policy.version_activated') order by action",
+        [published.versionId])).rows;
+      assert.deepEqual(publicationAudits.map((event) => event.action), ["policy.version_activated", "policy.version_published"]);
+      for (const event of publicationAudits) {
+        assert.equal(event.actor_admin_id, adminId);
+        assert.equal(event.details.version, published.version);
+        assert.equal(event.details.previousVersionId, activeBefore.versionId);
+        assert.equal(event.details.contentSha256, publishedRow.content_sha256);
+      }
+      const next = await send("/admin/policies/draft", "PUT", { content: "Policy after publication", expectedRevision: 3 });
+      assert.equal(next.status, 200);
+      await pool.query(`create or replace function reject_cod407_audit() returns trigger language plpgsql as $$
+        begin if new.action='policy.version_activated' then raise exception 'simulated publication audit failure'; end if; return new; end; $$`);
+      await pool.query("create trigger reject_cod407_audit before insert on audit_events for each row execute function reject_cod407_audit()");
+      try {
+        const failed = await send("/admin/policies/publish", "POST", { expectedRevision: 4, expectedActiveVersionId: published.versionId, confirm: true });
+        assert.equal(failed.status, 500);
+      } finally {
+        await pool.query("drop trigger reject_cod407_audit on audit_events");
+        await pool.query("drop function reject_cod407_audit()");
+      }
+      assert.equal((await policyService.current()).versionId, published.versionId,
+        "audit failure rolls back the published version and active pointer");
+      assert.equal((await policyService.draft())!.revision, 4,
+        "audit failure leaves the draft available for a safe retry");
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where version_number=$1", [published.version + 1])).rows[0]!.count), 0,
+        "audit failure also rolls back the history insert");
+      const concurrent = await Promise.all([
+        send("/admin/policies/publish", "POST", { expectedRevision: 4, expectedActiveVersionId: published.versionId, confirm: true }),
+        send("/admin/policies/publish", "POST", { expectedRevision: 4, expectedActiveVersionId: published.versionId, confirm: true }),
+      ]);
+      assert.deepEqual(concurrent.map((response) => response.status).sort(), [201, 409],
+        "two concurrent publishers create only one new version");
+      const current = await policyService.current();
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where id=$1", [current.versionId])).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action in ('policy.version_published','policy.version_activated')", [current.versionId])).rows[0]!.count), 2);
+      const concurrentEdits = await Promise.all([
+        send("/admin/policies/draft", "PUT", { content: "Concurrent edit A", expectedRevision: 5 }),
+        send("/admin/policies/draft", "PUT", { content: "Concurrent edit B", expectedRevision: 5 }),
+      ]);
+      assert.deepEqual(concurrentEdits.map((response) => response.status).sort(), [200, 409],
+        "only one editor may replace a given draft revision");
+      assert.equal((await policyService.draft())!.revision, 6);
+      const countBeforePagination = Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count);
+      for (let index = 1; index <= 51; index += 1)
+        await db.transaction((tx) => policyService.publishVersionInTransaction(tx, `Pagination policy ${index}`, adminId));
+      const expectedHistory = (await pool.query<{ id: string; version_number: number }>(
+        "select id,version_number from policy_versions order by version_number desc")).rows;
+      assert.equal(expectedHistory.length, countBeforePagination + 51,
+        "the regression fixture publishes 51 distinct new versions");
+      const firstHistoryResponse = await send("/admin/policies/history");
+      assert.equal(firstHistoryResponse.status, 200);
+      const firstPage = ((await firstHistoryResponse.json()) as { data: { versionId: string; version: number }[] }).data;
+      assert.equal(firstPage.length, 50, "history caps a page at exactly 50 rows");
+      const secondHistoryResponse = await send(`/admin/policies/history?beforeVersion=${firstPage.at(-1)!.version}`);
+      assert.equal(secondHistoryResponse.status, 200);
+      const secondPage = ((await secondHistoryResponse.json()) as { data: { versionId: string; version: number }[] }).data;
+      assert.ok(secondPage.length > 0 && secondPage.length < 50, "the cursor continues with the remaining history");
+      const allPages = [...firstPage, ...secondPage];
+      assert.deepEqual(allPages.map((row) => [row.versionId, row.version]),
+        expectedHistory.map((row) => [row.id, row.version_number]),
+        "cursor pages preserve descending order with no missing or duplicate published versions");
+      assert.equal(new Set(allPages.map((row) => row.versionId)).size, expectedHistory.length);
+      const credential = await app.get(AdminAuthService).authenticate({ headers, method: "PUT" });
+      const draftBeforeRevocation = await policyService.draft();
+      const auditBeforeRevocation = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count);
+      const activeBeforeRevocation = await policyService.current();
+      const versionsBeforeRevocation = Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count);
+      const revoker = await pool.connect();
+      let pendingPublication!: Promise<Response>;
+      await revoker.query("begin");
+      try {
+        await revoker.query("select id from admin_users where id=1 for update");
+        pendingPublication = send("/admin/policies/publish", "POST", {
+          expectedRevision: draftBeforeRevocation!.revision,
+          expectedActiveVersionId: activeBeforeRevocation.versionId,
+          confirm: true,
+        });
+        await waitForApiLock("from admin_users%for share");
+        await revoker.query("update admin_sessions set revoked_at=clock_timestamp() where token_hash=$1", [tokenHash]);
+        await revoker.query("commit");
+      } catch (error) {
+        await revoker.query("rollback");
+        throw error;
+      } finally {
+        revoker.release();
+      }
+      assert.equal((await pendingPublication).status, 401,
+        "a publication waiting behind session revocation rechecks authorization inside its transaction");
+      await assert.rejects(policyService.saveDraft("Post-revocation edit", draftBeforeRevocation!.revision, credential),
+        (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 401,
+        "the mutation transaction rechecks a credential authenticated before revocation");
+      assert.deepEqual(await policyService.draft(), draftBeforeRevocation);
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), auditBeforeRevocation);
+      assert.equal((await policyService.current()).versionId, activeBeforeRevocation.versionId);
+      assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), versionsBeforeRevocation);
+      assert.equal((await send("/admin/policies/draft")).status, 401,
+        "a revoked session cannot read private policy drafts");
+
+      const secondSessionToken = randomBytes(32).toString("base64url");
+      const secondCsrfToken = randomBytes(32).toString("base64url");
+      await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,expires_at)
+        values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()+interval '1 hour')`,
+      [createHash("sha256").update(secondSessionToken).digest("hex"), createHash("sha256").update(secondCsrfToken).digest("hex")]);
+      const secondHeaders = { ...headers, authorization: `Bearer ${secondSessionToken}`, "x-csrf-token": secondCsrfToken };
+      const writerLock = await pool.connect();
+      let publicationFirst!: Promise<Response>;
+      let logoutAfterPublication!: Promise<{ ok: true }>;
+      await writerLock.query("begin");
+      try {
+        await writerLock.query("select pg_advisory_xact_lock(397397)");
+        publicationFirst = send("/admin/policies/publish", "POST", {
+          expectedRevision: draftBeforeRevocation!.revision,
+          expectedActiveVersionId: activeBeforeRevocation.versionId,
+          confirm: true,
+        }, secondHeaders);
+        await waitForApiLock("pg_advisory_xact_lock");
+        logoutAfterPublication = app.get(AdminAuthService).logout({ headers: secondHeaders, method: "POST" });
+        await waitForApiLock("from admin_users where id=1 for update");
+        await writerLock.query("commit");
+      } catch (error) {
+        await writerLock.query("rollback");
+        throw error;
+      } finally {
+        writerLock.release();
+      }
+      const publicationFirstResponse = await publicationFirst;
+      assert.equal(publicationFirstResponse.status, 201,
+        "publication already holding session locks commits before a racing logout");
+      assert.deepEqual(await logoutAfterPublication, { ok: true });
+      assert.notEqual((await policyService.current()).versionId, activeBeforeRevocation.versionId);
+      assert.equal((await send("/admin/policies/draft", "GET", undefined, secondHeaders)).status, 401,
+        "the newly logged-out session cannot reuse its owner access");
+    } finally {
+      await app.close();
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });
