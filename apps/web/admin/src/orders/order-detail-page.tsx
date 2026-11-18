@@ -9,11 +9,11 @@ import { Button } from "../components/button";
 import { Input, SelectField } from "../components/form-field";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { PageHeader } from "../components/page-header";
-import { userMessage } from "../catalogue/errors";
 import { useOrdersAdapter } from "./use-orders-adapter";
 import { badgeTone, formatNaira, formatOrderDate, getOrderBadges, statusLabel } from "./presentation";
 import type { GuestDetailsCorrection, OrderRecord } from "./types";
 import type { OrdersAdapter } from "./adapter";
+import { orderApiErrorMessage } from "./errors";
 
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type FormValues = { name: string; email: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; reasonCode: string };
@@ -33,19 +33,53 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
+  const currentReference = useRef(reference);
+  currentReference.current = reference;
+  const loadedReference = useRef<string | null>(null);
+  const readSequence = useRef(0);
+  const correctionSequence = useRef(0);
 
   const load = useCallback(async () => {
     if (!adapter) return;
+    const requestId = ++readSequence.current;
+    const requestReference = reference;
+    correctionSequence.current += 1;
+    lock.current = false;
+    loadedReference.current = null;
+    setOrder(null);
+    setDialogOpen(false);
+    setValues(emptyValues());
+    setValidation("");
+    setSaveError("");
+    setNotice("");
+    setSaving(false);
     setLoading(true); setError(null);
-    try { setOrder(await adapter.getOrder(reference)); }
-    catch (reason) { setError(reason); }
-    finally { setLoading(false); }
+    try {
+      const result = await adapter.getOrder(requestReference);
+      if (requestId !== readSequence.current || currentReference.current !== requestReference) return;
+      loadedReference.current = requestReference;
+      setOrder(result);
+    } catch (reason) {
+      if (requestId !== readSequence.current || currentReference.current !== requestReference) return;
+      setError(reason);
+    } finally {
+      if (requestId === readSequence.current && currentReference.current === requestReference) setLoading(false);
+    }
   }, [adapter, reference, retry]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => {
+      readSequence.current += 1;
+      correctionSequence.current += 1;
+      lock.current = false;
+    };
+  }, [load]);
+
+  const displayedOrder = loadedReference.current === reference && !loading && error === null ? order : null;
 
   function openCorrection() {
-    if (!order) return;
-    setValues({ name: order.customer.name, email: order.customer.email, phone: order.customer.phone, line1: order.deliveryAddress.line1, line2: order.deliveryAddress.line2 ?? "", city: order.deliveryAddress.city, state: order.deliveryAddress.state, postalCode: order.deliveryAddress.postalCode ?? "", country: order.deliveryAddress.country, reasonCode: "" });
+    if (!displayedOrder || loading || error !== null || saving) return;
+    setValues({ name: displayedOrder.customer.name, email: displayedOrder.customer.email, phone: displayedOrder.customer.phone, line1: displayedOrder.deliveryAddress.line1, line2: displayedOrder.deliveryAddress.line2 ?? "", city: displayedOrder.deliveryAddress.city, state: displayedOrder.deliveryAddress.state, postalCode: displayedOrder.deliveryAddress.postalCode ?? "", country: displayedOrder.deliveryAddress.country, reasonCode: "" });
     setValidation(""); setSaveError(""); setDialogOpen(true);
   }
 
@@ -53,9 +87,11 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
 
   async function saveCorrection(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (!adapter || !order || lock.current) return;
+    if (!adapter || !displayedOrder || loading || error !== null || saving || lock.current) return;
     const issue = validate(values);
     if (issue) { setValidation(issue); return; }
+    const correctionReference = reference;
+    const requestId = ++correctionSequence.current;
     lock.current = true; setSaving(true); setSaveError(""); setNotice("");
     const correction: GuestDetailsCorrection = {
       customer: { name: values.name.trim(), email: values.email.trim(), phone: values.phone.trim() },
@@ -63,49 +99,57 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
       reasonCode: values.reasonCode,
     };
     try {
-      const updated = await adapter.correctGuestDetails(reference, correction);
+      const updated = await adapter.correctGuestDetails(correctionReference, correction);
+      if (requestId !== correctionSequence.current || currentReference.current !== correctionReference) return;
+      loadedReference.current = correctionReference;
       setOrder(updated); setDialogOpen(false); setNotice("Guest contact and delivery details were corrected. Order snapshots and payment states are unchanged.");
-    } catch (reason) { setSaveError(userMessage(reason)); }
-    finally { lock.current = false; setSaving(false); }
+    } catch (reason) {
+      if (requestId === correctionSequence.current && currentReference.current === correctionReference) setSaveError(orderApiErrorMessage(reason, "correction"));
+    } finally {
+      if (requestId === correctionSequence.current && currentReference.current === correctionReference) {
+        lock.current = false;
+        setSaving(false);
+      }
+    }
   }
 
   return <Shell>
     {integration.isMock && !providedAdapter && <PreviewStatus />}
     <div className="mb-4"><Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-caption underline underline-offset-4"><ArrowLeft aria-hidden="true" size={15} />Back to orders</Link></div>
-    <PageHeader eyebrow="Order detail" title={order?.orderReference ?? "Order"} description={order ? `Placed ${formatOrderDate(order.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={order && <Button variant="secondary" onClick={openCorrection}><Pencil aria-hidden="true" size={15} />Correct guest details</Button>} />
+    <PageHeader eyebrow="Order detail" title={displayedOrder?.orderReference ?? "Order"} description={displayedOrder ? `Placed ${formatOrderDate(displayedOrder.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={(displayedOrder || loading || error !== null || integration.error !== null) && <Button variant="secondary" disabled={!displayedOrder || loading || error !== null || integration.error !== null || saving} onClick={openCorrection}><Pencil aria-hidden="true" size={15} />Correct guest details</Button>} />
     {integration.error !== null && !providedAdapter && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order API is not connected. No sample order data is available in this build.</Feedback>}
     {loading && integration.error === null && <LoadingState label="Loading order" />}
-    {!loading && error !== null && <Feedback title="Order couldn't be loaded" action={<Button variant="quiet" onClick={() => setRetry((current) => current + 1)}>Try again</Button>}>{error instanceof Error ? error.message : "Please try again."}</Feedback>}
-    {!loading && !error && order && <>
+    {!loading && error !== null && <Feedback title="Order couldn't be loaded" action={<Button variant="quiet" onClick={() => setRetry((current) => current + 1)}>Try again</Button>}>{orderApiErrorMessage(error)}</Feedback>}
+    {!loading && !error && displayedOrder && <>
       {notice && <Alert tone="success" title="Details updated">{notice}</Alert>}
       <section aria-labelledby="order-status-heading" className="mb-8 border-b border-border pb-6">
         <h2 id="order-status-heading" className="mb-3 font-display text-title font-normal">Order states</h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{getOrderBadges(order).map((badge) => <div className="min-w-0 border border-border p-3" key={badge.label}><p className="m-0 text-caption text-text-muted">{badge.label}</p><div className="mt-2"><Badge tone={badgeTone(badge.value)}>{statusLabel(badge.value)}</Badge></div></div>)}</div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{getOrderBadges(displayedOrder).map((badge) => <div className="min-w-0 border border-border p-3" key={badge.label}><p className="m-0 text-caption text-text-muted">{badge.label}</p><div className="mt-2"><Badge tone={badgeTone(badge.value)}>{statusLabel(badge.value)}</Badge></div></div>)}</div>
       </section>
 
       <section aria-labelledby="items-heading" className="mb-8">
         <h2 id="items-heading" className="mb-3 font-display text-title font-normal">Items</h2>
-        <div className="grid gap-3">{order.items.map((item, index) => <article key={`${item.sku}-${index}`} className="grid min-w-0 gap-1 border-b border-border py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+        <div className="grid gap-3">{displayedOrder.items.map((item, index) => <article key={`${item.sku}-${index}`} className="grid min-w-0 gap-1 border-b border-border py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
           <div className="min-w-0"><h3 className="m-0 break-words text-body-lg font-semibold">{item.productName}</h3><p className="m-0 break-words text-caption text-text-muted">SKU {item.sku} · {item.size} · {item.color}</p><p className="m-0 text-caption">Quantity {item.quantity} × {formatNaira(item.unitPriceKobo)}</p></div>
           <p className="m-0 text-right font-semibold">{formatNaira(item.lineTotalKobo)}</p>
         </article>)}</div>
-        <div className="flex justify-between gap-3 py-4 font-semibold"><span>Product total</span><span>{formatNaira(order.productTotalKobo)}</span></div>
+        <div className="flex justify-between gap-3 py-4 font-semibold"><span>Product total</span><span>{formatNaira(displayedOrder.productTotalKobo)}</span></div>
         <p className="m-0 text-caption text-text-muted">These are the item and price snapshots recorded when the order was placed.</p>
       </section>
 
       <section aria-labelledby="guest-heading" className="mb-8 grid min-w-0 gap-5 border-y border-border py-6 md:grid-cols-2">
-        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={order.customer.name} /><Info label="Email" value={order.customer.email} /><Info label="Phone" value={order.customer.phone} /></dl></div>
-        <div className="min-w-0"><h2 className="mb-3 font-display text-title font-normal">Delivery address</h2><address className="break-words text-small not-italic">{order.deliveryAddress.line1}{order.deliveryAddress.line2 && <><br />{order.deliveryAddress.line2}</>}<br />{order.deliveryAddress.city}, {order.deliveryAddress.state}{order.deliveryAddress.postalCode && <> {order.deliveryAddress.postalCode}</>}<br />{order.deliveryAddress.country}</address></div>
+        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={displayedOrder.customer.name} /><Info label="Email" value={displayedOrder.customer.email} /><Info label="Phone" value={displayedOrder.customer.phone} /></dl></div>
+        <div className="min-w-0"><h2 className="mb-3 font-display text-title font-normal">Delivery address</h2><address className="break-words text-small not-italic">{displayedOrder.deliveryAddress.line1}{displayedOrder.deliveryAddress.line2 && <><br />{displayedOrder.deliveryAddress.line2}</>}<br />{displayedOrder.deliveryAddress.city}, {displayedOrder.deliveryAddress.state}{displayedOrder.deliveryAddress.postalCode && <> {displayedOrder.deliveryAddress.postalCode}</>}<br />{displayedOrder.deliveryAddress.country}</address></div>
       </section>
 
       <section aria-labelledby="history-heading" className="mb-8">
         <h2 id="history-heading" className="mb-3 font-display text-title font-normal">Order history</h2>
-        <ol className="m-0 grid list-none gap-3 border-l border-border-strong pl-4">{order.history.map((event) => <li className="min-w-0" key={event.id}><p className="m-0 break-words text-small">{event.summary}</p><time className="text-caption text-text-muted" dateTime={event.at}>{formatOrderDate(event.at)}</time>{event.reasonCode && <p className="m-0 text-caption text-text-muted">Reason: {statusLabel(event.reasonCode)}</p>}</li>)}</ol>
+        <ol className="m-0 grid list-none gap-3 border-l border-border-strong pl-4">{displayedOrder.history.map((event) => <li className="min-w-0" key={event.id}><p className="m-0 break-words text-small">{event.summary}</p><time className="text-caption text-text-muted" dateTime={event.at}>{formatOrderDate(event.at)}</time>{event.reasonCode && <p className="m-0 text-caption text-text-muted">Reason: {statusLabel(event.reasonCode)}</p>}</li>)}</ol>
       </section>
-      <p className="text-caption text-text-muted">Accepted policy version: <code className="break-all">{order.acceptedPolicyVersionId}</code></p>
+      <p className="text-caption text-text-muted">Accepted policy version: <code className="break-all">{displayedOrder.acceptedPolicyVersionId}</code></p>
     </>}
 
-    <ConfirmationDialog open={dialogOpen} title="Correct guest details" description="Only customer contact and delivery address fields will be updated. Payment, charged totals, item snapshots, fulfilment and accepted policy version remain unchanged." confirmLabel="Confirm correction" cancelLabel="Cancel" pending={saving} onCancel={() => { setDialogOpen(false); setSaveError(""); }} onConfirm={() => void saveCorrection()}>
+    <ConfirmationDialog open={dialogOpen && Boolean(displayedOrder) && !loading && error === null} title="Correct guest details" description="Only customer contact and delivery address fields will be updated. Payment, charged totals, item snapshots, fulfilment and accepted policy version remain unchanged." confirmLabel="Confirm correction" cancelLabel="Cancel" pending={saving} onCancel={() => { setDialogOpen(false); setSaveError(""); }} onConfirm={() => void saveCorrection()}>
       <form id="guest-correction-form" className="mt-4 grid gap-4" onSubmit={(event) => void saveCorrection(event)}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Input id="correction-name" label="Customer name" maxLength={240} required value={values.name} onChange={(event) => updateField("name", event.target.value)} />
@@ -133,10 +177,12 @@ function emptyValues(): FormValues { return { name: "", email: "", phone: "", li
 function validate(values: FormValues) {
   const nonEmpty = [values.name, values.email, values.phone, values.line1, values.city, values.state].every((value) => value.trim());
   if (!nonEmpty) return "Complete the required customer and delivery fields.";
+  if (values.name.trim().length > 240) return "Customer name must be 240 characters or fewer.";
+  if (values.email.trim().length > 320) return "Email must be 320 characters or fewer.";
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) return "Enter a valid email address.";
   if (values.phone.trim().length < 5 || values.phone.trim().length > 40) return "Enter a phone number between 5 and 40 characters.";
   if (!/^[A-Za-z]{2}$/.test(values.country.trim())) return "Enter a two-letter country code.";
-  if (values.line1.length > 240 || values.line2.length > 240 || values.city.length > 120 || values.state.length > 120 || values.postalCode.length > 24) return "One or more address fields exceed the supported length.";
+  if (values.line1.trim().length > 240 || values.line2.trim().length > 240 || values.city.trim().length > 120 || values.state.trim().length > 120 || values.postalCode.trim().length > 24) return "One or more address fields exceed the supported length.";
   if (!reasonCodes.includes(values.reasonCode as (typeof reasonCodes)[number])) return "Choose a reason for the correction.";
   return "";
 }
