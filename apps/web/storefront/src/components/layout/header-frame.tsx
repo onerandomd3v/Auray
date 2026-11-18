@@ -4,8 +4,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 /**
- * Sticky header wrapper. On pages with a full-bleed `#hero` it starts transparent with ivory type
- * and turns solid ivory (with a hairline) once the hero scrolls under it. Uses IntersectionObserver,
+ * Sticky header wrapper. On pages with a full-bleed `#hero` it starts clear with ivory type and turns
+ * to frosted ivory glass (specular top edge, soft wine shadow) once the hero scrolls under it. Uses IntersectionObserver,
  * never a scroll listener. Children style themselves with `group-data-[tone=overlay]:` variants.
  */
 export function HeaderFrame({ children }: { children: ReactNode }) {
@@ -29,7 +29,7 @@ export function HeaderFrame({ children }: { children: ReactNode }) {
   return (
     <header
       data-tone={overlay ? "overlay" : "solid"}
-      className="group sticky top-0 z-40 border-b border-border bg-surface/95 text-text backdrop-blur-sm transition-[background-color,border-color,color] duration-700 ease-soft data-[tone=overlay]:border-transparent data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory data-[tone=overlay]:backdrop-blur-none"
+      className="group sticky top-0 z-40 text-text transition-[background-color,box-shadow,color] duration-700 ease-soft data-[tone=solid]:glass data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory"
     >
       {children}
     </header>

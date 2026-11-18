@@ -1,16 +1,24 @@
 import Image from "next/image";
 import Link from "next/link";
+import profile from "@auray/brand/images/placeholders/editorial-profile-monochrome.webp";
 import hero from "@auray/brand/images/placeholders/portrait-fan-mustard.webp";
 import story from "@auray/brand/images/placeholders/texture-print-fabric.webp";
 import { ProductGrid } from "../../components/catalogue/product-grid";
-import { ButtonLink, LogoMark, Reveal } from "../../components/ui";
+import { ArrowDisc, ButtonLink, Price, Reveal } from "../../components/ui";
 import { api } from "../../lib/api";
+import { priceRange } from "../../lib/catalogue/variants";
+
+const HERO_WORDS = ["Timeless.", "Versatile.", "You"];
+const HERO_PRODUCT = "mustard-statement-top";
 
 export default async function HomePage() {
-  const [categories, newIn, all] = await Promise.all([
+  const [categories, newIn, all, heroProduct] = await Promise.all([
     api().listCategories(),
     api().listProducts({ sort: "newest", limit: 4 }),
     api().listProducts({ limit: 100 }),
+    api()
+      .getProduct(HERO_PRODUCT)
+      .catch(() => null),
   ]);
   const withCover = categories.data
     .map((category) => ({ category, cover: all.data.find((p) => p.category.slug === category.slug)?.images[0] }))
@@ -21,100 +29,177 @@ export default async function HomePage() {
   return (
     <>
       {/* Full-bleed hero; the sticky header floats over it (see HeaderFrame). */}
-      <section id="hero" aria-labelledby="hero-title" className="relative -mt-16 h-[100svh] min-h-[36rem] lg:-mt-20">
-        <Image src={hero} alt="Woman in a mustard balloon-sleeve top holding a painted fan" fill priority sizes="100vw" className="animate-fade-in object-cover object-[50%_25%]" />
-        <div aria-hidden="true" className="absolute inset-x-0 top-0 h-56 bg-linear-to-b from-black/50 via-black/15 to-transparent" />
-        <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-2/3 bg-linear-to-t from-black/55 via-black/15 to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 mx-auto flex max-w-page flex-col gap-6 px-5 pb-14 sm:px-8 sm:pb-20 lg:flex-row lg:items-end lg:justify-between lg:px-12">
-          <div className="flex max-w-2xl animate-fade-up flex-col gap-5 [animation-delay:300ms]">
-            <p className="eyebrow text-ivory/85">The new season</p>
-            <h1 id="hero-title" className="font-display text-display-md text-ivory sm:text-display-lg xl:text-display-xl">
-              Timeless. Versatile. You
+      <section id="hero" aria-labelledby="hero-title" className="relative -mt-16 h-[100svh] min-h-[38rem] overflow-hidden bg-surface-deep lg:-mt-20">
+        <Image src={hero} alt="Woman in a mustard balloon-sleeve top holding a painted fan" fill priority sizes="100vw" className="animate-settle object-cover object-[50%_25%]" />
+        <div aria-hidden="true" className="absolute inset-x-0 top-0 h-56 bg-linear-to-b from-black/45 via-black/10 to-transparent" />
+        <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-3/4 bg-linear-to-t from-black/65 via-black/20 to-transparent" />
+
+        <div className="absolute inset-x-0 bottom-0 mx-auto grid max-w-page items-end gap-10 px-5 pb-12 sm:px-8 sm:pb-16 lg:grid-cols-[1fr_auto] lg:px-12 lg:pb-20">
+          <div className="flex flex-col gap-8">
+            <p className="index animate-fade-in text-ivory/80 [animation-delay:200ms]">The new season</p>
+            <h1 id="hero-title" className="font-display text-display-2xl text-ivory">
+              {HERO_WORDS.map((word, i) => (
+                <span key={word} className="inline-block overflow-hidden pb-[0.1em] pr-[0.22em] align-bottom">
+                  <span className="inline-block animate-rise" style={{ animationDelay: `${250 + i * 130}ms` }}>
+                    {word}
+                  </span>
+                </span>
+              ))}
             </h1>
-            <Link href="/shop" className="eyebrow link-static mt-2 self-start text-ivory focus-visible:outline-ivory inline-flex min-h-6 items-center">
+            <ButtonLink href="/shop" variant="glass" size="lg" className="animate-fade-up self-start [animation-delay:750ms]">
               Shop the new season
-            </Link>
+              <ArrowDisc />
+            </ButtonLink>
           </div>
-          <Link href="/products/mustard-statement-top" className="hidden animate-fade-in text-small text-ivory/85 [animation-delay:700ms] hover:text-ivory lg:block">
-            Mustard Statement Top
-          </Link>
+
+          {heroProduct ? (
+            <Link
+              href={`/products/${heroProduct.slug}`}
+              className="glass-dark group hidden animate-fade-in items-center gap-4 rounded-pill py-2 pl-2 pr-6 transition-colors duration-500 ease-soft [animation-delay:1100ms] hover:bg-ivory/25 lg:flex"
+            >
+              <span className="relative size-12 overflow-hidden rounded-pill">
+                <Image src={heroProduct.images[0].url} alt="" fill sizes="48px" className="object-cover" />
+              </span>
+              <span className="flex flex-col">
+                <span className="text-small">{heroProduct.name}</span>
+                <span className="text-caption tabular-nums text-ivory/75">
+                  <Price amountKobo={priceRange(heroProduct).min} />
+                </span>
+              </span>
+            </Link>
+          ) : null}
         </div>
       </section>
 
-      <section aria-labelledby="statement" className="mx-auto max-w-page px-5 py-28 sm:px-8 md:py-40 lg:px-12">
-        <Reveal className="mx-auto flex max-w-3xl flex-col items-center gap-8 text-center">
-          <LogoMark className="h-5 w-6 text-olive" />
-          <h2 id="statement" className="font-display text-display-sm text-text md:text-display-md">
-            Clothes made to be worn for years, not for a season.
-          </h2>
-          <Link href="/shop" className="eyebrow link-static text-text inline-flex min-h-6 items-center">
-            Shop the collection
-          </Link>
-        </Reveal>
+      {/* Editorial split: a large statement against one quiet portrait. */}
+      <section aria-labelledby="statement" className="mx-auto max-w-page px-5 py-28 sm:px-8 md:py-44 lg:px-12">
+        <div className="grid gap-16 lg:grid-cols-12 lg:items-end">
+          <Reveal className="flex flex-col gap-10 lg:col-span-7">
+            <p className="index flex gap-4 text-text-muted">
+              <span>01</span>
+              <span>Our view</span>
+            </p>
+            <h2 id="statement" className="font-display text-display-lg text-text md:text-display-xl">
+              Clothes made to be worn for years, not for a season.
+            </h2>
+            <p className="max-w-md text-body-lg font-light text-text-muted">
+              Each piece is cut to be worn often and kept for a long time, so a small wardrobe goes a long way.
+            </p>
+            <ButtonLink href="/shop" variant="secondary" className="self-start">
+              Shop the collection
+              <ArrowDisc />
+            </ButtonLink>
+          </Reveal>
+          <Reveal delay={150} className="lg:col-span-4 lg:col-start-9">
+            <div className="sheen group relative aspect-[3/4] overflow-hidden bg-surface-sunken">
+              <Image
+                src={profile}
+                alt="Portrait in profile, in black and white"
+                fill
+                sizes="(min-width: 1024px) 30vw, 100vw"
+                className="object-cover transition-transform duration-[2400ms] ease-soft group-hover:scale-[1.04]"
+              />
+            </div>
+          </Reveal>
+        </div>
       </section>
 
-      <section aria-label="Shop by category" className="mx-auto max-w-page px-5 sm:px-8 lg:px-12">
-        <div className="grid gap-x-3 gap-y-12 md:grid-cols-2">
+      {/* Full-bleed category tiles: name and a glass button laid over the photograph. */}
+      <section aria-labelledby="categories-title">
+        <h2 id="categories-title" className="sr-only">
+          Shop by category
+        </h2>
+        <div className="grid md:grid-cols-2">
           {featured.map(({ category, cover }, i) => (
-            <Reveal key={category.slug} delay={i * 120} className="group flex flex-col">
-              {/* The image is a mouse/touch shortcut; the button below is the accessible link. */}
-              <Link href={`/shop/${category.slug}`} tabIndex={-1} aria-hidden="true" className="relative block aspect-[4/5] overflow-hidden bg-surface-sunken">
+            <div key={category.slug} className="group relative h-[78svh] min-h-[32rem] overflow-hidden bg-surface-deep md:h-[92svh]">
+              {/* The image is a mouse/touch shortcut; the button is the accessible link. */}
+              <Link href={`/shop/${category.slug}`} tabIndex={-1} aria-hidden="true" className="sheen absolute inset-0">
                 <Image
                   src={cover!.url}
                   alt=""
                   fill
                   sizes="(min-width: 768px) 50vw, 100vw"
-                  className="object-cover transition-transform duration-[1600ms] ease-soft group-hover:scale-[1.03]"
+                  className="object-cover transition-transform duration-[2400ms] ease-soft group-hover:scale-[1.04]"
                 />
               </Link>
-              <h3 className="mt-6 font-display text-title text-text">{category.name}</h3>
-              <ButtonLink href={`/shop/${category.slug}`} variant="secondary" size="sm" className="mt-4 self-start">
-                Shop {category.name.toLowerCase()}
-              </ButtonLink>
-            </Reveal>
+              <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-linear-to-t from-black/60 via-black/15 to-transparent" />
+              <Reveal delay={i * 120} className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-start gap-6 p-6 sm:p-10 lg:p-12">
+                <p className="index text-ivory/75">{String(i + 2).padStart(2, "0")}</p>
+                <h3 className="font-display text-display-xl text-ivory">{category.name}</h3>
+                <ButtonLink href={`/shop/${category.slug}`} variant="glass" className="pointer-events-auto">
+                  Shop now<span className="sr-only">, {category.name}</span>
+                  <ArrowDisc />
+                </ButtonLink>
+              </Reveal>
+            </div>
           ))}
         </div>
         {more.length ? (
-          <p className="mt-12 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-small text-text-muted">
-            <span className="eyebrow">More categories</span>
-            {more.map((c) => (
-              <Link key={c.slug} href={`/shop/${c.slug}`} className="link-static text-text inline-flex min-h-6 items-center">
-                {c.name}
-              </Link>
-            ))}
-          </p>
+          <div className="mx-auto max-w-page px-5 sm:px-8 lg:px-12">
+            <p className="flex flex-wrap items-baseline gap-x-6 gap-y-2 border-b border-border py-6 text-small text-text-muted">
+              <span className="eyebrow">More categories</span>
+              {more.map((c) => (
+                <Link key={c.slug} href={`/shop/${c.slug}`} className="link-static inline-flex min-h-6 items-center text-text">
+                  {c.name}
+                </Link>
+              ))}
+            </p>
+          </div>
         ) : null}
       </section>
 
+      {/* The one dark moment: deep wine, a soft glow and ivory type. */}
+      <section aria-labelledby="story" className="relative isolate overflow-hidden bg-surface-deep text-ivory">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-1/4 -top-1/3 -z-10 size-[70rem] rounded-full bg-[radial-gradient(closest-side,rgb(255_255_227/0.12),transparent)]"
+        />
+        <div className="mx-auto grid max-w-page items-center gap-14 px-5 py-24 sm:px-8 lg:grid-cols-12 lg:px-12 lg:py-36">
+          <Reveal className="lg:col-span-6">
+            <div className="sheen group relative aspect-[4/5] overflow-hidden">
+              <Image
+                src={story}
+                alt="Folds of black and white geometric printed fabric"
+                fill
+                sizes="(min-width: 1024px) 50vw, 100vw"
+                className="object-cover transition-transform duration-[2400ms] ease-soft group-hover:scale-[1.04]"
+              />
+            </div>
+          </Reveal>
+          <Reveal delay={120} className="flex flex-col gap-8 lg:col-span-5 lg:col-start-8">
+            <p className="index flex gap-4 text-ivory/70">
+              <span>{String(featured.length + 2).padStart(2, "0")}</span>
+              <span>How we make</span>
+            </p>
+            <h2 id="story" className="font-display text-display-lg md:text-display-xl">
+              Fewer, better pieces.
+            </h2>
+            <p className="max-w-md text-body-lg font-light text-ivory/80">
+              We make a small number of pieces each season, in fabrics that hold their shape. Wear them to work and to dinner, then again
+              next year.
+            </p>
+            <ButtonLink href="/shop" variant="glass" className="self-start">
+              Shop all pieces
+              <ArrowDisc />
+            </ButtonLink>
+          </Reveal>
+        </div>
+      </section>
       <section aria-labelledby="new-in" className="mx-auto max-w-page px-5 py-28 sm:px-8 md:py-40 lg:px-12">
-        <div className="mb-10 flex items-baseline justify-between gap-6 border-b border-border pb-5">
-          <h2 id="new-in" className="eyebrow text-text">
-            New in
-          </h2>
-          <Link href="/shop" className="eyebrow link-draw text-text inline-flex min-h-6 items-center">
+        <Reveal className="mb-12 flex items-end justify-between gap-6">
+          <div className="flex flex-col gap-4">
+            <p className="index text-text-muted">{String(featured.length + 3).padStart(2, "0")}</p>
+            <h2 id="new-in" className="font-display text-display-md text-text md:text-display-lg">
+              New in
+            </h2>
+          </div>
+          <Link href="/shop" className="eyebrow link-draw inline-flex min-h-6 items-center text-text">
             View all
           </Link>
-        </div>
+        </Reveal>
         <ProductGrid products={newIn.data} priorityCount={0} headingLevel="h3" />
       </section>
 
-      <section aria-labelledby="story" className="grid bg-surface-sunken lg:grid-cols-2">
-        <div className="relative aspect-[4/5] lg:aspect-auto lg:min-h-[44rem]">
-          <Image src={story} alt="Folds of black and white geometric printed fabric" fill sizes="(min-width: 1024px) 50vw, 100vw" className="object-cover" />
-        </div>
-        <Reveal className="flex flex-col justify-center gap-6 px-5 py-20 sm:px-12 lg:px-20 xl:px-28">
-          <h2 id="story" className="font-display text-display-sm text-text md:text-display-md">
-            Fewer, better pieces.
-          </h2>
-          <p className="max-w-md text-body-lg font-light text-text-muted">
-            We make a small number of pieces each season, in fabrics that hold their shape. Wear them to work and to dinner, then again
-            next year.
-          </p>
-          <Link href="/shop" className="eyebrow link-static mt-2 self-start text-text inline-flex min-h-6 items-center">
-            Shop all pieces
-          </Link>
-        </Reveal>
-      </section>
     </>
   );
 }

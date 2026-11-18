@@ -48,7 +48,7 @@ export function VariantPicker({ product }: { product: Product }) {
 
   return (
     <form className="flex flex-col gap-8" onChange={onChange} onSubmit={(e) => e.preventDefault()} aria-describedby="bag-note">
-      <p className="text-small text-text-muted">
+      <p className="text-body-lg tabular-nums text-text">
         {variant ? (
           <Price amountKobo={variant.price.amountKobo} />
         ) : (
@@ -74,7 +74,7 @@ export function VariantPicker({ product }: { product: Product }) {
         <p role="status" className="text-caption text-text-muted">
           {status}
         </p>
-        <Button type="submit" fullWidth disabled>
+        <Button type="submit" size="lg" fullWidth disabled>
           {buttonLabel}
         </Button>
         <p id="bag-note" className="text-caption text-text-muted">

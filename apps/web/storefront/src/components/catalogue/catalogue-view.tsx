@@ -33,9 +33,15 @@ export async function CatalogueView({ basePath, title, description, category, ca
 
   return (
     <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-      <PageHeader title={query.q ? `Results for “${query.q}”` : title} description={query.q ? undefined : description ?? undefined} />
+      <PageHeader
+        align="editorial"
+        eyebrow={query.q ? "Search" : category ? "Shop" : "Shop all"}
+        title={query.q ? `Results for “${query.q}”` : title}
+        description={query.q ? undefined : description ?? undefined}
+      />
       <CategoryTabs categories={categories} current={category?.slug} />
-      <div className="pt-10">
+      {/* Sticky frosted toolbar under the header (a direct child of the page column, so it sticks through the grid). */}
+      <div className="glass sticky top-16 z-30 -mx-5 mt-6 px-5 py-3 sm:-mx-8 sm:px-8 lg:top-20 lg:-mx-12 lg:px-12">
         <CatalogueFilters key={catalogueHref(basePath, query)} basePath={basePath} query={query} facets={facets} />
       </div>
 
@@ -45,7 +51,7 @@ export async function CatalogueView({ basePath, title, description, category, ca
             <li key={chip.key}>
               <Link
                 href={chip.removeHref}
-                className="inline-flex min-h-9 items-center gap-2 border border-border px-3 text-caption text-text transition-colors duration-300 hover:border-text"
+                className="inline-flex min-h-9 items-center gap-2 rounded-pill border border-border bg-surface-raised px-4 text-caption text-text transition-colors duration-300 hover:border-text"
                 aria-label={`Remove filter: ${chip.label}`}
               >
                 {chip.label}

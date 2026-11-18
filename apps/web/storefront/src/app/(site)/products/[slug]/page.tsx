@@ -58,7 +58,7 @@ export default async function ProductPage({ params }: Params) {
                   </li>
                 </ol>
               </nav>
-              <h1 className="font-display text-title text-text md:text-display-sm">{product.name}</h1>
+              <h1 className="font-display text-display-sm text-text md:text-display-md">{product.name}</h1>
             </div>
 
             <VariantPicker product={product} />
@@ -91,8 +91,8 @@ export default async function ProductPage({ params }: Params) {
 
       {related.length ? (
         <section aria-labelledby="related" className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-          <Reveal className="mb-10 flex items-baseline justify-between gap-6 border-b border-border pb-5">
-            <h2 id="related" className="eyebrow text-text">
+          <Reveal className="mb-12 flex items-end justify-between gap-6">
+            <h2 id="related" className="font-display text-display-sm text-text md:text-display-md">
               You may also like
             </h2>
             <Link href={`/shop/${product.category.slug}`} className="eyebrow link-draw inline-flex min-h-6 items-center text-text">

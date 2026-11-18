@@ -42,7 +42,7 @@ export function ProductCard({
 }: ProductCardProps) {
   return (
     <Link href={href} className={cx("group flex flex-col gap-4", className)}>
-      <div className="relative aspect-[3/4] overflow-hidden bg-surface-sunken">
+      <div className="sheen relative aspect-[3/4] overflow-hidden bg-surface-sunken">
         <Image
           src={image.src}
           alt={image.alt}
@@ -50,11 +50,16 @@ export function ProductCard({
           priority={priority}
           sizes={sizes}
           className={cx(
-            "object-cover transition-[transform,opacity] duration-[1600ms] ease-soft group-hover:scale-[1.03]",
+            "object-cover transition-[transform,opacity] duration-[1800ms] ease-soft group-hover:scale-[1.045]",
             hoverImage && "group-hover:opacity-0",
-            soldOut && "opacity-80",
+            soldOut && "opacity-75 grayscale-[35%]",
           )}
         />
+        {soldOut ? (
+          <span aria-hidden="true" className="glass-dark absolute left-3 top-3 z-[2] rounded-pill px-3 py-1 text-caption">
+            Sold out
+          </span>
+        ) : null}
         {hoverImage ? (
           <Image
             src={hoverImage.src}
@@ -65,9 +70,9 @@ export function ProductCard({
           />
         ) : null}
       </div>
-      <div className="flex flex-col gap-0.5 px-0.5">
+      <div className="flex items-baseline justify-between gap-3 px-0.5 max-sm:flex-col max-sm:gap-0.5">
         <Heading className="text-small text-text">{name}</Heading>
-        <p className="text-small text-text-muted">
+        <p className="shrink-0 text-small tabular-nums text-text-muted">
           <Price amountKobo={fromPriceKobo} prefix={priceFrom ? "From" : undefined} />
           {soldOut ? <span className="ml-2">· Sold out</span> : null}
         </p>
