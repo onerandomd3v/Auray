@@ -7,7 +7,7 @@
 The API reads optional provider settings from the server environment. Local startup remains safe when credentials are absent; an attempted operation then throws a sanitized configuration error. Bachs defaults to sandbox; production requires the explicit `BACHS_ENVIRONMENT=production` setting. Never copy production credentials into test or local environments.
 
 - Bachs: `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, `BACHS_ENVIRONMENT` (`sandbox` or `production`).
-- SendByte: `SENDBYTE_API_KEY`, `SENDBYTE_WEBHOOK_SECRET`.
+- SendByte: `SENDBYTE_API_KEY`, `SENDBYTE_WEBHOOK_SECRET`, and the verified sender `SENDBYTE_FROM`.
 - R2: `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
 
 `@sendbyte/node` verifies SendByte webhook signatures from the original bytes. Pass the `webhook-id` request header as the optional delivery ID to `EmailSender.normalizeDeliveryEvent`; SendByte's payload does not provide a root event ID. Bachs verifies the V2 HMAC signature and timestamp from the original bytes, supporting multiple `v1` signatures during secret rotation. R2 uses the AWS S3 SDK with region `auto` and a configured HTTPS endpoint. All credentials remain in the API process.
@@ -24,7 +24,11 @@ COD-396 owns the payment business state machine and must call the adapter under 
 6. Verify the raw-body signature, deduplicate event IDs, and reconcile signed events with provider status inquiry. Redirect completion is never payment proof.
 7. Consume stock only after authoritative success matches the stored attempt, order reference, NGN currency, and exact amount. Release only after conclusive provider failure/expiry and reconciliation finds no successful collection.
 
-The adapter does not reserve/consume/release stock or mutate commerce records. Refund calls are available in the foundation, but authorized admin permissions, refund state transitions, audit persistence and NGN bank-transfer restrictions belong to COD-408. Full outbox workers/templates remain COD-409; media authorization, upload endpoints and image management remain COD-391.
+The adapter does not reserve/consume/release stock or mutate commerce records. Refund calls are available in the foundation, but authorized admin permissions, refund state transitions, audit persistence and NGN bank-transfer restrictions belong to COD-408. Media authorization, upload endpoints and image management remain COD-391.
+
+## COD-409 transactional email outbox
+
+Checkout, verified payment confirmation, and payment order-status changes enqueue notifications in the same PostgreSQL transaction as their business state changes. Run `pnpm --filter @auray/api sendbyte:outbox:dispatch` repeatedly from a scheduler to deliver a bounded batch; `-- --limit=50` changes the batch size. Expired worker leases are reclaimed, provider failures return to the pending queue with bounded exponential backoff, and retries reuse the outbox idempotency key. Configure the API route `POST /v1/webhooks/sendbyte` as the SendByte delivery webhook; it verifies the raw request body and persists deduplicated delivery events against the provider message ID. Delivery states are tracked separately from provider acceptance (`sent`).
 
 ## Provider evidence boundary
 

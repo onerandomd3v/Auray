@@ -682,6 +682,8 @@ export const emailOutbox = pgTable(
     availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
     claimedUntil: timestamp("claimed_until", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    providerMessageId: varchar("provider_message_id", { length: 200 }),
+    deliveryStatus: varchar("delivery_status", { length: 24 }).notNull().default("queued"),
     lastErrorCode: varchar("last_error_code", { length: 80 }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -690,6 +692,8 @@ export const emailOutbox = pgTable(
     check("email_outbox_status_check", sql`${table.status} in ('pending', 'processing', 'sent', 'failed', 'cancelled')`),
     check("email_outbox_attempt_count_nonnegative", sql`${table.attemptCount} >= 0`),
     index("email_outbox_pending_idx").on(table.availableAt, table.createdAt).where(sql`${table.status} in ('pending', 'processing')`),
+    index("email_outbox_provider_message_idx").on(table.providerMessageId).where(sql`${table.providerMessageId} is not null`),
+    check("email_outbox_delivery_status_check", sql`${table.deliveryStatus} in ('queued', 'sent', 'delivered', 'bounced', 'complained', 'deferred')`),
   ],
 );
 

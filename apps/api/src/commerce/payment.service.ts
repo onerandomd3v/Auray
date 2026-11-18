@@ -753,6 +753,7 @@ export class PaymentService {
         "select status from stock_reservations where checkout_attempt_id=$1 for update", [attempt.checkoutAttemptId]);
       if (!["pending_payment", "on_hold"].includes(order.status) || reservations.length === 0 || reservations.some((row) => row.status !== "active")) {
         await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
+        await this.enqueueOrderStatusEmail(tx, attempt.orderId, "on_hold");
         await this.query(tx, `update payment_attempts set status='on_hold',provider_reference=$2,provider_amount_paid=$3,
           provider_currency=$4,provider_is_refundable=$5,provider_fee_amount=$6,provider_fee_currency=$7,
           provider_fee_paid_by=$8,provider_merchant_bears_cost=$9,provider_payment_method=$10,
@@ -780,6 +781,10 @@ export class PaymentService {
           payment.merchantBearsCost ?? null, payment.paymentMethod ?? null, payment.refundable ?? null]);
       await this.inventory.consumeInTransaction(tx as InventoryTransaction, attempt.id);
       await this.query(tx, "update orders set order_status='paid',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
+      await this.query(tx, `insert into email_outbox (idempotency_key,event_type,recipient,payload)
+        select 'cod409:order-paid:' || id,'guest_order.paid',customer_email,
+          jsonb_build_object('orderId',id,'orderReference',order_reference,'productTotalKobo',product_total_kobo::text)
+        from orders where id=$1 on conflict (idempotency_key) do nothing`, [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "succeeded", "provider_reconciled_success", {
         checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: decimalNgn(parseMoney(attempt.amount)),
         amountPaid: payment.amountPaid, feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency,
@@ -812,6 +817,7 @@ export class PaymentService {
           evidence?.feeAmount ?? null, evidence?.feeCurrency ?? null, evidence?.feePaidBy ?? null,
           evidence?.merchantBearsCost ?? null, evidence?.paymentMethod ?? null, evidence?.refundable ?? null, capturedFunds]);
       await this.query(tx, "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','cancelled')", [attempt.orderId]);
+      await this.enqueueOrderStatusEmail(tx, attempt.orderId, "on_hold");
       await this.writePaymentEvent(tx, attempt.id, current.status, "on_hold", reason, evidence ? {
         chargeId: evidence.paymentId, status: evidence.status, amount: evidence.amount, amountPaid: evidence.amountPaid,
         currency: evidence.currency, feeAmount: evidence.feeAmount, feeCurrency: evidence.feeCurrency,
@@ -859,6 +865,7 @@ export class PaymentService {
         confirmedAt: new Date(), paymentAttemptIds: [attempt.id],
       });
       await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','on_hold')", [attempt.orderId]);
+      await this.enqueueOrderStatusEmail(tx, attempt.orderId, "cancelled");
       await this.writePaymentEvent(tx, attempt.id, payment.status, "cancelled", "provider_terminal_checkout", {});
       await this.markWebhookEventsProcessed(tx, attempt.id);
       return true;
@@ -874,6 +881,13 @@ export class PaymentService {
     await this.query(tx,
       "insert into payment_events (payment_attempt_id,event_type,previous_status,next_status,details) values ($1,$2,$3,$4,$5::jsonb)",
       [attemptId, event, previous, next, JSON.stringify(details)]);
+  }
+
+  private async enqueueOrderStatusEmail(tx: SqlExecutor, orderId: string, status: string): Promise<void> {
+    await this.query(tx, `insert into email_outbox (idempotency_key,event_type,recipient,payload)
+      select 'cod409:order-status:' || id || ':' || $2,'guest_order.status',customer_email,
+        jsonb_build_object('orderId',id,'orderReference',order_reference,'orderStatus',$2,'productTotalKobo',product_total_kobo::text)
+      from orders where id=$1 on conflict (idempotency_key) do nothing`, [orderId, status]);
   }
 
   private async markWebhookEventsProcessed(tx: SqlExecutor, attemptId: string): Promise<void> {

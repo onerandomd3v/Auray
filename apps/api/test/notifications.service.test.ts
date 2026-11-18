@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Pool } from "pg";
+import { NotificationsService } from "../src/notifications/notifications.service.js";
+import type { EmailSender } from "../src/providers/contracts.js";
+
+test("outbox worker sends with the persistent idempotency key and marks the provider message", async () => {
+  const queries: Array<{ sql: string; values?: unknown[] }> = [];
+  const pool = { query: async (sql: string, values?: unknown[]) => {
+    queries.push({ sql, values });
+    if (sql.includes("with candidates")) return { rows: [{ id: "row-1", key: "cod395:order-created:1", type: "guest_order.created", recipient: "buyer@example.test", payload: { orderReference: "AUR-1", productTotalKobo: "10500" }, attempt: 1 }] };
+    return { rows: [] };
+  } } as unknown as Pool;
+  const sent: string[] = [];
+  const sender = { sendTransactional: async (message) => { sent.push(message.idempotencyKey); return { providerMessageId: "msg-1" }; } } as EmailSender;
+  const result = await new NotificationsService(pool, sender).dispatch(1);
+  assert.deepEqual(result, { sent: 1, retried: 0 });
+  assert.deepEqual(sent, ["cod395:order-created:1"]);
+  assert.match(queries.at(-1)!.sql, /provider_message_id/);
+  assert.deepEqual(queries.at(-1)!.values, ["row-1", "msg-1"]);
+});
+
+test("provider outage releases the lease and schedules exponential retry without throwing", async () => {
+  const queries: Array<{ sql: string; values?: unknown[] }> = [];
+  const pool = { query: async (sql: string, values?: unknown[]) => {
+    queries.push({ sql, values });
+    if (sql.includes("with candidates")) return { rows: [{ id: "row-2", key: "stable-key", type: "guest_order.paid", recipient: "buyer@example.test", payload: { orderReference: "AUR-2" }, attempt: 3 }] };
+    return { rows: [] };
+  } } as unknown as Pool;
+  const sender = { sendTransactional: async () => { throw new Error("offline"); } } as unknown as EmailSender;
+  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 1 });
+  assert.match(queries.at(-1)!.sql, /status='pending'/);
+  assert.deepEqual(queries.at(-1)!.values, ["row-2", 60, "provider_unavailable"]);
+});
+
+test("a retried outbox item recovers with the same idempotency key", async () => {
+  let claimCount = 0;
+  const sql: string[] = [];
+  const pool = { query: async (statement: string) => {
+    sql.push(statement);
+    if (statement.includes("with candidates")) {
+      claimCount++;
+      return { rows: [{ id: "row-4", key: "stable-retry-key", type: "guest_order.created", recipient: "buyer@example.test", payload: { orderReference: "AUR-4" }, attempt: claimCount }] };
+    }
+    return { rows: [] };
+  } } as unknown as Pool;
+  let sends = 0;
+  const keys: string[] = [];
+  const sender = { sendTransactional: async (message) => {
+    sends++; keys.push(message.idempotencyKey);
+    if (sends === 1) throw new Error("temporary outage");
+    return { providerMessageId: "msg-recovered" };
+  } } as EmailSender;
+  const service = new NotificationsService(pool, sender);
+  assert.deepEqual(await service.dispatch(1), { sent: 0, retried: 1 });
+  assert.deepEqual(await service.dispatch(1), { sent: 1, retried: 0 });
+  assert.deepEqual(keys, ["stable-retry-key", "stable-retry-key"]);
+  assert.equal(claimCount, 2);
+  assert.match(sql[0]!, /claimed_until < clock_timestamp\(\)/);
+});
+
+test("delivery webhook event duplicate is idempotent and never overwrites a prior event", async () => {
+  let inserts = 0;
+  const client = { query: async (sql: string) => {
+    if (sql === "begin" || sql === "commit" || sql === "rollback") return { rows: [] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-3" }] };
+    if (sql.includes("insert into email_delivery_events")) { inserts++; return { rows: [] }; }
+    return { rows: [] };
+  }, release() {} };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const service = new NotificationsService(pool, {} as EmailSender);
+  const result = await service.recordDelivery({ eventId: "evt-1", providerMessageId: "msg-1", status: "delivered", retryable: false });
+  assert.deepEqual(result, { duplicate: true, matched: true });
+  assert.equal(inserts, 1);
+});
