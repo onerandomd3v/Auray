@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
+import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
 export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; }
 type JsonRecord = Record<string, unknown>;
@@ -97,18 +97,46 @@ export class BachsPaymentGateway implements PaymentGateway {
   async initiateRefund(input: RefundInput): Promise<RefundResult> {
     if (input.currency !== "NGN" || input.method?.toLowerCase().includes("bank")) throw new ProviderError("Bachs", "validation", false);
     assertIdempotency(input.idempotencyKey);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.reference) || (input.reason !== undefined && input.reason.length > 500)) throw new ProviderError("Bachs", "validation", false);
+    if (input.amountKobo !== undefined) koboToNgnDecimal(input.amountKobo);
     const body: JsonRecord = { charge_id: requireIdentifier(input.chargeId), reference: input.reference, idempotency_key: input.idempotencyKey };
     if (input.amountKobo !== undefined) body.amount = koboToNgnDecimal(input.amountKobo);
     if (input.reason) body.reason = input.reason;
-    const result = await this.call("/v1/refunds", { method: "POST", body: JSON.stringify(body) });
+    const result = await this.call("/v1/refunds", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify(body) });
     return refundResult(result);
   }
 
   async getRefundStatus(providerRefundId: string): Promise<RefundResult> {
-    return refundResult(await this.call(`/v1/refunds/${encodeURIComponent(requireIdentifier(providerRefundId))}`, { method: "GET" }));
+    const result = await this.call(`/v1/refunds/${encodeURIComponent(requireIdentifier(providerRefundId))}`, { method: "GET" });
+    return refundResult(record(result.refund) ?? result);
   }
 
-  private async call(path: string, init: RequestInit): Promise<JsonRecord> {
+  async getRefundByCharge(chargeId: string): Promise<RefundResult | null> {
+    const result = await this.call(`/v1/refunds/by-charge/${encodeURIComponent(requireIdentifier(chargeId))}`, { method: "GET" }, true);
+    if (!result) return null;
+    const refund = record(result.refund) ?? result;
+    if (result.refund === null || result.refund === undefined && !string(refund.refund_id)) return null;
+    return refundResult(refund);
+  }
+
+  normalizeRefundEvent(payload: unknown): NormalizedRefundEvent {
+    const root = record(payload);
+    const data = record(root?.data) ?? root;
+    const type = string(root?.type) ?? "unknown";
+    const providerStatus = upper(data?.status);
+    const status = type === "refund.paid" || providerStatus === "PAID" || providerStatus === "SUCCEEDED" ? "succeeded" :
+      type === "refund.failed" || providerStatus === "FAILED" ? "failed" :
+      type === "refund.created" || providerStatus === "PROCESSING" || providerStatus === "CREATED" ? "pending" : "unknown";
+    return {
+      eventId: string(root?.id) ?? "", type, status,
+      providerRefundId: string(data?.refund_id), chargeId: string(data?.charge_id), reference: string(data?.reference),
+      requestedAmount: string(data?.requested_amount), refundedAmount: string(data?.refunded_amount), currency: string(data?.currency),
+    };
+  }
+
+  private call(path: string, init: RequestInit): Promise<JsonRecord>;
+  private call(path: string, init: RequestInit, allowNotFound: true): Promise<JsonRecord | null>;
+  private async call(path: string, init: RequestInit, allowNotFound = false): Promise<JsonRecord | null> {
     if (!this.config.apiKey) throw new ProviderError("Bachs", "configuration", false);
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.config.timeoutMs ?? 8000);
     try {
@@ -116,6 +144,7 @@ export class BachsPaymentGateway implements PaymentGateway {
       try { response = await this.request(`${this.baseUrl}${path}`, { ...init, signal: controller.signal, headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json", ...init.headers } }); }
       catch { throw new ProviderError("Bachs", "ambiguous", true); }
       if (!response.ok) {
+        if (allowNotFound && response.status === 404) return null;
         if (response.status === 409) {
           let errorCode: string | undefined;
           try { const body = record(await response.json()); const error = record(body?.error); errorCode = string(body?.error_code) ?? string(error?.code); } catch { /* A malformed conflict remains terminal. */ }
@@ -134,7 +163,15 @@ export class BachsPaymentGateway implements PaymentGateway {
 
 function refundResult(value: JsonRecord): RefundResult {
   const status = string(value.status)?.toLowerCase();
-  return { providerRefundId: string(value.refund_id) ?? "", status: status === "success" || status === "paid" ? "succeeded" : status === "failed" ? "failed" : status === "processing" || status === "created" ? "pending" : "unknown", amount: string(value.refunded_amount) ?? string(value.requested_amount) ?? null, currency: string(value.currency) ?? "NGN" };
+  const requestedAmount = string(value.requested_amount);
+  const refundedAmount = string(value.refunded_amount);
+  return {
+    providerRefundId: string(value.refund_id) ?? "",
+    status: status === "success" || status === "paid" ? "succeeded" : status === "failed" ? "failed" : status === "processing" || status === "created" ? "pending" : "unknown",
+    chargeId: string(value.charge_id), reference: string(value.reference), requestedAmount, refundedAmount,
+    amount: refundedAmount ?? requestedAmount ?? null, currency: string(value.currency),
+    feeAmount: string(value.refund_fee_amount), feeBearer: string(value.fee_bearer),
+  };
 }
 function assertIdempotency(key: string): void { if (!/^[\x21-\x7e]{1,255}$/.test(key)) throw new ProviderError("Bachs", "validation", false); }
 function requireIdentifier(value: string): string { if (!/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw new ProviderError("Bachs", "validation", false); return value; }

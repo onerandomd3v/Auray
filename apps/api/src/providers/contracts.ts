@@ -49,7 +49,29 @@ export interface BachsPaymentRecord {
   feePaidBy?: string | null;
 }
 export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
-export interface RefundResult { providerRefundId: string; status: "pending" | "succeeded" | "failed" | "unknown"; amount: string | null; currency: string; }
+export interface RefundResult {
+  providerRefundId: string;
+  status: "pending" | "succeeded" | "failed" | "unknown";
+  chargeId?: string;
+  reference?: string;
+  requestedAmount?: string | null;
+  refundedAmount?: string | null;
+  amount: string | null;
+  currency?: string;
+  feeAmount?: string | null;
+  feeBearer?: string | null;
+}
+export interface NormalizedRefundEvent {
+  eventId: string;
+  type: string;
+  status: "pending" | "succeeded" | "failed" | "unknown";
+  providerRefundId?: string;
+  chargeId?: string;
+  reference?: string;
+  requestedAmount?: string;
+  refundedAmount?: string;
+  currency?: string;
+}
 export interface PaymentGateway {
   initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout>;
   getCheckoutSession(providerSessionId: string): Promise<BachsCheckoutRecord>;
@@ -59,6 +81,8 @@ export interface PaymentGateway {
   verifyWebhook(rawBody: Buffer, signatureHeader: string | undefined, timestampHeader?: string): boolean;
   initiateRefund(input: RefundInput): Promise<RefundResult>;
   getRefundStatus(providerRefundId: string): Promise<RefundResult>;
+  getRefundByCharge?(chargeId: string): Promise<RefundResult | null>;
+  normalizeRefundEvent?(payload: unknown): NormalizedRefundEvent;
 }
 export interface EmailMessage { to: string; from: string; subject: string; html: string; idempotencyKey: string; }
 export interface EmailSendResult { providerMessageId: string; }

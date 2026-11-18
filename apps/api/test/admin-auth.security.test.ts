@@ -259,6 +259,14 @@ test("admin authentication routes require the BFF key and a session; auth respon
   const error = await unauthenticated.text();
   assert.doesNotMatch(error, /never-log-this-password|owner@example/);
 
+  const unauthenticatedRefund = await fetch(`${base}/v1/admin/refunds`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paymentAttemptId: randomBytes(16).toString("hex"), amountKobo: "10000", idempotencyKey: "refund-security-test-0001", confirmed: true }),
+  });
+  assert.equal(unauthenticatedRefund.status, 401, "refund initiation is protected by the global owner-only admin guard");
+  assert.equal(unauthenticatedRefund.headers.get("cache-control"), "no-store");
+
   process.env.ADMIN_BFF_KEYS = JSON.stringify({
     current: randomBytes(32).toString("base64url"),
   });

@@ -16,6 +16,7 @@ import { InventoryReservationService } from "../src/inventory/inventory-reservat
 import { PolicyService, type PolicyTransaction } from "../src/policies/policy.service.js";
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
+import { RefundService } from "../src/commerce/refund.service.js";
 import { ProviderError } from "../src/providers/contracts.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
@@ -103,12 +104,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const hashFor = async (name: string) => createHash("sha256").update(await readFile(new URL(`../drizzle/${name}`, import.meta.url))).digest("hex");
     const recoveryMigrationHash = await hashFor("0013_admin_auth_recovery_state.sql");
     const securityMigrationHash = await hashFor("0012_admin_auth_security.sql");
+    const refundIntegrityMigrationHash = await hashFor("0014_parallel_vision.sql");
+    const refundChargeLimitMigrationHash = await hashFor("0015_slimy_the_fury.sql");
+    const revertRefundMigrations = async (migrationClient: PoolClient) => {
+      await migrationClient.query("drop index if exists refund_attempts_one_active_per_charge_uq");
+      await migrationClient.query("drop index if exists refund_attempts_provider_refund_id_uq, refund_attempts_one_attempt_per_request_uq, refund_attempts_reconcile_idx, refund_events_provider_event_uq, refund_requests_one_active_per_payment_uq");
+      await migrationClient.query("alter table refund_attempts drop column provider_idempotency_key, drop column provider_refund_id, drop column provider_charge_id, drop column requested_amount, drop column refunded_amount, drop column provider_fee_amount, drop column provider_fee_bearer, drop column dispatched_at, drop column reconcile_lease_token, drop column reconcile_lease_until, drop column failure_code");
+      await migrationClient.query("alter table refund_events drop column provider_event_id, drop column payload_sha256, drop column signature_verified_at");
+      await migrationClient.query("alter table refund_requests drop column request_hash, drop column provider_scope_hash");
+      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash]]);
+    };
     assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
       "the schema migration ledger contains the COD-385 recovery migration");
     const revertRecoveryStateMigration = async () => {
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        await revertRefundMigrations(migrationClient);
         await migrationClient.query("drop table admin_mfa_recovery_grants");
         await migrationClient.query("alter table admin_auth_challenges drop constraint admin_auth_challenges_purpose_check");
         await migrationClient.query("alter table admin_auth_challenges add constraint admin_auth_challenges_purpose_check check (purpose in ('enroll','verify'))");
@@ -501,6 +513,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const sessionHeaders = { ...bffHeaders, authorization: `Bearer ${httpSession.sessionToken}` };
       assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: sessionHeaders })).status, 200,
         "a completed MFA session passes the actual HTTP owner guard");
+      const noCsrfRefund = await fetch(`${httpBase}/admin/refunds`, {
+        method: "POST", headers: { ...sessionHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ paymentAttemptId: randomUUID(), amountKobo: "10000", idempotencyKey: `refund-http-${randomUUID()}`, confirmed: true }),
+      });
+      assert.equal(noCsrfRefund.status, 403, "refund initiation requires CSRF even for an MFA-complete owner session");
+      const unconfirmedRefund = await fetch(`${httpBase}/admin/refunds`, {
+        method: "POST", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ paymentAttemptId: randomUUID(), amountKobo: "10000", idempotencyKey: `refund-http-${randomUUID()}`, confirmed: false }),
+      });
+      assert.equal(unconfirmedRefund.status, 400, "valid owner authentication cannot bypass explicit refund confirmation");
       assert.equal((await fetch(`${httpBase}/admin/catalog/categories`, { headers: sessionHeaders })).status, 200,
         "an owner session can read the protected catalogue route");
       assert.equal((await fetch(`${httpBase}/admin/catalog/categories`, { headers: { ...sessionHeaders, authorization: `Bearer ${httpChallenge.challengeToken}` } })).status, 401,
@@ -2140,6 +2162,69 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(settled.onHand, 1);
         assert.equal(settled.reserved, 0);
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_payment_integration' and processing_status='processed'")).rows[0]!.count), 1);
+
+        await t.test("owner refund persists one intent, survives concurrent replay and never changes payment or inventory", async (t) => {
+          const paymentAttemptId = String((await pool.query("select id from payment_attempts where order_id=(select id from orders where order_reference=$1)", [payableReference])).rows[0]!.id);
+          let providerRefundCalls = 0;
+          let refundState: "pending" | "succeeded" = "pending";
+          let releaseProviderCall!: () => void;
+          let providerCallStarted!: () => void;
+          const providerGate = new Promise<void>((resolve) => { releaseProviderCall = resolve; });
+          const providerStarted = new Promise<void>((resolve) => { providerCallStarted = resolve; });
+          let acceptedIdentity: { chargeId: string; reference: string } | undefined;
+          const refundGateway = {
+            ...gateway,
+            initiateRefund: async (input: { chargeId: string; reference: string }) => {
+              providerRefundCalls += 1;
+              acceptedIdentity = input;
+              providerCallStarted();
+              await providerGate;
+              return { providerRefundId: "rf_payment_integration", status: "pending" as const, chargeId: input.chargeId,
+                reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00" };
+            },
+            getRefundStatus: async () => ({ providerRefundId: "rf_payment_integration", status: refundState,
+              chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
+              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00" }),
+            getRefundByCharge: async () => null,
+            normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const }),
+          };
+          const refunds = new RefundService(pool, refundGateway as never);
+          const idempotencyKey = `refund-concurrent-${randomUUID()}`;
+          const input = { paymentAttemptId, amountKobo: "10000", idempotencyKey, reason: "owner approved product refund", confirmed: true, adminId: 1 };
+          const firstRefund = refunds.create(input);
+          await providerStarted;
+          const replayRefund = await refunds.create(input);
+          assert.equal((replayRefund as { status: string }).status, "pending");
+          assert.equal(providerRefundCalls, 1, "a concurrent same-key replay cannot dispatch another provider refund");
+          releaseProviderCall();
+          const createdRefund = await firstRefund;
+          assert.equal((createdRefund as { status: string }).status, "pending");
+          assert.equal(providerRefundCalls, 1);
+
+          refundState = "succeeded";
+          const completedRefund = await refunds.create(input);
+          assert.equal((completedRefund as { status: string }).status, "succeeded");
+          assert.equal(providerRefundCalls, 1, "reconciling a pending refund uses status inquiry, never a second POST");
+          await assert.rejects(() => refunds.create({ ...input, amountKobo: "9999" }), (error: unknown) => statusCode(error) === 409,
+            "reusing the same idempotency key with a different amount is rejected");
+          assert.equal(Number((await pool.query("select count(*)::int as count from refund_requests where payment_attempt_id=$1", [paymentAttemptId])).rows[0]!.count), 1);
+          assert.equal(Number((await pool.query("select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1)", [idempotencyKey])).rows[0]!.count), 1);
+          await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-second-${randomUUID()}` }), (error: unknown) => statusCode(error) === 409,
+            "a new client idempotency key cannot bypass Bachs' one-refund-per-charge rule");
+          await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-over-${randomUUID()}`, amountKobo: "10001" }), (error: unknown) => statusCode(error) === 409,
+            "the refund cannot exceed the immutable product amount");
+          await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-no-confirm-${randomUUID()}`, confirmed: false }), (error: unknown) => statusCode(error) === 400);
+
+          const afterRefund = (await pool.query<{ orderStatus: string; paymentStatus: string; reservationStatus: string; onHand: number; reserved: number }>(
+            `select o.order_status as "orderStatus",pa.status as "paymentStatus",sr.status as "reservationStatus",vs.on_hand as "onHand",vs.reserved
+             from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+             join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [payableReference])).rows[0]!;
+          assert.deepEqual(afterRefund, { orderStatus: "paid", paymentStatus: "succeeded", reservationStatus: "consumed", onHand: 1, reserved: 0 },
+            "a refund does not reverse the original payment, order or inventory consumption");
+          assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='refund_request' and entity_id=(select id::text from refund_requests where idempotency_key=$1)", [idempotencyKey])).rows[0]!.count) >= 3, true,
+            "request, dispatch and provider outcomes are all auditable");
+          t.after(() => { releaseProviderCall(); });
+        });
 
         const expiryRaceFixture = await makeFixture(`expiry-race-${randomUUID().slice(0, 8)}`, [5]);
         const expiryRaceOrder = await commerce.checkout(`payment-expiry-race-${randomUUID()}`, { ...payload, items: [{ variantId: expiryRaceFixture.variantIds[0]!, quantity: 4 }] });

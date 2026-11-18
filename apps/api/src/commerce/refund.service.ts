@@ -1,0 +1,514 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
+import { createHash, randomUUID } from "node:crypto";
+import { DATABASE_POOL } from "../database/readiness.js";
+import { PAYMENT_GATEWAY } from "../providers/providers.module.js";
+import { ProviderError, type PaymentGateway, type RefundResult } from "../providers/contracts.js";
+import type { Pool, PoolClient } from "pg";
+
+const REFUND_LEASE_SECONDS = 60;
+const ACTIVE_REFUND_STATUSES = ["requested", "pending", "ambiguous", "succeeded"] as const;
+
+interface CreateRefundInput {
+  paymentAttemptId: string;
+  amountKobo: string;
+  idempotencyKey: string;
+  reason?: string;
+  confirmed: boolean;
+  adminId: number;
+}
+interface RefundRecord {
+  requestId: string;
+  paymentAttemptId: string;
+  orderReference: string;
+  productAmountKobo: string;
+  paymentStatus: string;
+  paymentCurrency: string;
+  paymentProvider: string;
+  chargeId: string;
+  sessionId: string;
+  collectedAmount: string;
+  paymentMethod: string;
+  paymentRefundable: boolean;
+  paymentConfirmedAt: Date | null;
+  requestAmountKobo: string;
+  requestStatus: RefundStatus;
+  requestHash: string;
+  providerScopeHash: string;
+  reason: string | null;
+  attemptId: string;
+  providerReference: string;
+  providerIdempotencyKey: string;
+  providerRefundId: string | null;
+  attemptStatus: RefundStatus;
+  requestedAmount: string;
+  dispatchedAt: Date | null;
+  leaseToken: string | null;
+  leaseValid: boolean;
+}
+type RefundStatus = "requested" | "pending" | "ambiguous" | "succeeded" | "failed" | "cancelled";
+type Queryable = Pick<PoolClient, "query">;
+
+@Injectable()
+export class RefundService {
+  constructor(
+    @Inject(DATABASE_POOL) private readonly pool: Pool | undefined,
+    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+  ) {}
+
+  async create(input: CreateRefundInput): Promise<Record<string, unknown>> {
+    const amountKobo = parsePositiveKobo(input.amountKobo);
+    if (!input.confirmed) throw new BadRequestException({ code: "REFUND_CONFIRMATION_REQUIRED" });
+    if (!UUID_PATTERN.test(input.paymentAttemptId) || !IDEMPOTENCY_PATTERN.test(input.idempotencyKey)) {
+      throw new BadRequestException({ code: "REFUND_REQUEST_INVALID" });
+    }
+    if (input.reason !== undefined && (input.reason.length < 1 || input.reason.length > 500)) {
+      throw new BadRequestException({ code: "REFUND_REASON_INVALID" });
+    }
+    const requestHash = sha256(JSON.stringify({ paymentAttemptId: input.paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null }));
+    const providerScopeHash = this.currentProviderScope();
+    const intent = await this.transaction(async (client) => {
+      const prior = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
+      if (prior) return this.assertSameIntent(prior, requestHash);
+
+      const payment = (await client.query<{
+        id: string; status: string; provider: string; orderCurrency: string; amountKobo: string;
+        providerCurrency: string | null; providerAmountPaid: string | null; providerPaymentMethod: string | null;
+        providerRefundable: boolean | null; providerReference: string | null; providerSessionId: string | null;
+        confirmedAt: Date | null; orderReference: string; productAmountKobo: string;
+      }>(
+        `select pa.id,pa.status,pa.provider,pa.order_currency as "orderCurrency",pa.amount_kobo::text as "amountKobo",
+                pa.provider_currency as "providerCurrency",pa.provider_amount_paid as "providerAmountPaid",
+                pa.provider_payment_method as "providerPaymentMethod",pa.provider_is_refundable as "providerRefundable",
+                pa.provider_reference as "providerReference",pa.provider_session_id as "providerSessionId",pa.confirmed_at as "confirmedAt",
+                o.order_reference as "orderReference",o.product_total_kobo::text as "productAmountKobo"
+         from payment_attempts pa join orders o on o.id=pa.order_id where pa.id=$1 for update of pa`,
+        [input.paymentAttemptId],
+      )).rows[0];
+      if (!payment) throw new NotFoundException({ code: "PAYMENT_NOT_FOUND" });
+      const priorAfterPaymentLock = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
+      if (priorAfterPaymentLock) return this.assertSameIntent(priorAfterPaymentLock, requestHash);
+      assertStoredEligibility(payment, amountKobo);
+
+      const existingActive = (await client.query<{ id: string }>(
+        `select id from refund_requests where payment_attempt_id=$1 and status=any($2::text[]) for update`,
+        [payment.id, [...ACTIVE_REFUND_STATUSES]],
+      )).rows[0];
+      if (existingActive) throw new ConflictException({ code: "REFUND_ALREADY_EXISTS" });
+
+      const requestId = randomUUID();
+      const attemptId = randomUUID();
+      const providerReference = `AUR-REF-${requestId}`;
+      const providerIdempotencyKey = `auray-refund-${requestId}`;
+      const requestedAmount = koboToDecimal(amountKobo);
+      await client.query(
+        `insert into refund_requests (id,payment_attempt_id,idempotency_key,request_hash,provider_scope_hash,amount_kobo,currency,status,requested_by,reason)
+         values ($1,$2,$3,$4,$5,$6,'NGN','requested',$7,$8)`,
+        [requestId, payment.id, input.idempotencyKey, requestHash, providerScopeHash, amountKobo.toString(), input.adminId, input.reason ?? null],
+      );
+      await client.query(
+        `insert into refund_attempts (id,refund_request_id,provider,provider_reference,provider_idempotency_key,provider_charge_id,
+           requested_amount,status)
+         values ($1,$2,'bachs',$3,$4,$5,$6,'requested')`,
+        [attemptId, requestId, providerReference, providerIdempotencyKey, payment.providerReference, requestedAmount],
+      );
+      await this.appendRefundEvent(client, requestId, attemptId, "refund.requested", "requested", {
+        paymentAttemptId: payment.id, chargeId: payment.providerReference, amountKobo: amountKobo.toString(), currency: "NGN",
+      });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.requested','refund_request',$2,$3::jsonb)`,
+        [input.adminId, requestId, JSON.stringify({ paymentAttemptId: payment.id, amountKobo: amountKobo.toString(), currency: "NGN", provider: "bachs" })],
+      );
+      const created = await this.findRequest(client, requestId, true);
+      if (!created) throw new InternalServerErrorException();
+      return { ...created, requestHash, providerScopeHash, requestStatus: "requested" as const, attemptStatus: "requested" as const,
+        dispatchedAt: null, leaseToken: null, leaseValid: false };
+    });
+
+    if (intent.requestStatus === "requested" && !intent.dispatchedAt) await this.dispatch(intent, input.adminId);
+    else if (["pending", "ambiguous"].includes(intent.requestStatus)) await this.reconcile(intent.requestId, input.adminId);
+    return this.get(intent.requestId);
+  }
+
+  async get(requestId: string): Promise<Record<string, unknown>> {
+    if (!UUID_PATTERN.test(requestId)) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
+    const result = await this.poolOrThrow().query<{
+      id: string; paymentAttemptId: string; amountKobo: string; currency: string; status: RefundStatus;
+      requestedAt: Date; updatedAt: Date; providerReference: string | null; providerRefundId: string | null;
+      providerAmount: string | null; providerCurrency: string | null; refundedAmount: string | null; failureCode: string | null;
+    }>(
+      `select rr.id,rr.payment_attempt_id as "paymentAttemptId",rr.amount_kobo::text as "amountKobo",rr.currency,rr.status,
+              rr.requested_at as "requestedAt",rr.updated_at as "updatedAt",ra.provider_reference as "providerReference",
+              ra.provider_refund_id as "providerRefundId",ra.provider_amount as "providerAmount",ra.provider_currency as "providerCurrency",
+              ra.refunded_amount as "refundedAmount",ra.failure_code as "failureCode"
+       from refund_requests rr join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1`, [requestId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
+    return { id: row.id, paymentAttemptId: row.paymentAttemptId, amountKobo: row.amountKobo, currency: row.currency,
+      status: row.status, requestedAt: row.requestedAt, updatedAt: row.updatedAt,
+      providerReference: row.providerReference, providerRefundId: row.providerRefundId,
+      providerAmount: row.providerAmount, providerCurrency: row.providerCurrency, refundedAmount: row.refundedAmount,
+      failureCode: row.failureCode };
+  }
+
+  async reconcile(requestId: string, adminId: number | null): Promise<void> {
+    const token = randomUUID();
+    const intent = await this.transaction(async (client) => {
+      const row = await this.findRequest(client, requestId, true);
+      if (!row || ["succeeded", "failed", "cancelled"].includes(row.requestStatus)) return null;
+      const claim = await client.query(
+        `update refund_attempts set reconcile_lease_token=$2,reconcile_lease_until=clock_timestamp()+($3::int*interval '1 second')
+         where id=$1 and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
+        [row.attemptId, token, REFUND_LEASE_SECONDS],
+      );
+      if ((claim.rowCount ?? 0) !== 1) return null;
+      return { ...row, leaseToken: token, leaseValid: true };
+    });
+    if (!intent) return;
+    if (intent.providerScopeHash !== this.currentProviderScope()) {
+      await this.finishAmbiguous(intent, "refund_provider_scope_changed", adminId);
+      return;
+    }
+
+    let result: RefundResult | null = null;
+    try {
+      result = intent.providerRefundId
+        ? await this.gateway.getRefundStatus(intent.providerRefundId)
+        : this.gateway.getRefundByCharge
+          ? await this.gateway.getRefundByCharge(intent.chargeId)
+          : null;
+    } catch (error) {
+      await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "provider_inquiry_failed", adminId);
+      return;
+    }
+    if (!result) {
+      await this.finishAmbiguous(intent, "refund_lookup_inconclusive", adminId);
+      return;
+    }
+    if (!refundIdentityMatches(intent, result)) {
+      await this.finishAmbiguous(intent, "provider_refund_mismatch", adminId, result);
+      return;
+    }
+    await this.applyProviderResult(intent, result, adminId);
+  }
+
+  async receiveWebhook(rawBody: Buffer, signature: string | undefined, timestamp: string | undefined): Promise<{ received: true }> {
+    if (!this.gateway.verifyWebhook(rawBody, signature, timestamp)) throw new BadRequestException({ code: "WEBHOOK_SIGNATURE_INVALID" });
+    let payload: unknown;
+    try { payload = JSON.parse(rawBody.toString("utf8")) as unknown; } catch { throw new BadRequestException({ code: "WEBHOOK_PAYLOAD_INVALID" }); }
+    const event = this.gateway.normalizeRefundEvent?.(payload);
+    if (!event || !event.eventId || !event.type.startsWith("refund.")) throw new BadRequestException({ code: "WEBHOOK_PAYLOAD_INVALID" });
+    const bodyHash = sha256(rawBody);
+    const eventRow = await this.transaction(async (client) => {
+      const match = (await client.query<{ requestId: string; attemptId: string; status: RefundStatus }>(
+        `select rr.id as "requestId",ra.id as "attemptId",rr.status from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id
+         where ra.provider='bachs' and (($1::text is not null and ra.provider_refund_id=$1) or ($2::text is not null and ra.provider_reference=$2))
+         order by rr.requested_at desc limit 1 for update of rr,ra`,
+        [event.providerRefundId ?? null, event.reference ?? null],
+      )).rows[0];
+      const attempt = match ? await this.findRequest(client, match.requestId, true) : null;
+      await client.query(
+        `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
+           provider_charge_id,provider_order_reference,processing_status)
+         values ('bachs',$1,$2,$3,clock_timestamp(),$4,$5,'received') on conflict (provider,provider_event_id) do nothing`,
+        [event.eventId, event.type, bodyHash, event.chargeId ?? null, event.reference ?? null],
+      );
+      if (!attempt || !match) return null;
+      await client.query(
+        `insert into refund_events (refund_request_id,refund_attempt_id,event_type,provider_event_id,payload_sha256,signature_verified_at,status,details)
+         values ($1,$2,'provider.refund_hint',$3,$4,clock_timestamp(),$5,$6::jsonb) on conflict (provider_event_id) where provider_event_id is not null do nothing`,
+        [match.requestId, match.attemptId, event.eventId, bodyHash, match.status,
+          JSON.stringify({ type: event.type, providerRefundId: event.providerRefundId ?? null, chargeId: event.chargeId ?? null,
+            reference: event.reference ?? null, requestedAmount: event.requestedAmount ?? null, refundedAmount: event.refundedAmount ?? null })],
+      );
+      return { requestId: match.requestId, status: match.status };
+    });
+    if (eventRow && !["succeeded", "failed", "cancelled"].includes(eventRow.status)) await this.reconcile(eventRow.requestId, null);
+    return { received: true };
+  }
+
+  private async dispatch(intent: RefundRecord, adminId: number | null): Promise<void> {
+    const token = randomUUID();
+    const claimed = await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.requestStatus !== "requested" || current.dispatchedAt || current.requestHash !== intent.requestHash || current.providerScopeHash !== this.currentProviderScope()) return null;
+      const claim = await client.query(
+        `update refund_attempts set reconcile_lease_token=$2,reconcile_lease_until=clock_timestamp()+($3::int*interval '1 second')
+         where id=$1 and status='requested' and dispatched_at is null and (reconcile_lease_token is null or reconcile_lease_until<clock_timestamp()) returning id`,
+        [current.attemptId, token, REFUND_LEASE_SECONDS],
+      );
+      return (claim.rowCount ?? 0) === 1 ? { ...current, leaseToken: token, leaseValid: true } : null;
+    });
+    if (!claimed) return;
+
+    let providerPayment;
+    let providerCheckout;
+    try {
+      providerPayment = await this.gateway.getPayment(claimed.chargeId);
+      providerCheckout = await this.gateway.getCheckoutSession(claimed.sessionId);
+    } catch (error) {
+      await this.finishAmbiguous(claimed, error instanceof ProviderError ? error.kind : "provider_payment_inquiry_failed", adminId);
+      return;
+    }
+    if (!providerEvidenceMatches(claimed, providerPayment, providerCheckout)) {
+      await this.failUnsent(claimed, "refund_eligibility_not_verified", adminId);
+      return;
+    }
+
+    const marked = await this.transaction(async (client) => {
+      const current = await this.findRequest(client, claimed.requestId, true);
+      if (!current || current.requestStatus !== "requested" || current.leaseToken !== token || !current.leaseValid || current.providerScopeHash !== this.currentProviderScope()) return false;
+      const update = await client.query(
+        `update refund_attempts set dispatched_at=clock_timestamp(),status='pending',provider_amount=$2,
+           reconcile_lease_until=clock_timestamp()+($4::int*interval '1 second')
+         where id=$1 and status='requested' and dispatched_at is null and reconcile_lease_token=$3 and reconcile_lease_until>clock_timestamp() returning id`,
+        [current.attemptId, current.requestedAmount, token, REFUND_LEASE_SECONDS],
+      );
+      if ((update.rowCount ?? 0) !== 1) return false;
+      await client.query("update refund_requests set status='pending',updated_at=clock_timestamp() where id=$1", [current.requestId]);
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.dispatch_started", "pending", { provider: "bachs", currency: "NGN" });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.provider_dispatch_started','refund_request',$2,$3::jsonb)`,
+        [adminId, current.requestId, JSON.stringify({ amountKobo: current.requestAmountKobo, currency: "NGN" })],
+      );
+      return true;
+    });
+    if (!marked) return;
+
+    let accepted: RefundResult;
+    try {
+      accepted = await this.gateway.initiateRefund({ chargeId: claimed.chargeId, amountKobo: BigInt(claimed.requestAmountKobo),
+        currency: "NGN", idempotencyKey: claimed.providerIdempotencyKey, reference: claimed.providerReference,
+        reason: claimed.reason ?? undefined, method: claimed.paymentMethod });
+    } catch (error) {
+      if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
+        await this.failAfterDefiniteRejection(claimed, error.kind, adminId);
+      } else {
+        await this.setAttemptAmbiguous(claimed, error instanceof ProviderError ? error.kind : "provider_write_ambiguous", adminId);
+      }
+      await this.reconcile(claimed.requestId, adminId);
+      return;
+    }
+    const saved = await this.transaction(async (client) => {
+      const current = await this.findRequest(client, claimed.requestId, true);
+      if (!current || current.leaseToken !== token || !current.leaseValid || current.requestStatus === "succeeded") return false;
+      await client.query(
+        `update refund_attempts set provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
+           provider_amount=coalesce($3,provider_amount),refunded_amount=coalesce($4,refunded_amount),provider_fee_amount=coalesce($5,provider_fee_amount),
+           provider_fee_bearer=coalesce($6,provider_fee_bearer),failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
+         where id=$1 and reconcile_lease_token=$7`,
+        [current.attemptId, accepted.providerRefundId, accepted.requestedAmount ?? accepted.amount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token],
+      );
+      return true;
+    });
+    if (saved) await this.reconcile(claimed.requestId, adminId);
+  }
+
+  private async applyProviderResult(intent: RefundRecord, result: RefundResult, adminId: number | null): Promise<void> {
+    const requested = parseNgnDecimal(result.requestedAmount ?? result.amount);
+    const refunded = parseNgnDecimal(result.refundedAmount);
+    let next: RefundStatus;
+    let failureCode: string | null = null;
+    if (result.status === "succeeded" && requested === BigInt(intent.requestAmountKobo) && refunded === BigInt(intent.requestAmountKobo)) next = "succeeded";
+    else if (result.status === "failed" && (refunded === null || refunded === 0n) && requested === BigInt(intent.requestAmountKobo)) next = "failed";
+    else if (result.status === "pending" && requested === BigInt(intent.requestAmountKobo)) next = "pending";
+    else { next = "ambiguous"; failureCode = "provider_refund_amount_or_status_mismatch"; }
+    await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return;
+      if (current.requestStatus === "succeeded") return;
+      if (current.requestStatus === "failed" && next !== "failed") return;
+      await client.query(
+        `update refund_attempts set status=$2,provider_refund_id=coalesce(nullif($3,''),provider_refund_id),
+           provider_amount=coalesce($4,provider_amount),refunded_amount=coalesce($5,refunded_amount),provider_currency=coalesce($9,provider_currency),
+           provider_fee_amount=coalesce($6,provider_fee_amount),provider_fee_bearer=coalesce($7,provider_fee_bearer),
+           failure_code=$8,confirmed_at=case when $10 then clock_timestamp() else confirmed_at end,
+           reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$11`,
+        [current.attemptId, next, result.providerRefundId, result.requestedAmount ?? result.amount, result.refundedAmount,
+          result.feeAmount, result.feeBearer, failureCode, result.currency ?? null, next === "succeeded" || next === "failed", intent.leaseToken],
+      );
+      await client.query("update refund_requests set status=$2,updated_at=clock_timestamp() where id=$1", [current.requestId, next]);
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, `provider.refund_${next}`, next, {
+        providerRefundId: result.providerRefundId || null, chargeId: result.chargeId ?? null, reference: result.reference ?? null,
+        requestedAmount: result.requestedAmount ?? result.amount, refundedAmount: result.refundedAmount ?? null,
+        currency: "NGN", feeAmount: result.feeAmount ?? null, feeBearer: result.feeBearer ?? null,
+      });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,$2,'refund_request',$3,$4::jsonb)`,
+        [adminId, `refund.${next}`, current.requestId, JSON.stringify({ providerRefundId: result.providerRefundId || null,
+          amountKobo: current.requestAmountKobo, refundedAmount: result.refundedAmount ?? null, currency: "NGN", failureCode })],
+      );
+    });
+  }
+
+  private async finishAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<void> {
+    await this.setAttemptAmbiguous(intent, reason, adminId, result);
+  }
+
+  private async setAttemptAmbiguous(intent: RefundRecord, reason: string, adminId: number | null, result?: RefundResult): Promise<void> {
+    await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || current.requestStatus === "succeeded") return;
+      await client.query(
+        `update refund_attempts set status='ambiguous',provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
+           failure_code=$3,reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$4`,
+        [current.attemptId, result?.providerRefundId ?? "", safeCode(reason), intent.leaseToken],
+      );
+      await client.query("update refund_requests set status='ambiguous',updated_at=clock_timestamp() where id=$1", [current.requestId]);
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.outcome_ambiguous", "ambiguous", {
+        failureCode: safeCode(reason), providerRefundId: result?.providerRefundId ?? null,
+      });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.outcome_ambiguous','refund_request',$2,$3::jsonb)`,
+        [adminId, current.requestId, JSON.stringify({ failureCode: safeCode(reason) })],
+      );
+    });
+  }
+
+  private async failUnsent(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
+    await this.finishFailed(intent, reason, adminId, false);
+  }
+
+  private async failAfterDefiniteRejection(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
+    await this.finishFailed(intent, reason, adminId, true);
+  }
+
+  private async finishFailed(intent: RefundRecord, reason: string, adminId: number | null, dispatched: boolean): Promise<void> {
+    await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return;
+      if (dispatched && current.dispatchedAt) {
+        await client.query(`update refund_attempts set status='ambiguous',failure_code=$2,reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$3`, [current.attemptId, safeCode(reason), intent.leaseToken]);
+        await client.query("update refund_requests set status='ambiguous',updated_at=clock_timestamp() where id=$1", [current.requestId]);
+        await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.write_rejected_ambiguous", "ambiguous", { failureCode: safeCode(reason) });
+        return;
+      }
+      await client.query(`update refund_attempts set status='failed',failure_code=$2,confirmed_at=clock_timestamp(),reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$3`, [current.attemptId, safeCode(reason), intent.leaseToken]);
+      await client.query("update refund_requests set status='failed',updated_at=clock_timestamp() where id=$1", [current.requestId]);
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.failed_without_payout", "failed", { failureCode: safeCode(reason) });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.failed','refund_request',$2,$3::jsonb)`,
+        [adminId, current.requestId, JSON.stringify({ failureCode: safeCode(reason), dispatched })],
+      );
+    });
+  }
+
+  private async findByIdempotencyKey(client: Queryable, key: string, lock: boolean): Promise<RefundRecord | null> {
+    const row = (await client.query<{ id: string }>(`select id from refund_requests where idempotency_key=$1${lock ? " for update" : ""}`, [key])).rows[0];
+    return row ? this.findRequest(client, row.id, lock) : null;
+  }
+
+  private async findRequest(client: Queryable, requestId: string, lock: boolean): Promise<RefundRecord | null> {
+    const row = (await client.query<RefundRecord>(
+      `select rr.id as "requestId",rr.payment_attempt_id as "paymentAttemptId",o.order_reference as "orderReference",
+              o.product_total_kobo::text as "productAmountKobo",pa.status as "paymentStatus",pa.provider_currency as "paymentCurrency",
+              pa.provider as "paymentProvider",pa.provider_reference as "chargeId",pa.provider_session_id as "sessionId",
+              pa.provider_amount_paid as "collectedAmount",pa.provider_payment_method as "paymentMethod",
+              coalesce(pa.provider_is_refundable,false) as "paymentRefundable",pa.confirmed_at as "paymentConfirmedAt",
+              rr.amount_kobo::text as "requestAmountKobo",rr.status as "requestStatus",rr.request_hash as "requestHash",
+              rr.provider_scope_hash as "providerScopeHash",rr.reason,ra.id as "attemptId",ra.provider_reference as "providerReference",
+              ra.provider_idempotency_key as "providerIdempotencyKey",ra.provider_refund_id as "providerRefundId",
+              ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.dispatched_at as "dispatchedAt",
+              ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
+       from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id
+       join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra,pa" : ""}`,
+      [requestId],
+    )).rows[0];
+    return row ?? null;
+  }
+
+  private async appendRefundEvent(client: Queryable, requestId: string, attemptId: string, eventType: string, status: RefundStatus, details: Record<string, unknown>): Promise<void> {
+    await client.query("insert into refund_events (refund_request_id,refund_attempt_id,event_type,status,details) values ($1,$2,$3,$4,$5::jsonb)",
+      [requestId, attemptId, eventType, status, JSON.stringify(details)]);
+  }
+
+  private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.poolOrThrow().connect();
+    try { await client.query("begin"); const result = await work(client); await client.query("commit"); return result; }
+    catch (error) { await client.query("rollback"); throw error; }
+    finally { client.release(); }
+  }
+
+  private poolOrThrow(): Pool {
+    if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" });
+    return this.pool;
+  }
+
+  private currentProviderScope(): string {
+    const key = process.env.BACHS_API_KEY;
+    if (!key) throw new ServiceUnavailableException({ code: "REFUND_PROVIDER_UNAVAILABLE" });
+    const environment = process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox";
+    return sha256(`bachs:${environment}:${key}`);
+  }
+
+  private assertSameIntent(prior: RefundRecord, requestHash: string): RefundRecord {
+    if (prior.requestHash !== requestHash) throw new ConflictException({ code: "IDEMPOTENCY_KEY_REUSED" });
+    if (prior.providerScopeHash !== this.currentProviderScope()) throw new ConflictException({ code: "REFUND_PROVIDER_SCOPE_CHANGED" });
+    return prior;
+  }
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9_-]{16,160}$/;
+
+function assertStoredEligibility(payment: {
+  status: string; provider: string; orderCurrency: string; amountKobo: string; providerCurrency: string | null;
+  providerAmountPaid: string | null; providerPaymentMethod: string | null; providerRefundable: boolean | null;
+  providerReference: string | null; providerSessionId: string | null; confirmedAt: Date | null; productAmountKobo: string;
+}, requestAmount: bigint): void {
+  const paid = parseNgnDecimal(payment.providerAmountPaid);
+  const productAmount = parsePositiveKobo(payment.productAmountKobo);
+  const persistedAmount = parsePositiveKobo(payment.amountKobo);
+  if (!(["succeeded", "on_hold"].includes(payment.status)) || payment.provider !== "bachs" || payment.orderCurrency !== "NGN" ||
+      payment.providerCurrency !== "NGN" || payment.providerRefundable !== true || !["NGN_CARD", "card"].includes(payment.providerPaymentMethod ?? "") ||
+      !payment.providerReference || !payment.providerSessionId || !payment.confirmedAt || paid === null || paid <= 0n ||
+      productAmount !== persistedAmount || requestAmount > productAmount || requestAmount > paid) {
+    throw new ConflictException({ code: "REFUND_NOT_ELIGIBLE" });
+  }
+}
+
+function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: string; checkoutId?: string; status: string; refundable?: boolean; currency?: string; paymentMethod?: string; amount?: string; amountPaid?: string }, checkout: { checkoutId: string; status: string; paymentStatus: string; reference?: string; amount?: string; currency?: string; chargeId?: string; chargeStatus?: string; chargeAmount?: string; chargeCurrency?: string }): boolean {
+  const paidAmount = parseNgnDecimal(payment.amountPaid);
+  const chargeAmount = parseNgnDecimal(checkout.chargeAmount);
+  return payment.paymentId === intent.chargeId && payment.checkoutId === intent.sessionId && payment.status.toLowerCase() === "succeeded" &&
+    payment.refundable === true && payment.currency === "NGN" && ["NGN_CARD", "card"].includes(payment.paymentMethod ?? "") &&
+    paidAmount !== null && paidAmount >= BigInt(intent.requestAmountKobo) &&
+    checkout.checkoutId === intent.sessionId && checkout.status.toLowerCase() === "completed" && checkout.paymentStatus.toLowerCase() === "succeeded" &&
+    checkout.reference === intent.orderReference && checkout.currency === "NGN" && parseNgnDecimal(checkout.amount) === BigInt(intent.productAmountKobo) &&
+    checkout.chargeId === intent.chargeId && checkout.chargeStatus?.toLowerCase() === "succeeded" && checkout.chargeCurrency === "NGN" && chargeAmount === paidAmount;
+}
+
+function refundIdentityMatches(intent: RefundRecord, result: RefundResult): boolean {
+  return result.providerRefundId.length > 0 && result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
+    (result.currency === undefined || result.currency === "NGN");
+}
+
+function parsePositiveKobo(input: string): bigint {
+  if (!/^[1-9][0-9]{0,14}$/.test(input)) throw new BadRequestException({ code: "REFUND_AMOUNT_INVALID" });
+  const amount = BigInt(input);
+  if (amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadRequestException({ code: "REFUND_AMOUNT_INVALID" });
+  return amount;
+}
+
+function parseNgnDecimal(value: string | null | undefined): bigint | null {
+  if (!value || !/^(0|[1-9][0-9]*)(?:\.([0-9]{1,2}))?$/.test(value)) return null;
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole!) * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+
+function koboToDecimal(kobo: bigint): string { return `${kobo / 100n}.${(kobo % 100n).toString().padStart(2, "0")}`; }
+function sha256(value: string | Buffer): string { return createHash("sha256").update(value).digest("hex"); }
+function safeCode(value: string): string { return value.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 80); }

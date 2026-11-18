@@ -164,6 +164,63 @@ test("Bachs blocks NGN bank transfer refunds and requires credentials", async ()
   await assert.rejects(() => new BachsPaymentGateway({}).getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
 });
 
+test("Bachs refund requests carry stable idempotency and retain provider identity and fee evidence", async () => {
+  const calls: Array<{ url: string; init?: RequestInit }> = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input, init) => {
+    calls.push({ url: String(input), init });
+    if (String(input).endsWith("/v1/refunds")) return response({
+      refund_id: "rf_exact", charge_id: "ch_exact", reference: "AUR-REF-123", status: "processing",
+      requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "1.00", fee_bearer: "merchant",
+    });
+    return response({
+      refund_id: "rf_exact", charge_id: "ch_exact", reference: "AUR-REF-123", status: "paid",
+      requested_amount: "100.00", refunded_amount: "100.00", refund_fee_amount: "1.00", fee_bearer: "merchant",
+    });
+  });
+  const created = await gateway.initiateRefund({ chargeId: "ch_exact", amountKobo: 10000n, currency: "NGN",
+    idempotencyKey: "auray-refund-stable-123", reference: "AUR-REF-123", reason: "Customer request" });
+  assert.equal(created.status, "pending");
+  assert.equal(created.providerRefundId, "rf_exact");
+  assert.equal(created.chargeId, "ch_exact");
+  assert.equal(created.reference, "AUR-REF-123");
+  assert.equal(created.requestedAmount, "100.00");
+  assert.equal(created.refundedAmount, "0.00");
+  assert.equal(created.currency, undefined, "the adapter does not invent a provider-reported currency");
+  assert.equal(created.feeAmount, "1.00");
+  assert.equal(created.feeBearer, "merchant");
+  assert.equal(new Headers(calls[0]?.init?.headers).get("Idempotency-Key"), "auray-refund-stable-123");
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
+    charge_id: "ch_exact", reference: "AUR-REF-123", idempotency_key: "auray-refund-stable-123", amount: "100.00", reason: "Customer request",
+  });
+  const completed = await gateway.getRefundStatus("rf_exact");
+  assert.equal(completed.status, "succeeded");
+  assert.equal(completed.refundedAmount, "100.00");
+});
+
+test("Bachs refund recovery reads by charge and normalizes signed refund event identities", async () => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input) => {
+    if (String(input).endsWith("/ch_missing")) return response({ detail: "Not found" }, 404);
+    return response({ refund: {
+      refund_id: "rf_found", charge_id: "ch_found", reference: "AUR-REF-FOUND", status: "paid",
+      requested_amount: "12.34", refunded_amount: "12.34",
+    } });
+  });
+  assert.equal(await gateway.getRefundByCharge("ch_missing"), null);
+  const recovered = await gateway.getRefundByCharge("ch_found");
+  assert.equal(recovered?.providerRefundId, "rf_found");
+  assert.equal(recovered?.chargeId, "ch_found");
+  assert.equal(recovered?.reference, "AUR-REF-FOUND");
+  assert.equal(recovered?.requestedAmount, "12.34");
+  assert.equal(recovered?.refundedAmount, "12.34");
+  assert.equal(recovered?.currency, undefined);
+  assert.deepEqual(gateway.normalizeRefundEvent({ id: "evt_refund", type: "refund.paid", data: {
+    refund_id: "rf_found", charge_id: "ch_found", reference: "AUR-REF-FOUND", requested_amount: "12.34", refunded_amount: "12.34",
+  } }), {
+    eventId: "evt_refund", type: "refund.paid", status: "succeeded", providerRefundId: "rf_found",
+    chargeId: "ch_found", reference: "AUR-REF-FOUND", requestedAmount: "12.34", refundedAmount: "12.34", currency: undefined,
+  });
+});
+
 test("SendByte uses stable idempotency key, verifies signed webhooks and classifies missing credentials", async () => {
   const sent: unknown[] = [];
   const mock = { emails: { send: async (payload: unknown) => { sent.push(payload); return { id: "em_1" }; } } } as never;
