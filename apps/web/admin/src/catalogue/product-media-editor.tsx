@@ -141,6 +141,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     updateUpload(upload.id, { status: "uploading", error: "", altError: "" });
     try {
       const saved = await adapter.uploadProductMedia(productId, upload.file, altText);
+      mutationVersion.current += 1;
       setMedia((current) => [...current, saved].sort((a, b) => a.position - b.position));
       setUploads((current) => current.filter((item) => item.id !== upload.id));
       if (saved.url !== upload.previewUrl) releaseUrl(upload.previewUrl);
@@ -166,11 +167,13 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       return;
     }
     if (!altLock.current.tryAcquire()) return;
+    mutationVersion.current += 1;
     setSavingAltId(item.id);
     setMediaError("");
     setNotice("");
     try {
       const saved = await adapter.updateProductMedia(item.id, { altText });
+      mutationVersion.current += 1;
       setMedia((current) => current.map((row) => row.id === item.id ? { ...saved, url: row.url } : row));
       setAltDrafts((current) => {
         if (current[item.id] !== submittedText) return current;
@@ -202,6 +205,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     [next[index], next[targetIndex]] = [next[targetIndex]!, next[index]!];
     try {
       const reordered = await Promise.all(next.map((row, position) => adapter.updateProductMedia(row.id, { position })));
+      mutationVersion.current += 1;
       const savedById = new Map(reordered.map((row) => [row.id, row]));
       setMedia(next.map((row, position) => ({ ...savedById.get(row.id)!, url: row.url, position })));
       setNotice("Image order saved.");
@@ -223,6 +227,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     setNotice("");
     try {
       await adapter.deleteProductMedia(pendingDelete.id);
+      mutationVersion.current += 1;
       setMedia((current) => current.filter((item) => item.id !== pendingDelete.id).map((item, position) => ({ ...item, position })));
       setPendingDelete(null);
       setNotice("Image removed.");

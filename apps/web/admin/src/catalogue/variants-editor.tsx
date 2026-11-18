@@ -55,7 +55,7 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
       const merged = refreshed.map((item) => {
         const previous = currentById.get(item.id);
         return previous && (inventoryVersions.current.get(item.id) ?? 0) !== (versions.get(item.id) ?? 0)
-          ? { ...item, onHand: previous.onHand }
+          ? previous
           : item;
       });
       if (inventoryCollectionVersion.current !== collectionVersion) {

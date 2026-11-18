@@ -187,6 +187,71 @@ test("a list request started before upload cannot replace the uploaded image", a
   await testing.screen.findByRole("img", { name: "New linen shirt" });
 });
 
+test("a list request started during upload cannot replace the committed gallery", async () => {
+  const uploadResult = deferred<ProductMedia>();
+  const pendingRead = deferred<ProductMedia[]>();
+  const saved = media({ id: "upload-during-read", url: "https://example.test/committed.webp", altText: "Committed linen shirt" });
+  const initialAdapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return []; },
+    async uploadProductMedia() { return uploadResult.promise; },
+  };
+  const refreshedAdapter: CatalogueAdapter = {
+    ...initialAdapter,
+    async listProductMedia() { return pendingRead.promise; },
+  };
+  const view = renderMedia(initialAdapter);
+  await testing.screen.findByText("No product images yet");
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: saved.altText } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Upload image" }));
+  await testing.screen.findByRole("button", { name: "Uploading…" });
+
+  view.rerender(<ProductMediaEditor adapter={refreshedAdapter} productId={validProduct().id} isMock />);
+  await testing.act(async () => {
+    uploadResult.resolve(saved);
+    await uploadResult.promise;
+  });
+  await testing.screen.findByText("Image uploaded.");
+  await testing.act(async () => {
+    pendingRead.resolve([]);
+    await pendingRead.promise;
+  });
+  assert.ok(testing.screen.getByRole("img", { name: saved.altText }));
+});
+
+test("a list request started during an alt-text save cannot restore older media metadata", async () => {
+  const item = media({ id: "alt-read-race", altText: "Original garment" });
+  const saveResult = deferred<ProductMedia>();
+  const pendingRead = deferred<ProductMedia[]>();
+  const initialAdapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return [item]; },
+    async updateProductMedia(_id, input) { return saveResult.promise.then(() => ({ ...item, ...input })); },
+  };
+  const refreshedAdapter: CatalogueAdapter = {
+    ...initialAdapter,
+    async listProductMedia() { return pendingRead.promise; },
+  };
+  const view = renderMedia(initialAdapter);
+  await testing.screen.findByRole("img", { name: item.altText });
+  const input = testing.screen.getByLabelText("Alternative text") as HTMLInputElement;
+  testing.fireEvent.change(input, { target: { value: "Committed garment description" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save text" }));
+
+  view.rerender(<ProductMediaEditor adapter={refreshedAdapter} productId={validProduct().id} isMock />);
+  await testing.act(async () => {
+    saveResult.resolve(item);
+    await saveResult.promise;
+  });
+  await testing.screen.findByText("Alternative text saved.");
+  await testing.act(async () => {
+    pendingRead.resolve([item]);
+    await pendingRead.promise;
+  });
+  assert.ok(testing.screen.getByRole("img", { name: "Committed garment description" }));
+});
+
 test("an obsolete list failure after upload does not replace gallery success with a load error", async () => {
   const initialRead = deferred<ProductMedia[]>();
   const saved = media({ id: "uploaded-before-read-failure", url: "https://example.test/success.webp", altText: "Saved garment" });

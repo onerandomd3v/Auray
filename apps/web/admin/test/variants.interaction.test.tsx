@@ -216,6 +216,58 @@ test("an older inventory refresh cannot replace a stock save completed while it 
   assert.equal(testing.screen.getByLabelText("Current stock on hand for NEWER").textContent, "22");
 });
 
+test("a stale inventory refresh preserves newer variant metadata and stock", async () => {
+  const conflicted = validVariant({ id: "variant-conflict-metadata", sku: "CONFLICT-METADATA", onHand: 8 });
+  const editable = validVariant({ id: "variant-editable", sku: "EDITABLE", onHand: 3, size: "S" });
+  const pendingRefresh = deferred<ReturnType<typeof validVariant>[]>();
+  let latestEditable = editable;
+  let reads = 0;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() {
+      reads += 1;
+      return reads === 1 ? [conflicted, editable] : pendingRefresh.promise;
+    },
+    async updateVariant(id, input) {
+      if (id === conflicted.id) throw new CatalogueError("Reservation conflict", "CONFLICT", 409);
+      latestEditable = validVariant({
+        ...latestEditable,
+        sku: input.sku ?? latestEditable.sku,
+        size: input.size ?? latestEditable.size,
+        color: input.color ?? latestEditable.color,
+        colorCode: input.colorCode === undefined ? latestEditable.colorCode : input.colorCode,
+        priceKobo: input.priceKobo === undefined ? latestEditable.priceKobo : String(input.priceKobo),
+        isActive: input.isActive ?? latestEditable.isActive,
+        onHand: input.onHand ?? latestEditable.onHand,
+      });
+      return latestEditable;
+    },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
+  const conflictForm = stockForms[0]!;
+  const conflictStock = testing.within(conflictForm).getByLabelText("On hand quantity");
+  testing.fireEvent.change(conflictStock, { target: { value: "7" } });
+  testing.fireEvent.click(testing.within(conflictForm).getByRole("button", { name: "Save stock" }));
+  await testing.screen.findByRole("button", { name: "Refreshing…" });
+
+  const editableForm = testing.screen.getByRole("form", { name: "Edit variant EDITABLE" });
+  testing.fireEvent.change(testing.within(editableForm).getByLabelText(/^SKU/), { target: { value: "LATEST-EDITABLE" } });
+  testing.fireEvent.submit(editableForm);
+  await testing.screen.findByText("Saved");
+  const stockForm = testing.screen.getByRole("form", { name: "Stock quantity for LATEST-EDITABLE" });
+  testing.fireEvent.change(testing.within(stockForm).getByLabelText("On hand quantity"), { target: { value: "22" } });
+  testing.fireEvent.submit(stockForm);
+  await testing.screen.findByText("Stock saved.");
+
+  await testing.act(async () => {
+    pendingRefresh.resolve([conflicted, editable]);
+    await pendingRefresh.promise;
+  });
+  assert.ok(testing.screen.getByRole("form", { name: "Edit variant LATEST-EDITABLE" }));
+  assert.equal(testing.screen.getByLabelText("Current stock on hand for LATEST-EDITABLE").textContent, "22");
+});
+
 test("a late earlier inventory refresh cannot replace a newer refresh result", async () => {
   const first = validVariant({ id: "variant-refresh-first", sku: "REFRESH-FIRST", onHand: 8 });
   const second = validVariant({ id: "variant-refresh-second", sku: "REFRESH-SECOND", onHand: 4 });
