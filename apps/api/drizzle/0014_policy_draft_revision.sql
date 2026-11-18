@@ -1,0 +1,2 @@
+ALTER TABLE "policy_drafts" ADD COLUMN "revision" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "policy_drafts" ADD CONSTRAINT "policy_drafts_revision_positive" CHECK ("policy_drafts"."revision" > 0);
