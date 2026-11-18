@@ -54,6 +54,7 @@ interface RefundRecord {
   providerReference: string;
   providerIdempotencyKey: string;
   providerRefundId: string | null;
+  signedProviderRefundId: string | null;
   attemptStatus: RefundStatus;
   requestedAmount: string;
   dispatchedAt: Date | null;
@@ -242,10 +243,12 @@ export class RefundService {
       }
     }
 
+    const providerRefundId = intent.providerRefundId ?? intent.signedProviderRefundId;
+    const reconciliationIntent = providerRefundId ? { ...intent, providerRefundId } : intent;
     let result: RefundResult | null = null;
     try {
-      result = intent.providerRefundId
-        ? await this.gateway.getRefundStatus(intent.providerRefundId)
+      result = providerRefundId
+        ? await this.gateway.getRefundStatus(providerRefundId)
         : this.gateway.getRefundByCharge
           ? await this.gateway.getRefundByCharge(intent.chargeId)
           : null;
@@ -254,16 +257,16 @@ export class RefundService {
       return false;
     }
     if (!result) {
-      if (!intent.providerRefundId && intent.dispatchedAt && Date.now() - intent.dispatchedAt.getTime() < BachsRefundIdempotencyWindowMs) {
+      if (!providerRefundId && intent.dispatchedAt && Date.now() - intent.dispatchedAt.getTime() < BachsRefundIdempotencyWindowMs) {
         return this.recoverDispatchWithProviderIdempotency(intent, adminId);
       }
-      await this.finishAmbiguous(intent, "refund_lookup_inconclusive", adminId);
+      await this.finishAmbiguous(reconciliationIntent, "refund_lookup_inconclusive", adminId);
       return false;
     }
-    if (!refundIdentityMatches(intent, result)) {
-      return this.finishAmbiguous(intent, "provider_refund_mismatch", adminId, result);
+    if (!refundIdentityMatches(reconciliationIntent, result)) {
+      return this.finishAmbiguous(reconciliationIntent, "provider_refund_mismatch", adminId, result);
     }
-    return this.applyProviderResult(intent, result, adminId);
+    return this.applyProviderResult(reconciliationIntent, result, adminId);
   }
 
   private async recoverDispatchWithProviderIdempotency(intent: RefundRecord, adminId: number | null): Promise<boolean> {
@@ -272,7 +275,7 @@ export class RefundService {
     if (!writeScopeMatches) return this.finishAmbiguous(intent, "refund_idempotent_recovery_scope_changed", adminId);
     const canRecover = await this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
-      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || !current.dispatchedAt || current.providerRefundId ||
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || !current.dispatchedAt || current.providerRefundId || current.signedProviderRefundId ||
           current.providerScopeHash !== intent.providerScopeHash || current.dispatchFeeBearer !== intent.dispatchFeeBearer ||
           ["succeeded", "failed", "cancelled"].includes(current.requestStatus)) return false;
       await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.idempotent_dispatch_recovery_started", "pending", {
@@ -340,9 +343,11 @@ export class RefundService {
         [event.eventId, event.type, bodyHash, event.chargeId ?? null],
       );
       const webhook = insertedEvent.rows[0];
-      if (!attempt || !match || webhook?.processingStatus === "processed" || webhook?.processingStatus === "ignored" ||
-          (webhook?.processingStatus === "processing" && webhook.attemptedAt && Date.now() - webhook.attemptedAt.getTime() < REFUND_LEASE_SECONDS * 1000)) return null;
-      const lockedIdentityMatches = (!event.providerRefundId || !attempt.providerRefundId || event.providerRefundId === attempt.providerRefundId) &&
+      if (webhook?.processingStatus === "processing" && webhook.attemptedAt &&
+          Date.now() - webhook.attemptedAt.getTime() < REFUND_LEASE_SECONDS * 1000) return { retryable: true as const };
+      if (!attempt || !match || webhook?.processingStatus === "processed" || webhook?.processingStatus === "ignored") return null;
+      const lockedProviderRefundId = attempt.providerRefundId ?? attempt.signedProviderRefundId;
+      const lockedIdentityMatches = (!event.providerRefundId || !lockedProviderRefundId || event.providerRefundId === lockedProviderRefundId) &&
         (!event.reference || event.reference === attempt.providerReference) && (!event.chargeId || event.chargeId === attempt.chargeId);
       if (!lockedIdentityMatches) {
         await client.query("update provider_webhook_events set processing_status='ignored',processed_at=clock_timestamp(),processing_claim_token=null,failure_code='refund_identity_changed' where id=$1", [webhook.id]);
@@ -360,12 +365,17 @@ export class RefundService {
       return { requestId: match.requestId, status: attempt.requestStatus, eventId: event.eventId, webhookId: webhook!.id,
         claimToken, dispatched: attempt.dispatchedAt !== null };
     });
+    if (eventRow?.retryable) throw new ServiceUnavailableException({ code: "REFUND_WEBHOOK_RETRY" });
     if (eventRow) {
       const inquiryRequired = eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status);
       const inquiryRan = inquiryRequired
         ? await this.reconcile(eventRow.requestId, null)
         : eventRow.dispatched;
-      if (inquiryRan) {
+      const outcome = inquiryRan && inquiryRequired
+        ? await this.poolOrThrow().query<{ status: RefundStatus }>("select status from refund_requests where id=$1", [eventRow.requestId])
+        : null;
+      const terminal = !inquiryRequired || ["succeeded", "failed", "cancelled"].includes(outcome?.rows[0]?.status ?? "");
+      if (inquiryRan && terminal) {
         const completed = await this.poolOrThrow().query(
           "update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),processing_claim_token=null,failure_code=null where id=$1 and processing_status='processing' and processing_claim_token=$2 returning id",
           [eventRow.webhookId, eventRow.claimToken],
@@ -502,7 +512,7 @@ export class RefundService {
            failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
          where id=$1 and reconcile_lease_token=$7`,
         [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", safeProviderAmount(accepted.requestedAmount ?? accepted.amount),
-          safeProviderAmount(accepted.refundedAmount), safeProviderAmount(accepted.feeAmount), accepted.feeBearer, token, responseIdentityMatches],
+          safeProviderAmount(accepted.refundedAmount), safeProviderAmount(accepted.feeAmount), safeFeeBearer(accepted.feeBearer), token, responseIdentityMatches],
       );
       if (!responseIdentityMatches) await this.appendRefundEvent(client, current.requestId, current.attemptId, "provider.refund_acknowledgment_mismatch", "pending", {
         providerRefundId: accepted.providerRefundId || null, chargeId: accepted.chargeId ?? null, reference: accepted.reference ?? null,
@@ -550,7 +560,7 @@ export class RefundService {
            failure_code=$8,confirmed_at=case when $10 then clock_timestamp() else confirmed_at end,
            reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$11`,
         [current.attemptId, next, result.providerRefundId, safeProviderAmount(result.requestedAmount ?? result.amount),
-          safeProviderAmount(result.refundedAmount), safeProviderAmount(result.feeAmount), result.feeBearer, failureCode,
+          safeProviderAmount(result.refundedAmount), safeProviderAmount(result.feeAmount), safeFeeBearer(result.feeBearer), failureCode,
           result.currency ?? null, next === "succeeded" || next === "failed", intent.leaseToken],
       );
       await client.query("update refund_requests set status=$2,updated_at=clock_timestamp() where id=$1", [current.requestId, next]);
@@ -699,6 +709,9 @@ export class RefundService {
               rr.provider_scope_hash as "providerScopeHash",rr.provider_merchant_id as "providerMerchantId",
               rr.provider_environment as "providerEnvironment",rr.reason,ra.id as "attemptId",ra.provider_reference as "providerReference",
               ra.provider_idempotency_key as "providerIdempotencyKey",ra.provider_refund_id as "providerRefundId",
+              (select re.details->>'providerRefundId' from refund_events re where re.refund_attempt_id=ra.id
+                and re.event_type='provider.refund_hint' and nullif(re.details->>'providerRefundId','') is not null
+                order by re.recorded_at desc,re.id desc limit 1) as "signedProviderRefundId",
               ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.provider_fee_bearer as "providerFeeBearer",
               ra.dispatch_fee_bearer as "dispatchFeeBearer",ra.dispatched_at as "dispatchedAt",
               ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
@@ -776,7 +789,9 @@ function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: str
 }
 
 function refundIdentityMatches(intent: RefundRecord, result: RefundResult): boolean {
-  return result.providerRefundId.length > 0 && result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
+  const expectedProviderRefundId = intent.providerRefundId ?? intent.signedProviderRefundId;
+  return result.providerRefundId.length > 0 && (!expectedProviderRefundId || result.providerRefundId === expectedProviderRefundId) &&
+    result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
     (result.currency === "NGN" || (result.currency === undefined && result.currencyPresent !== true && intent.paymentCurrency === "NGN"));
 }
 
@@ -796,6 +811,10 @@ function parseNgnDecimal(value: string | null | undefined): bigint | null {
 function safeProviderAmount(value: string | null | undefined): string | null {
   const kobo = parseNgnDecimal(value);
   return kobo === null || kobo > BigInt(Number.MAX_SAFE_INTEGER) ? null : koboToDecimal(kobo);
+}
+
+function safeFeeBearer(value: string | null | undefined): "org" | "customer" | null {
+  return value === "org" || value === "customer" ? value : null;
 }
 
 function koboToDecimal(kobo: bigint): string { return `${kobo / 100n}.${(kobo % 100n).toString().padStart(2, "0")}`; }
