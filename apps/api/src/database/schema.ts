@@ -433,6 +433,7 @@ export const providerWebhookEvents = pgTable(
     signatureVerifiedAt: timestamp("signature_verified_at", { withTimezone: true }),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     processingAttemptedAt: timestamp("processing_attempted_at", { withTimezone: true }),
+    processingClaimToken: uuid("processing_claim_token"),
     processedAt: timestamp("processed_at", { withTimezone: true }),
     processingStatus: varchar("processing_status", { length: 24 }).notNull().default("received"),
     failureCode: varchar("failure_code", { length: 80 }),

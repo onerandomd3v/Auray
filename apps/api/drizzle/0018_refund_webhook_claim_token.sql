@@ -1,0 +1,1 @@
+ALTER TABLE "provider_webhook_events" ADD COLUMN "processing_claim_token" uuid;

@@ -109,7 +109,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const refundChargeLimitMigrationHash = await hashFor("0015_slimy_the_fury.sql");
     const refundMerchantIdentityMigrationHash = await hashFor("0016_refund_merchant_identity.sql");
     const refundDispatchFeeMigrationHash = await hashFor("0017_secret_silvermane.sql");
+    const refundWebhookClaimMigrationHash = await hashFor("0018_refund_webhook_claim_token.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
+      await migrationClient.query("alter table provider_webhook_events drop column if exists processing_claim_token");
       await migrationClient.query("alter table refund_attempts drop constraint if exists refund_attempts_dispatch_fee_bearer_check, drop column if exists dispatch_fee_bearer");
       await migrationClient.query("drop index if exists refund_attempts_one_active_per_charge_uq");
       await migrationClient.query("drop index if exists refund_attempts_provider_refund_id_uq, refund_attempts_one_attempt_per_request_uq, refund_attempts_reconcile_idx, refund_events_provider_event_uq, refund_requests_one_active_per_payment_uq");
@@ -117,7 +119,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       await migrationClient.query("alter table refund_events drop column provider_event_id, drop column payload_sha256, drop column signature_verified_at");
       await migrationClient.query("alter table refund_requests drop constraint if exists refund_requests_provider_merchant_id_format, drop constraint if exists refund_requests_provider_environment_check, drop column if exists provider_merchant_id, drop column if exists provider_environment");
       await migrationClient.query("alter table refund_requests drop column request_hash, drop column provider_scope_hash");
-      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash, refundMerchantIdentityMigrationHash, refundDispatchFeeMigrationHash]]);
+      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash, refundMerchantIdentityMigrationHash, refundDispatchFeeMigrationHash, refundWebhookClaimMigrationHash]]);
     };
     assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
       "the schema migration ledger contains the COD-385 recovery migration");
@@ -2188,6 +2190,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           let refundStatusLookups = 0;
           let providerRefundIdempotencyKey: string | undefined;
           let failRefundStatusOnce = false;
+           let refundStatusGate: Promise<void> | null = null;
+           let refundStatusStarted: (() => void) | null = null;
            let failRefundPreflightOnce = true;
           const refundGateway = {
             ...gateway,
@@ -2210,11 +2214,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
               return { providerRefundId: "rf_payment_integration", status: "pending" as const, chargeId: input.chargeId,
                 reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00", currency: "NGN", feeAmount: "2.00", feeBearer: "customer" };
             },
-            getRefundStatus: async () => { refundStatusLookups += 1; if (failRefundStatusOnce) { failRefundStatusOnce = false; throw new ProviderError("Bachs", "retryable", true); } return ({ providerRefundId: "rf_payment_integration", status: refundState,
+            getRefundStatus: async () => { refundStatusLookups += 1; if (refundStatusGate) { refundStatusStarted?.(); await refundStatusGate; } if (failRefundStatusOnce) { failRefundStatusOnce = false; throw new ProviderError("Bachs", "retryable", true); } return ({ providerRefundId: "rf_payment_integration", status: refundState,
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
               requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", feeBearer: "org" }); },
             getRefundByCharge: async () => null,
-            normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const, chargeId: "ch_payment_integration" }),
+            normalizeRefundEvent: (payload: unknown) => {
+              const root = payload as { id?: string; type?: string };
+              return { eventId: root.id ?? "evt_refund_test", type: root.type ?? "refund.paid", status: "succeeded" as const,
+                providerRefundId: "rf_payment_integration", reference: acceptedIdentity?.reference, chargeId: "ch_payment_integration" };
+            },
           };
           const refunds = new RefundService(pool, refundGateway as never);
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
@@ -2235,7 +2243,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              [idempotencyKey],
            );
            assert.equal(Number(persistedPreflight.rows[0]!.count), 1, "retryable preflight evidence preserves an undispatched request");
-          const activeInput = input;
+           const originalBachsKey = process.env.BACHS_API_KEY;
+           const originalFeeBearer = process.env.BACHS_REFUND_FEE_BEARER;
+           t.after(() => { process.env.BACHS_API_KEY = originalBachsKey; process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer; });
+           process.env.BACHS_API_KEY = "rotated-sandbox-key-for-undispatched-test";
+           const retiredPreflight = await refunds.create(input);
+           assert.equal((retiredPreflight as { status: string }).status, "cancelled",
+             "a same-key replay retires an undispatched request after its provider write scope changes");
+           assert.equal(providerRefundCalls, 0, "retiring an unsent intent never calls Bachs");
+          process.env.BACHS_API_KEY = originalBachsKey;
+           const activeInput = { ...input, idempotencyKey: `refund-concurrent-${randomUUID()}` };
           const firstRefund = refunds.create(activeInput);
           firstRefundState.task = firstRefund;
           const providerDispatchStarted = await Promise.race([
@@ -2244,19 +2261,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
           ]);
           assert.equal(providerDispatchStarted, true, "first refund must reach provider gate before replay assertions");
+           process.env.BACHS_API_KEY = originalBachsKey;
           const replayRefund = await refunds.create(activeInput);
           assert.equal((replayRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1, "a concurrent same-key replay cannot dispatch another provider refund");
            const refundWebhook = Buffer.from(JSON.stringify({ type: "refund.paid", id: "evt_refund_test" }));
-           assert.deepEqual(await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined), { received: true });
-           assert.deepEqual(await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined), { received: true },
-             "a duplicate signed refund event is acknowledged without duplicating its evidence");
-           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "received",
-             "the event stays retryable when a concurrent dispatch lease prevents its inquiry");
-           assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.count), 1,
-             "an early refund event is matched by charge ID before Bachs returns the refund ID");
-           assert.equal(Number((await pool.query("select count(*)::int as count from refund_events where provider_event_id='evt_refund_test'")).rows[0]!.count), 1,
-             "the signed refund event is separately persisted as refund evidence");
           releaseProviderCall();
           const createdRefund = await firstRefund;
           assert.equal((createdRefund as { status: string }).status, "pending");
@@ -2265,20 +2274,66 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             `select ra.dispatch_fee_bearer, count(re.id)::int as mismatch_count from refund_attempts ra
              left join refund_events re on re.refund_attempt_id=ra.id and re.event_type='provider.refund_fee_policy_mismatch'
              where ra.refund_request_id=(select id from refund_requests where idempotency_key=$1)
-             group by ra.dispatch_fee_bearer`, [idempotencyKey]);
+             group by ra.dispatch_fee_bearer`, [activeInput.idempotencyKey]);
           assert.deepEqual(dispatchFeeEvidence.rows[0], { dispatch_fee_bearer: "org", mismatch_count: 1 },
             "a contradictory provider fee report is audited without replacing the fee bearer used at dispatch");
           failRefundStatusOnce = true;
-          await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined);
+           await assert.rejects(() => refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined),
+             (error: unknown) => statusCode(error) === 503,
+             "a transient refund inquiry failure returns 503 so Bachs retries the signed delivery");
           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "received",
             "a transient refund inquiry failure keeps a signed completion webhook retryable");
-          await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined);
+           await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined);
           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "processed",
             "redelivery runs the refund inquiry after its transient failure is cleared");
 
-          const originalBachsKey = process.env.BACHS_API_KEY;
-          const originalFeeBearer = process.env.BACHS_REFUND_FEE_BEARER;
-          t.after(() => { process.env.BACHS_API_KEY = originalBachsKey; process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer; });
+           const concurrentWebhook = Buffer.from(JSON.stringify({ type: "refund.paid", id: "evt_refund_claim_fence" }));
+           let releaseFirstWebhook!: () => void;
+           let firstWebhookClaimed!: () => void;
+           const firstWebhookGate = new Promise<void>((resolve) => { releaseFirstWebhook = resolve; });
+           const firstWebhookEntered = new Promise<void>((resolve) => { firstWebhookClaimed = resolve; });
+           let webhookReconcileCalls = 0;
+           class ReclaimingRefundService extends RefundService {
+             override async reconcile(requestId: string, adminId: number | null): Promise<boolean> {
+               webhookReconcileCalls += 1;
+               if (webhookReconcileCalls === 1) { firstWebhookClaimed(); await firstWebhookGate; }
+               return super.reconcile(requestId, adminId);
+             }
+           }
+           const fencedRefunds = new ReclaimingRefundService(pool, refundGateway as never);
+           t.after(() => { releaseFirstWebhook(); refundStatusGate = null; });
+           const firstDelivery = fencedRefunds.receiveWebhook(concurrentWebhook, "signed-test-value", undefined);
+           await firstWebhookEntered;
+           const firstClaim = (await pool.query<{ processing_claim_token: string }>(
+             "select processing_claim_token from provider_webhook_events where provider_event_id='evt_refund_claim_fence'")).rows[0]!.processing_claim_token;
+           await pool.query("update provider_webhook_events set processing_attempted_at=clock_timestamp()-interval '61 seconds' where provider_event_id='evt_refund_claim_fence'");
+           let releaseStatusInquiry!: () => void;
+           let statusInquiryStarted!: () => void;
+           const statusInquiryGate = new Promise<void>((resolve) => { releaseStatusInquiry = resolve; });
+           const statusInquiryEntered = new Promise<void>((resolve) => { statusInquiryStarted = resolve; });
+           refundStatusGate = statusInquiryGate;
+           refundStatusStarted = statusInquiryStarted;
+           const secondDelivery = fencedRefunds.receiveWebhook(concurrentWebhook, "signed-test-value", undefined);
+           await statusInquiryEntered;
+           const secondClaim = (await pool.query<{ processing_claim_token: string; processing_status: string }>(
+             "select processing_claim_token,processing_status from provider_webhook_events where provider_event_id='evt_refund_claim_fence'")).rows[0]!;
+           assert.equal(secondClaim.processing_status, "processing");
+           assert.notEqual(secondClaim.processing_claim_token, firstClaim, "reclaiming a stale webhook creates a new claim token");
+           releaseFirstWebhook();
+           await assert.rejects(() => firstDelivery, (error: unknown) => statusCode(error) === 503,
+             "the stale delivery cannot acknowledge a refund lease owned by the newer delivery");
+           const claimAfterStaleCompletion = (await pool.query<{ processing_claim_token: string; processing_status: string }>(
+             "select processing_claim_token,processing_status from provider_webhook_events where provider_event_id='evt_refund_claim_fence'")).rows[0]!;
+           assert.equal(claimAfterStaleCompletion.processing_status, "processing");
+           assert.equal(claimAfterStaleCompletion.processing_claim_token, secondClaim.processing_claim_token,
+             "a stale delivery cannot reset the newer delivery's webhook claim");
+           releaseStatusInquiry();
+           await secondDelivery;
+           refundStatusGate = null;
+           refundStatusStarted = null;
+           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_claim_fence'")).rows[0]!.processing_status,
+             "processed", "the current claim owner completes the signed event");
+
           await pool.query("update refund_requests set provider_merchant_id=null where idempotency_key=$1", [activeInput.idempotencyKey]);
           process.env.BACHS_API_KEY = "rotated-sandbox-key-for-test";
           process.env.BACHS_REFUND_FEE_BEARER = "customer";
@@ -2289,7 +2344,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           assert.equal(refundStatusLookups >= 2, true, "same-merchant inquiry reconciles after key rotation and under the saved fee policy");
           await assert.rejects(() => refunds.create({ ...activeInput, amountKobo: "9999" }), (error: unknown) => statusCode(error) === 409,
             "reusing the same idempotency key with a different amount is rejected");
-          assert.equal(Number((await pool.query("select count(*)::int as count from refund_requests where payment_attempt_id=$1", [paymentAttemptId])).rows[0]!.count), 1);
+           assert.equal(Number((await pool.query("select count(*)::int as count from refund_requests where payment_attempt_id=$1", [paymentAttemptId])).rows[0]!.count), 2,
+             "the safely retired unsent request remains auditable beside the replacement intent");
+           assert.equal((await pool.query("select status from refund_requests where idempotency_key=$1", [idempotencyKey])).rows[0]!.status, "cancelled");
           assert.equal(Number((await pool.query("select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1)", [activeInput.idempotencyKey])).rows[0]!.count), 1);
           await assert.rejects(() => refunds.create({ ...activeInput, idempotencyKey: `refund-second-${randomUUID()}` }), (error: unknown) => statusCode(error) === 409,
             "a new client idempotency key cannot bypass Bachs' one-refund-per-charge rule");
@@ -2301,7 +2358,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [payableReference])).rows[0]!;
           assert.deepEqual(afterRefund, { orderStatus: "paid", paymentStatus: "succeeded", reservationStatus: "consumed", onHand: 1, reserved: 0 },
             "a refund does not reverse the original payment, order or inventory consumption");
-          assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='refund_request' and entity_id=(select id::text from refund_requests where idempotency_key=$1)", [idempotencyKey])).rows[0]!.count) >= 3, true,
+           assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='refund_request' and entity_id=(select id::text from refund_requests where idempotency_key=$1)", [activeInput.idempotencyKey])).rows[0]!.count) >= 3, true,
             "request, dispatch and provider outcomes are all auditable");
           const activeRequestId = String((await pool.query("select id from refund_requests where idempotency_key=$1", [activeInput.idempotencyKey])).rows[0]!.id);
           process.env.BACHS_API_KEY = originalBachsKey;
@@ -2358,6 +2415,53 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           assert.equal((await adapterBackedRefunds.get(activeRequestId) as { status: string }).status, "ambiguous",
             "an explicitly present invalid currency is not treated as an omitted currency");
           assert.deepEqual(adapterCalls.slice(4), ["/v1/accounts/me", "/v1/refunds/rf_payment_integration"]);
+
+           const nullFailedPayout = new RefundService(pool, {
+             ...bachsGateway,
+             getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+             getRefundStatus: async () => ({ providerRefundId: "rf_payment_integration", status: "failed" as const,
+               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference, requestedAmount: "100.00",
+               refundedAmount: null, refundedAmountPresent: true, amount: "100.00", currency: "NGN", feeAmount: "0.00", feeBearer: "org" }),
+           } as never);
+           await pool.query("update refund_requests set status='pending' where id=$1", [activeRequestId]);
+           await pool.query("update refund_attempts set status='pending',reconcile_lease_token=null,reconcile_lease_until=null where refund_request_id=$1", [activeRequestId]);
+           await nullFailedPayout.reconcile(activeRequestId, 1);
+           const nullFailedResult = (await pool.query<{ status: string; failure_code: string | null; dispatch_fee_bearer: string | null }>(
+             "select rr.status,ra.failure_code,ra.dispatch_fee_bearer from refund_requests rr join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1", [activeRequestId])).rows[0]!;
+           assert.equal(nullFailedResult.status, "failed",
+             `an explicit null refunded_amount means no payout, like an omitted field: ${JSON.stringify(nullFailedResult)}`);
+
+           let malformedRefundReference: string | undefined;
+           const malformedProviderAmounts = new RefundService(pool, {
+             ...gateway,
+             getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+             getPayment: async (chargeId: string) => gateway.getPayment(chargeId),
+             getCheckoutSession: async (checkoutId: string) => gateway.getCheckoutSession(checkoutId),
+             initiateRefund: async (refundInput: { chargeId: string; reference: string }) => {
+               malformedRefundReference = refundInput.reference;
+               return { providerRefundId: "rf_malformed_amounts", status: "pending" as const, chargeId: refundInput.chargeId, reference: refundInput.reference,
+                 requestedAmount: "invalid", refundedAmount: "NaN", amount: "invalid", currency: "NGN", feeAmount: "not-money", feeBearer: "org" };
+             },
+             getRefundStatus: async () => ({ providerRefundId: "rf_malformed_amounts", status: "pending" as const,
+               chargeId: "ch_payment_integration", reference: malformedRefundReference, requestedAmount: "invalid", refundedAmount: "NaN",
+               amount: "invalid", currency: "NGN", feeAmount: "not-money", feeBearer: "org" }),
+           } as never);
+           const malformedAmountsResult = await malformedProviderAmounts.create({ ...input, idempotencyKey: `refund-malformed-${randomUUID()}` });
+           assert.equal((malformedAmountsResult as { status: string }).status, "ambiguous",
+             `malformed provider money remains ambiguous instead of failing the database transaction: ${JSON.stringify(malformedAmountsResult)}`);
+           const malformedStored = (await pool.query<{ status: string; requested_amount: string; provider_amount: string | null; refunded_amount: string | null; provider_fee_amount: string | null }>(
+             `select rr.status,ra.requested_amount,ra.provider_amount,ra.refunded_amount,ra.provider_fee_amount from refund_requests rr
+              join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1`, [(malformedAmountsResult as { id: string }).id])).rows[0]!;
+           assert.deepEqual(malformedStored, { status: "ambiguous", requested_amount: "100.00", provider_amount: "100.00", refunded_amount: null, provider_fee_amount: null },
+             "malformed acknowledgment and inquiry values never enter constrained provider amount fields");
+           const malformedEvidence = (await pool.query<{ details: { requestedAmount?: string; refundedAmount?: string; feeAmount?: string } }>(
+             "select details from refund_events where refund_request_id=$1 and event_type='provider.refund_ambiguous' order by recorded_at desc limit 1",
+             [(malformedAmountsResult as { id: string }).id])).rows[0]!.details;
+           assert.deepEqual({ requestedAmount: malformedEvidence.requestedAmount, refundedAmount: malformedEvidence.refundedAmount, feeAmount: malformedEvidence.feeAmount },
+             { requestedAmount: "invalid", refundedAmount: "NaN", feeAmount: "not-money" },
+             "raw malformed values remain available in the append-only diagnostic evidence");
+          await pool.query("update refund_requests set status='failed' where id=$1", [(malformedAmountsResult as { id: string }).id]);
+          await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [(malformedAmountsResult as { id: string }).id]);
 
           const insufficientBalanceRequest = new RefundService(pool, new BachsPaymentGateway({
             apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",

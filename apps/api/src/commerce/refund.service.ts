@@ -84,7 +84,16 @@ export class RefundService {
     const intent = await this.transaction(async (client) => {
       await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [input.idempotencyKey]);
       const prior = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
-      if (prior) return this.assertSameIntent(prior, requestHash);
+      if (prior) {
+        this.assertSameIntent(prior, requestHash);
+        if (prior.providerScopeHash !== this.currentProviderScope() && this.canRetireUndispatchedIntent(prior)) {
+          await this.retireUndispatchedIntent(client, prior, input.adminId);
+          const retired = await this.findRequest(client, prior.requestId, true);
+          if (!retired) throw new InternalServerErrorException();
+          return retired;
+        }
+        return prior;
+      }
 
       const payment = (await client.query<{
         id: string; status: string; provider: string; orderCurrency: string; amountKobo: string;
@@ -109,7 +118,13 @@ export class RefundService {
         `select id from refund_requests where payment_attempt_id=$1 and status=any($2::text[]) for update`,
         [payment.id, [...ACTIVE_REFUND_STATUSES]],
       )).rows[0];
-      if (existingActive) throw new ConflictException({ code: "REFUND_ALREADY_EXISTS" });
+      if (existingActive) {
+        const active = await this.findRequest(client, existingActive.id, true);
+        if (!active || active.providerScopeHash === this.currentProviderScope() || !this.canRetireUndispatchedIntent(active) ||
+            !await this.retireUndispatchedIntent(client, active, input.adminId)) {
+          throw new ConflictException({ code: "REFUND_ALREADY_EXISTS" });
+        }
+      }
 
       const providerScopeHash = this.currentProviderScope();
       const providerEnvironment = this.currentProviderEnvironment();
@@ -296,6 +311,7 @@ export class RefundService {
     const event = this.gateway.normalizeRefundEvent?.(payload);
     if (!event || !event.eventId || !event.type.startsWith("refund.")) throw new BadRequestException({ code: "WEBHOOK_PAYLOAD_INVALID" });
     const bodyHash = sha256(rawBody);
+    const claimToken = randomUUID();
     const eventRow = await this.transaction(async (client) => {
       type WebhookMatch = { requestId: string; attemptId: string; status: RefundStatus; dispatchedAt: Date | null; providerRefundId: string | null; reference: string | null; chargeId: string | null };
       const selectMatch = `select rr.id as "requestId",ra.id as "attemptId",rr.status,ra.dispatched_at as "dispatchedAt",
@@ -329,7 +345,7 @@ export class RefundService {
       const lockedIdentityMatches = (!event.providerRefundId || !attempt.providerRefundId || event.providerRefundId === attempt.providerRefundId) &&
         (!event.reference || event.reference === attempt.providerReference) && (!event.chargeId || event.chargeId === attempt.chargeId);
       if (!lockedIdentityMatches) {
-        await client.query("update provider_webhook_events set processing_status='ignored',processed_at=clock_timestamp(),failure_code='refund_identity_changed' where id=$1", [webhook.id]);
+        await client.query("update provider_webhook_events set processing_status='ignored',processed_at=clock_timestamp(),processing_claim_token=null,failure_code='refund_identity_changed' where id=$1", [webhook.id]);
         return null;
       }
       await client.query(
@@ -340,17 +356,27 @@ export class RefundService {
             reference: event.reference ?? null, requestedAmount: event.requestedAmount ?? null, refundedAmount: event.refundedAmount ?? null,
             feeAmount: event.feeAmount ?? null, feeBearer: event.feeBearer ?? null })],
       );
-      await client.query("update provider_webhook_events set processing_status='processing',processing_attempted_at=clock_timestamp() where id=$1", [webhook?.id]);
-      return { requestId: match.requestId, status: attempt.requestStatus, eventId: event.eventId, dispatched: attempt.dispatchedAt !== null };
+      await client.query("update provider_webhook_events set processing_status='processing',processing_attempted_at=clock_timestamp(),processing_claim_token=$2 where id=$1", [webhook?.id, claimToken]);
+      return { requestId: match.requestId, status: attempt.requestStatus, eventId: event.eventId, webhookId: webhook!.id,
+        claimToken, dispatched: attempt.dispatchedAt !== null };
     });
     if (eventRow) {
-      const inquiryRan = eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status)
+      const inquiryRequired = eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status);
+      const inquiryRan = inquiryRequired
         ? await this.reconcile(eventRow.requestId, null)
         : eventRow.dispatched;
       if (inquiryRan) {
-        await this.poolOrThrow().query("update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+        const completed = await this.poolOrThrow().query(
+          "update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),processing_claim_token=null,failure_code=null where id=$1 and processing_status='processing' and processing_claim_token=$2 returning id",
+          [eventRow.webhookId, eventRow.claimToken],
+        );
+        if ((completed.rowCount ?? 0) !== 1) throw new ServiceUnavailableException({ code: "REFUND_WEBHOOK_RETRY" });
       } else {
-        await this.poolOrThrow().query("update provider_webhook_events set processing_status='received',processing_attempted_at=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+        await this.poolOrThrow().query(
+          "update provider_webhook_events set processing_status='received',processing_attempted_at=null,processing_claim_token=null where id=$1 and processing_status='processing' and processing_claim_token=$2",
+          [eventRow.webhookId, eventRow.claimToken],
+        );
+        if (inquiryRequired) throw new ServiceUnavailableException({ code: "REFUND_WEBHOOK_RETRY" });
       }
     }
     return { received: true };
@@ -475,7 +501,8 @@ export class RefundService {
            provider_fee_bearer=case when $8 then coalesce($6,provider_fee_bearer) else provider_fee_bearer end,
            failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
          where id=$1 and reconcile_lease_token=$7`,
-        [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", accepted.requestedAmount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token, responseIdentityMatches],
+        [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", safeProviderAmount(accepted.requestedAmount ?? accepted.amount),
+          safeProviderAmount(accepted.refundedAmount), safeProviderAmount(accepted.feeAmount), accepted.feeBearer, token, responseIdentityMatches],
       );
       if (!responseIdentityMatches) await this.appendRefundEvent(client, current.requestId, current.attemptId, "provider.refund_acknowledgment_mismatch", "pending", {
         providerRefundId: accepted.providerRefundId || null, chargeId: accepted.chargeId ?? null, reference: accepted.reference ?? null,
@@ -497,9 +524,7 @@ export class RefundService {
     const refunded = parseNgnDecimal(result.refundedAmount);
     const fee = parseNgnDecimal(result.feeAmount);
     const feeBearer = result.feeBearer;
-    const failedHasNoPayout = result.refundedAmountPresent === undefined
-      ? result.refundedAmount == null || refunded === 0n
-      : result.refundedAmountPresent ? result.refundedAmount != null && refunded === 0n : true;
+    const failedHasNoPayout = result.refundedAmount == null || refunded === 0n;
     const expectedFeeBearer = intent.dispatchFeeBearer;
     const feePolicyMatches = expectedFeeBearer !== null && feeBearer === expectedFeeBearer;
     const successAmountMatches = feePolicyMatches && feeBearer === "org"
@@ -524,8 +549,9 @@ export class RefundService {
            provider_fee_amount=coalesce($6,provider_fee_amount),provider_fee_bearer=coalesce($7,provider_fee_bearer),
            failure_code=$8,confirmed_at=case when $10 then clock_timestamp() else confirmed_at end,
            reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$11`,
-        [current.attemptId, next, result.providerRefundId, result.requestedAmount ?? result.amount, result.refundedAmount,
-          result.feeAmount, result.feeBearer, failureCode, result.currency ?? null, next === "succeeded" || next === "failed", intent.leaseToken],
+        [current.attemptId, next, result.providerRefundId, safeProviderAmount(result.requestedAmount ?? result.amount),
+          safeProviderAmount(result.refundedAmount), safeProviderAmount(result.feeAmount), result.feeBearer, failureCode,
+          result.currency ?? null, next === "succeeded" || next === "failed", intent.leaseToken],
       );
       await client.query("update refund_requests set status=$2,updated_at=clock_timestamp() where id=$1", [current.requestId, next]);
       await this.appendRefundEvent(client, current.requestId, current.attemptId, `provider.refund_${next}`, next, {
@@ -575,6 +601,33 @@ export class RefundService {
 
   private async failUnsent(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
     await this.finishFailed(intent, reason, adminId, false);
+  }
+
+  private canRetireUndispatchedIntent(intent: RefundRecord): boolean {
+    return intent.requestStatus === "requested" && !intent.dispatchedAt && !intent.leaseValid;
+  }
+
+  private async retireUndispatchedIntent(client: Queryable, intent: RefundRecord, adminId: number): Promise<boolean> {
+    const retiredAttempt = await client.query(
+      `update refund_attempts set status='failed',failure_code='provider_scope_changed_before_dispatch',confirmed_at=clock_timestamp(),
+         reconcile_lease_token=null,reconcile_lease_until=null
+       where id=$1 and status='requested' and dispatched_at is null
+         and (reconcile_lease_until is null or reconcile_lease_until<=clock_timestamp()) returning id`, [intent.attemptId],
+    );
+    if ((retiredAttempt.rowCount ?? 0) !== 1) return false;
+    const retiredRequest = await client.query(
+      "update refund_requests set status='cancelled',updated_at=clock_timestamp() where id=$1 and status='requested' returning id", [intent.requestId],
+    );
+    if ((retiredRequest.rowCount ?? 0) !== 1) throw new InternalServerErrorException();
+    await this.appendRefundEvent(client, intent.requestId, intent.attemptId, "refund.cancelled_before_dispatch", "cancelled", {
+      failureCode: "provider_scope_changed_before_dispatch", dispatched: false,
+    });
+    await client.query(
+      `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+       values ($1,'refund.cancelled_before_dispatch','refund_request',$2,$3::jsonb)`,
+      [adminId, intent.requestId, JSON.stringify({ failureCode: "provider_scope_changed_before_dispatch", dispatched: false })],
+    );
+    return true;
   }
 
   private async retryPreflight(intent: RefundRecord, reason: string, adminId: number | null): Promise<void> {
@@ -738,6 +791,11 @@ function parseNgnDecimal(value: string | null | undefined): bigint | null {
   if (!value || !/^(0|[1-9][0-9]*)(?:\.([0-9]{1,2}))?$/.test(value)) return null;
   const [whole, fraction = ""] = value.split(".");
   return BigInt(whole!) * 100n + BigInt(fraction.padEnd(2, "0"));
+}
+
+function safeProviderAmount(value: string | null | undefined): string | null {
+  const kobo = parseNgnDecimal(value);
+  return kobo === null || kobo > BigInt(Number.MAX_SAFE_INTEGER) ? null : koboToDecimal(kobo);
 }
 
 function koboToDecimal(kobo: bigint): string { return `${kobo / 100n}.${(kobo % 100n).toString().padStart(2, "0")}`; }
