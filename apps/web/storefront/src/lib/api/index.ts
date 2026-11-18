@@ -4,7 +4,7 @@
  */
 import { resolveApiMode } from "./config";
 import { createLiveApi } from "./http";
-import { createMockApi } from "./mock/api";
+import { createMockApi, type MockStorefrontApi } from "./mock/api";
 import { resolveMockImage } from "./mock/images";
 import type { StorefrontApi } from "./types";
 
@@ -20,6 +20,12 @@ export function api(): StorefrontApi {
     instance = createMockApi({ resolveImage: resolveMockImage, latencyMs: Number(process.env.AURAY_MOCK_LATENCY_MS ?? 0) });
   }
   return instance;
+}
+
+/** The mock API, for development-only stand-ins (the mock Bachs page). Null in live mode. */
+export function mockApi(): MockStorefrontApi | null {
+  if (resolveApiMode() === "live") return null;
+  return api() as MockStorefrontApi;
 }
 
 export { resolveApiMode, type ApiMode } from "./config";
