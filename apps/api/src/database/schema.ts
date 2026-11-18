@@ -28,11 +28,16 @@ export const adminUsers = pgTable(
     id: smallint("id").primaryKey().default(1),
     email: varchar("email", { length: 320 }).notNull().unique(),
     passwordHash: text("password_hash").notNull(),
+    totpSecretEncrypted: text("totp_secret_encrypted"),
+    totpEnabledAt: timestamp("totp_enabled_at", { withTimezone: true }),
+    totpLastStep: bigint("totp_last_step", { mode: "bigint" }),
+    mfaState: varchar("mfa_state", { length: 24 }).notNull().default("initial_enrollment"),
+    credentialVersion: integer("credential_version").notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
   },
-  (table) => [check("admin_users_single_owner_id", sql`${table.id} = 1`)],
+  (table) => [check("admin_users_single_owner_id", sql`${table.id} = 1`), check("admin_users_credential_version_positive", sql`${table.credentialVersion} > 0`), check("admin_users_mfa_state_check", sql`${table.mfaState} in ('initial_enrollment', 'active', 'recovery_pending')`)],
 );
 
 export const productCategories = pgTable(
@@ -349,10 +354,26 @@ export const paymentAttempts = pgTable(
     amountKobo: amount("amount_kobo"),
     orderCurrency: varchar("order_currency", { length: 3 }).notNull().default("NGN"),
     providerAmount: varchar("provider_amount", { length: 100 }),
+    providerAmountPaid: varchar("provider_amount_paid", { length: 100 }),
     providerCurrency: varchar("provider_currency", { length: 3 }),
     providerAmountUnit: varchar("provider_amount_unit", { length: 80 }),
+    providerFeeAmount: varchar("provider_fee_amount", { length: 100 }),
+    providerFeeCurrency: varchar("provider_fee_currency", { length: 3 }),
+    providerFeePaidBy: varchar("provider_fee_paid_by", { length: 24 }),
+    providerMerchantBearsCost: boolean("provider_merchant_bears_cost"),
+    providerPaymentMethod: varchar("provider_payment_method", { length: 80 }),
+    providerIsRefundable: boolean("provider_is_refundable"),
     conversionBasis: jsonb("conversion_basis").$type<Record<string, unknown>>(),
     providerReference: varchar("provider_reference", { length: 180 }),
+    providerSessionId: varchar("provider_session_id", { length: 128 }),
+    providerCheckoutUrl: text("provider_checkout_url"),
+    providerSessionExpiresAt: timestamp("provider_session_expires_at", { withTimezone: true }),
+    providerRequestHash: varchar("provider_request_hash", { length: 64 }),
+    providerScopeHash: varchar("provider_scope_hash", { length: 64 }),
+    providerRequestDispatchedAt: timestamp("provider_request_dispatched_at", { withTimezone: true }),
+    reconcileAttemptedAt: timestamp("reconcile_attempted_at", { withTimezone: true }),
+    reconcileLeaseToken: uuid("reconcile_lease_token"),
+    reconcileLeaseUntil: timestamp("reconcile_lease_until", { withTimezone: true }),
     initiatedAt: timestamp("initiated_at", { withTimezone: true }),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -360,14 +381,40 @@ export const paymentAttempts = pgTable(
   },
   (table) => [
     check("payment_attempts_status_check", sql`${table.status} in ('created', 'pending', 'succeeded', 'failed', 'cancelled', 'disputed', 'underpaid', 'on_hold')`),
+    check("payment_attempts_succeeded_evidence_check", sql`${table.status} <> 'succeeded' or (${table.provider} = 'bachs' and ${table.providerReference} is not null and ${table.providerSessionId} is not null and ${table.providerCurrency} = 'NGN' and ${table.providerAmount} is not null and ${table.providerAmountPaid} is not null and ${table.confirmedAt} is not null)`),
     check("payment_attempts_amount_nonnegative", sql`${table.amountKobo} >= 0`),
     check("payment_attempts_order_currency_ngn", sql`${table.orderCurrency} = 'NGN'`),
     check("payment_attempts_provider_currency_format", sql`${table.providerCurrency} is null or ${table.providerCurrency} ~ '^[A-Z]{3}$'`),
+    check("payment_attempts_provider_fee_currency_format", sql`${table.providerFeeCurrency} is null or ${table.providerFeeCurrency} ~ '^[A-Z]{3}$'`),
     check("payment_attempts_provider_amount_format", sql`${table.providerAmount} is null or ${table.providerAmount} ~ '^[0-9]+(\\.[0-9]+)?$'`),
+    check("payment_attempts_provider_amount_paid_format", sql`${table.providerAmountPaid} is null or ${table.providerAmountPaid} ~ '^[0-9]+(\\.[0-9]+)?$'`),
+    check("payment_attempts_provider_fee_format", sql`${table.providerFeeAmount} is null or ${table.providerFeeAmount} ~ '^[0-9]+(\\.[0-9]+)?$'`),
+    check("payment_attempts_request_hash_format", sql`${table.providerRequestHash} is null or ${table.providerRequestHash} ~ '^[0-9a-f]{64}$'`),
+    check("payment_attempts_scope_hash_format", sql`${table.providerScopeHash} is null or ${table.providerScopeHash} ~ '^[0-9a-f]{64}$'`),
     check("payment_attempts_provider_tuple_complete", sql`${table.status} = 'created' or (${table.providerAmount} is not null and ${table.providerCurrency} is not null and ${table.providerAmountUnit} is not null and (${table.providerCurrency} = 'NGN' or ${table.conversionBasis} is not null))`),
     uniqueIndex("payment_attempts_provider_reference_uq").on(table.provider, table.providerReference).where(sql`${table.providerReference} is not null`),
+    uniqueIndex("payment_attempts_provider_session_uq").on(table.provider, table.providerSessionId).where(sql`${table.providerSessionId} is not null`),
+    uniqueIndex("payment_attempts_one_capture_per_order_uq").on(table.orderId).where(sql`${table.provider} = 'bachs' and ${table.status} in ('succeeded', 'on_hold') and ${table.providerReference} is not null`),
     index("payment_attempts_order_created_idx").on(table.orderId, table.createdAt),
-    index("payment_attempts_reconcile_idx").on(table.status, table.createdAt).where(sql`${table.status} in ('pending', 'underpaid', 'on_hold')`),
+    index("payment_attempts_reconcile_idx").on(table.status, table.reconcileAttemptedAt, table.createdAt)
+      .where(sql`${table.status} in ('pending', 'underpaid', 'on_hold', 'cancelled')`),
+  ],
+);
+
+export const paymentInitiationTokens = pgTable(
+  "payment_initiation_tokens",
+  {
+    id: id(),
+    paymentAttemptId: uuid("payment_attempt_id").notNull().unique().references(() => paymentAttempts.id, { onDelete: "restrict" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("payment_initiation_tokens_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("payment_initiation_tokens_expiry_after_issue", sql`${table.expiresAt} > ${table.issuedAt}`),
+    index("payment_initiation_tokens_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
   ],
 );
 
@@ -376,12 +423,16 @@ export const providerWebhookEvents = pgTable(
   {
     id: id(),
     paymentAttemptId: uuid("payment_attempt_id").references(() => paymentAttempts.id, { onDelete: "restrict" }),
+    providerSessionId: varchar("provider_session_id", { length: 128 }),
+    providerChargeId: varchar("provider_charge_id", { length: 128 }),
+    providerOrderReference: varchar("provider_order_reference", { length: 180 }),
     provider: varchar("provider", { length: 80 }).notNull(),
     providerEventId: varchar("provider_event_id", { length: 200 }).notNull(),
     eventType: varchar("event_type", { length: 160 }).notNull(),
     payloadSha256: varchar("payload_sha256", { length: 64 }).notNull(),
     signatureVerifiedAt: timestamp("signature_verified_at", { withTimezone: true }),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    processingAttemptedAt: timestamp("processing_attempted_at", { withTimezone: true }),
     processedAt: timestamp("processed_at", { withTimezone: true }),
     processingStatus: varchar("processing_status", { length: 24 }).notNull().default("received"),
     failureCode: varchar("failure_code", { length: 80 }),
@@ -482,6 +533,8 @@ export const adminSessions = pgTable(
     id: id(),
     adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "restrict" }),
     tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    credentialVersion: integer("credential_version").notNull(),
     createdAt: createdAt(),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -491,7 +544,87 @@ export const adminSessions = pgTable(
     check("admin_sessions_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
     check("admin_sessions_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
     index("admin_sessions_user_expiry_idx").on(table.adminUserId, table.expiresAt),
+    check("admin_sessions_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_sessions_credential_version_positive", sql`${table.credentialVersion} > 0`),
     index("admin_sessions_active_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
+  ],
+);
+
+export const adminRecoveryCodes = pgTable(
+  "admin_recovery_codes",
+  {
+    id: id(),
+    adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    createdAt: createdAt(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (table) => [uniqueIndex("admin_recovery_codes_code_hash_uq").on(table.codeHash), index("admin_recovery_codes_owner_active_idx").on(table.adminUserId, table.usedAt)],
+);
+
+export const adminAuthChallenges = pgTable(
+  "admin_auth_challenges",
+  {
+    id: id(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    credentialVersion: integer("credential_version").notNull(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    purpose: varchar("purpose", { length: 16 }).notNull(),
+    pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("admin_auth_challenges_purpose_check", sql`${table.purpose} in ('enroll', 'verify', 'recovery')`),
+    check("admin_auth_challenges_attempts_check", sql`${table.attempts} >= 0 and ${table.attempts} <= 5`),
+    check("admin_auth_challenges_token_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_challenges_credential_version_positive", sql`${table.credentialVersion} > 0`),
+    check("admin_auth_challenges_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_challenges_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    index("admin_auth_challenges_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export const adminMfaRecoveryGrants = pgTable(
+  "admin_mfa_recovery_grants",
+  {
+    id: id(),
+    adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted").notNull(),
+    requiresPasswordSetup: boolean("requires_password_setup").notNull().default(false),
+    credentialVersion: integer("credential_version").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("admin_mfa_recovery_grants_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_mfa_recovery_grants_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_mfa_recovery_grants_credential_version_positive", sql`${table.credentialVersion} > 0`),
+    check("admin_mfa_recovery_grants_attempts_check", sql`${table.attempts} >= 0 and ${table.attempts} <= 5`),
+    check("admin_mfa_recovery_grants_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    index("admin_mfa_recovery_grants_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export const adminAuthRateLimits = pgTable(
+  "admin_auth_rate_limits",
+  {
+    bucketHash: varchar("bucket_hash", { length: 64 }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    attemptCount: integer("attempt_count").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.bucketHash, table.windowStartedAt], name: "admin_auth_rate_limits_pk" }),
+    check("admin_auth_rate_limits_hash_format", sql`${table.bucketHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_rate_limits_count_positive", sql`${table.attemptCount} > 0`),
+    index("admin_auth_rate_limits_window_idx").on(table.windowStartedAt),
   ],
 );
 
@@ -580,6 +713,7 @@ export const schema = {
   orderItems,
   orders,
   paymentAttempts,
+  paymentInitiationTokens,
   paymentEvents,
   policyDrafts,
   policyVersions,

@@ -3,6 +3,7 @@ import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, Max
 import { CatalogueService } from "./catalogue.service.js";
 import { CatalogueOwnerGuard } from "./owner-auth.js";
 import { ApiExceptionFilter } from "../http/api-exception.filter.js";
+import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
 
 class CreateCategoryDto {
   @IsString() @MinLength(1) @MaxLength(160) name!: string;
@@ -88,7 +89,7 @@ export class CatalogueController {
 }
 
 @Controller("admin/catalog")
-@UseGuards(CatalogueOwnerGuard)
+@UseGuards(AdminBffGuard, CatalogueOwnerGuard)
 export class AdminCatalogueController {
   constructor(@Inject(CatalogueService) private readonly catalogue: CatalogueService) {}
 

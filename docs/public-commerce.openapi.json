@@ -27,6 +27,12 @@
     },
     {
       "name": "Guest orders"
+    },
+    {
+      "name": "Payments"
+    },
+    {
+      "name": "Provider webhooks"
     }
   ],
   "paths": {
@@ -383,7 +389,7 @@
           {}
         ],
         "summary": "Create a guest order and initiate product payment",
-        "description": "Requires explicit current-policy acceptance. Server prices and reserves inventory, then initializes product payment through the configured Bachs adapter using only methods/currencies verified and enabled in the merchant account. The public API defines no payment-method or currency selector and does not advertise unverified international methods. First successful response returns a read-only bearer token once; idempotent replay never returns it. Redirect completion is not proof of payment. Delivery is excluded and paid offline. The guestAccessToken is returned only in the initial 201 JSON body alongside the non-secret orderReference needed to call the private read endpoint. The storefront constructs the private receipt URL from its configured fixed origin as /receipt/<orderReference>#guestAccessToken=<encoded-token>; the reference is a locator only, while the token never appears in a URL path or query. Read and immediately remove the fragment, then send the token only as an Authorization bearer header together with the order reference in GET /guest/orders/{orderReference}.",
+        "description": "Requires explicit current-policy acceptance. Creates an unpaid product order and returns separate one-time guest read and 24-hour payment-initiation tokens. The guest token can be placed only in a receipt URL fragment such as /receipt/<orderReference>#guestAccessToken=<encoded-token>; immediately remove that fragment and send the token only in the Authorization header. The token never appears in a URL path or query. Payment is started only by POST /guest/orders/{orderReference}/payment. Checkout replay returns neither token. Redirect completion is not proof of payment; delivery is excluded and paid offline.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CorrelationId"
@@ -487,6 +493,37 @@
         }
       }
     },
+    "/guest/orders/{orderReference}/payment": {
+      "post": {
+        "tags": ["Payments"],
+        "operationId": "initiateGuestOrderPayment",
+        "summary": "Initiate or resume the existing product payment attempt",
+        "description": "Requires the separate 24-hour paymentInitiationToken returned once with the initial checkout. This bearer can only initiate or resume the existing Bachs attempt for this order; it cannot read the order. The API uses the configured Bachs adapter and verified NGN methods only; it does not advertise unverified international methods. Replays never return the token.",
+        "security": [{"PaymentInitiationToken": []}],
+        "parameters": [
+          {"$ref": "#/components/parameters/CorrelationId"},
+          {"name": "orderReference", "in": "path", "required": true, "schema": {"type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9-]{1,40}$"}}
+        ],
+        "responses": {
+          "200": {"description": "Existing hosted checkout or unresolved pending attempt", "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}, "Referrer-Policy": {"schema": {"type": "string", "const": "no-referrer"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PaymentInitiationEnvelope"}}}},
+          "404": {"$ref": "#/components/responses/PrivateNotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/PrivateRateLimited"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/webhooks/bachs": {
+      "post": {
+        "tags": ["Provider webhooks"],
+        "operationId": "receiveBachsWebhook",
+        "summary": "Receive a signed Bachs payment event",
+        "security": [{}],
+        "parameters": [{"name": "X-Bachs-Signature-V2", "in": "header", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}},
+        "responses": {"200": {"description": "Verified event durably accepted; duplicate event IDs are acknowledged"}, "404": {"description": "Invalid signature or body"}}
+      }
+    },
     "/guest/orders/{orderReference}": {
       "get": {
         "tags": [
@@ -574,6 +611,11 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "opaque 256-bit token; read-only; 90-day expiry; revocable"
+      },
+      "PaymentInitiationToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque 256-bit token; order-scoped payment initiation only; 24-hour expiry"
       }
     },
     "parameters": {
@@ -1286,7 +1328,8 @@
           "deliveryChargeExcluded",
           "deliveryDisclosure",
           "productPayment",
-          "guestAccessToken"
+          "guestAccessToken",
+          "paymentInitiationToken"
         ],
         "properties": {
           "orderReference": {
@@ -1318,17 +1361,15 @@
           "productPayment": {
             "$ref": "#/components/schemas/PaymentStatus"
           },
-          "checkoutUrl": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uri"
-          },
           "guestAccessToken": {
             "type": "string",
             "minLength": 32,
             "description": "Opaque read-only secret, initial 201 response only. Construct a fragment on the fixed storefront origin; never place in URL path/query; immediately remove fragment and send only as Authorization bearer. Never log or persist in analytics."
+          },
+          "paymentInitiationToken": {
+            "type": "string",
+            "minLength": 32,
+            "description": "Independent opaque 24-hour bearer, returned only on initial checkout. Use only with POST /guest/orders/{orderReference}/payment; never log or persist in analytics."
           }
         },
         "description": "The guest token is present only in the first 201 response. Never replay it.",
@@ -1342,6 +1383,23 @@
         "properties": {
           "data": {
             "$ref": "#/components/schemas/CheckoutData"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PaymentInitiationEnvelope": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+              "status": {"type": "string", "enum": ["pending", "created", "succeeded", "failed", "cancelled", "on_hold"]},
+              "checkoutUrl": {"type": "string", "format": "uri"},
+              "expiresAt": {"type": ["string", "null"], "format": "date-time"},
+              "recovery": {"type": "string", "const": "payment_status_inquiry"}
+            }
           }
         },
         "additionalProperties": false
@@ -1843,10 +1901,10 @@
             "deliveryChargeExcluded": true,
             "deliveryDisclosure": "Delivery is quoted and paid separately outside this website.",
             "productPayment": {
-              "status": "pending"
+              "status": "created"
             },
-            "checkoutUrl": "https://payments.example.invalid/checkout/sample",
-            "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000"
+            "guestAccessToken": "fixture-only-never-use-as-a-real-token-00000000000000000000",
+            "paymentInitiationToken": "fixture-only-payment-initiation-token-never-use-000000000000000000"
           }
         }
       },

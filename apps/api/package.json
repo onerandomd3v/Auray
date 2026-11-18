@@ -5,15 +5,20 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "lint": "eslint src test",
-    "typecheck": "tsc --noEmit",
+    "lint": "eslint src test scripts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json",
     "test": "tsx --test test/*.test.ts",
     "bachs:webhook:listen": "tsx scripts/bachs-webhook-listener.ts",
+    "sendbyte:webhook:listen": "tsx scripts/sendbyte-webhook-listener.ts",
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
+    "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
+    "admin:operator-recovery": "tsx scripts/operator-admin-recovery.ts",
+    "admin:rotate-auth-encryption": "tsx scripts/rotate-admin-auth-encryption.ts",
     "policy:activate-initial": "tsx scripts/activate-initial-policy.ts --confirm-initial-activation",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.scripts.build.json",
     "start": "node dist/main.js"
   },
   "dependencies": {

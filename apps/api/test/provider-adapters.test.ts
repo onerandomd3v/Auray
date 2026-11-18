@@ -90,10 +90,62 @@ test("Bachs inquiry preserves expired and cancelled session statuses", async () 
   assert.equal((await gateway.getPaymentStatus("chk_cancelled")).status, "failed");
 });
 
+test("Bachs null checkout payment status normalizes to the documented no-payment state", async () => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({
+    checkout_id: "chk_not_attempted", status: "expired", payment_status: null, charge: null,
+  }));
+  const inquiry = await gateway.getCheckoutSession("chk_not_attempted");
+  assert.equal(inquiry.paymentStatus, "none");
+  assert.equal(inquiry.status, "expired");
+  assert.equal(inquiry.chargeId, undefined);
+});
+
+test("Bachs missing and malformed checkout payment statuses remain unknown", async () => {
+  const values: unknown[] = [undefined, 0, {}];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => {
+    const paymentStatus = values.shift();
+    return response({ checkout_id: "chk_unknown", status: "expired", ...(paymentStatus === undefined ? {} : { payment_status: paymentStatus }) });
+  });
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+  assert.equal((await gateway.getCheckoutSession("chk_unknown")).paymentStatus, "unknown");
+});
+
 test("Bachs inquiry retains the checkout ID returned by the provider", async () => {
   const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ checkout_id: "chk_provider", status: "completed", payment_status: "succeeded" }));
   const inquiry = await gateway.getPaymentStatus("chk_requested");
   assert.equal(inquiry.providerSessionId, "chk_provider");
+});
+
+test("Bachs reconciliation reads retain the checkout, charge, and processing-fee facts", async () => {
+  const calls: string[] = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input) => {
+    calls.push(String(input));
+    if (String(input).endsWith("/v1/checkout-sessions/chk_exact")) return response({
+      checkout_id: "chk_exact", status: "completed", payment_status: "succeeded", amount: "100.00", currency: "NGN",
+      reference: "AUR-ORDER-1", charge: { payment_id: "ch_exact", status: "succeeded", amount: "102.00", currency: "NGN" },
+    });
+    return response({
+      payment_id: "ch_exact", checkout_id: "chk_exact", status: "succeeded", is_refundable: true,
+      amount: "102.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
+      fees: { amount: "2.00", currency: "NGN" }, merchant_bears_cost: false, fee_paid_by: "customer",
+    });
+  });
+  const checkout = await gateway.getCheckoutSession("chk_exact");
+  const payment = await gateway.getPayment("ch_exact");
+  assert.deepEqual(checkout, {
+    checkoutId: "chk_exact", status: "completed", paymentStatus: "succeeded", amount: "100.00", currency: "NGN",
+    reference: "AUR-ORDER-1", chargeId: "ch_exact", chargeStatus: "succeeded", chargeAmount: "102.00", chargeCurrency: "NGN",
+  });
+  assert.deepEqual(payment, {
+    paymentId: "ch_exact", checkoutId: "chk_exact", status: "succeeded", refundable: true, amount: "102.00",
+    amountPaid: "102.00", currency: "NGN", paymentMethod: "NGN_CARD", feeAmount: "2.00", feeCurrency: "NGN",
+    merchantBearsCost: false, feePaidBy: "customer",
+  });
+  assert.deepEqual(calls, [
+    "https://sandbox-api.bachs.io/v1/checkout-sessions/chk_exact",
+    "https://sandbox-api.bachs.io/v1/payments/ch_exact",
+  ]);
 });
 
 test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
