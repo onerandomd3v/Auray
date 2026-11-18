@@ -13,6 +13,8 @@ type ProductCardProps = {
   image: CardImage;
   /** Optional second view, revealed on hover (desktop). */
   hoverImage?: CardImage;
+  /** Prefix the price with "From" when variants are priced differently. */
+  priceFrom?: boolean;
   soldOut?: boolean;
   priority?: boolean;
   sizes?: string;
@@ -31,6 +33,7 @@ export function ProductCard({
   fromPriceKobo,
   image,
   hoverImage,
+  priceFrom,
   soldOut,
   priority,
   sizes = "(min-width: 1280px) 25vw, (min-width: 768px) 33vw, 50vw",
@@ -65,7 +68,7 @@ export function ProductCard({
       <div className="flex flex-col gap-0.5 px-0.5">
         <Heading className="text-small text-text">{name}</Heading>
         <p className="text-small text-text-muted">
-          <Price amountKobo={fromPriceKobo} />
+          <Price amountKobo={fromPriceKobo} prefix={priceFrom ? "From" : undefined} />
           {soldOut ? <span className="ml-2">· Sold out</span> : null}
         </p>
       </div>

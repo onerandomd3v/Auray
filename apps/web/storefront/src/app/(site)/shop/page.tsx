@@ -1,20 +1,17 @@
 import type { Metadata } from "next";
-import { PageHeader } from "../../../components/layout/page-header";
-import { CategoryTabs } from "../../../components/catalogue/category-tabs";
-import { ProductGrid } from "../../../components/catalogue/product-grid";
+import { CatalogueView } from "../../../components/catalogue/catalogue-view";
 import { api } from "../../../lib/api";
 
-export const metadata: Metadata = { title: "Shop all" };
+type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
-export default async function ShopPage() {
-  const [categories, products] = await Promise.all([api().listCategories(), api().listProducts({ sort: "newest" })]);
-  return (
-    <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-      <PageHeader title="The collection" description={`${products.data.length} pieces`} />
-      <CategoryTabs categories={categories.data} />
-      <div className="pt-10">
-        <ProductGrid products={products.data} />
-      </div>
-    </div>
-  );
+export async function generateMetadata({ searchParams }: Props): Promise<Metadata> {
+  const { q } = await searchParams;
+  const term = Array.isArray(q) ? q[0] : q;
+  // Search result pages are not indexed; the collection page is.
+  return term ? { title: `Search: ${term.slice(0, 60)}`, robots: { index: false, follow: true } } : { title: "Shop all" };
+}
+
+export default async function ShopPage({ searchParams }: Props) {
+  const categories = await api().listCategories();
+  return <CatalogueView basePath="/shop" title="The collection" categories={categories.data} searchParams={await searchParams} />;
 }

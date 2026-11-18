@@ -15,6 +15,8 @@ export type MockProductSeed = {
   colours: Array<{ color: string; colorCode: string }>;
   sizes: string[];
   priceKobo: number;
+  /** Optional per-size price overrides (e.g. larger sizes cost more). */
+  priceBySize?: Record<string, number>;
   /** "size/colour" combinations that are out of stock. Use "*" for a sold-out product. */
   soldOut?: string[];
 };
@@ -48,6 +50,7 @@ export const mockProducts: MockProductSeed[] = [
     colours: [{ color: "Olive", colorCode: "#636B2F" }],
     sizes: ["M", "L", "XL"],
     priceKobo: 12000000,
+    priceBySize: { XL: 13500000 },
     soldOut: ["XL/Olive"],
   },
   {
@@ -118,5 +121,67 @@ export const mockProducts: MockProductSeed[] = [
     sizes: ["M", "L", "XL"],
     priceKobo: 2750000,
     soldOut: ["M/Olive"],
+  },
+  {
+    slug: "sculpted-gold-top",
+    name: "Sculpted Gold Top",
+    description: "Structured top in metallic jacquard with a wide, folded neckline.",
+    category: "women",
+    images: [{ key: "headwrap", alt: "Model in a structured gold top and sculpted headwrap" }],
+    colours: [{ color: "Gold", colorCode: "#C9A14A" }],
+    sizes: ["XS", "S", "M", "L"],
+    priceKobo: 2950000,
+    soldOut: ["XS/Gold"],
+  },
+  {
+    slug: "pleated-mustard-skirt",
+    name: "Pleated Mustard Skirt",
+    description: "Knife-pleated midi skirt in brushed cotton with a concealed side zip.",
+    category: "women",
+    images: [{ key: "fan", alt: "Woman in mustard brushed cotton holding a painted fan" }],
+    colours: [{ color: "Mustard", colorCode: "#D49A1E" }],
+    sizes: ["S", "M", "L", "XL"],
+    priceKobo: 3200000,
+  },
+  {
+    slug: "long-wool-coat",
+    name: "Long Wool Coat",
+    description: "Ankle-length coat in brushed wool with dropped shoulders and deep pockets.",
+    category: "outerwear",
+    images: [{ key: "profile", alt: "Black and white profile of a woman in a long dark coat" }],
+    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
+    sizes: ["S", "M", "L"],
+    priceKobo: 11500000,
+  },
+  {
+    slug: "check-kaftan",
+    name: "Check Kaftan",
+    description: "Lightweight kaftan in olive check with a mandarin collar and side vents.",
+    category: "men",
+    images: [{ key: "agbada", alt: "Man in an olive check kaftan" }],
+    colours: [{ color: "Olive", colorCode: "#636B2F" }],
+    sizes: ["M", "L", "XL"],
+    priceKobo: 6400000,
+  },
+  {
+    slug: "relaxed-black-trousers",
+    name: "Relaxed Black Trousers",
+    description: "Wide-leg trousers in a fluid twill with a flat front and side pockets.",
+    category: "essentials",
+    images: [{ key: "rack", alt: "Black garments hanging on a rail" }],
+    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
+    sizes: ["XS", "S", "M", "L", "XL"],
+    priceKobo: 2200000,
+    soldOut: ["XS/Black", "XL/Black"],
+  },
+  {
+    slug: "printed-silk-scarf",
+    name: "Printed Silk Scarf",
+    description: "Square silk twill scarf in a black and white geometric print, hand-rolled edges.",
+    category: "essentials",
+    images: [{ key: "fabric", alt: "Black and white geometric printed silk" }],
+    colours: [{ color: "Monochrome", colorCode: "#E8EBDD" }],
+    sizes: ["One size"],
+    priceKobo: 950000,
   },
 ];
