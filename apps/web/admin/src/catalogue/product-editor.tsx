@@ -16,6 +16,7 @@ import { SelectField, TextField, TextareaField } from "../components/form-field"
 import { Button } from "../components/button";
 import { PageHeader } from "../components/page-header";
 import { VariantsEditor } from "./variants-editor";
+import { ProductMediaEditor } from "./product-media-editor";
 import { productStatusTransitions, statusConfirmation } from "./status-confirmation";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { shouldConfirmUnsavedNavigation } from "./navigation-guard";
@@ -211,16 +212,18 @@ export function ProductEditorPageView({
             <TextareaField id="product-description" label="Description" rows={5} value={input.description ?? ""} onChange={(event) => update("description", event.target.value)} />
           </div>}
         </section>
-        <section className="border-b border-border py-7" aria-labelledby="media-heading">
-          <div className="mb-5"><p className="m-0 eyebrow text-text-muted">Product assets</p><h2 id="media-heading" className="mt-1 mb-0 font-display text-title font-normal">Media</h2></div>
-            <p className="m-0 text-small text-text-muted">Product images can be added once image uploads are available.</p>
-        </section>
         </fieldset>
         <div className="sticky bottom-0 z-10 mt-6 flex items-center justify-end gap-4 border-t border-border bg-surface/95 py-4 backdrop-blur max-sm:flex-col max-sm:items-stretch">
           <Link className="inline-flex min-h-12 items-center justify-center px-4 text-small text-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/products">Cancel</Link>
           <Button className="min-h-12 px-8" type="submit" disabled={saving || categories.length === 0}>{saving ? "Saving…" : <><Save aria-hidden="true" size={15} />{isNew ? "Create product" : "Save changes"}</>}</Button>
         </div>
       </form>
+      <section className="border-b border-border py-7" aria-labelledby="media-heading">
+        <div className="mb-5"><p className="m-0 eyebrow text-text-muted">Product assets</p><h2 id="media-heading" className="mt-1 mb-0 font-display text-title font-normal">Media</h2></div>
+        {product && adapter
+          ? <ProductMediaEditor adapter={adapter} productId={product.id} isMock={isMock} />
+          : <p className="m-0 text-small text-text-muted">Save product details first, then add product images.</p>}
+      </section>
       {product && adapter && <VariantsEditor adapter={adapter} productId={product.id} />}
       <section className="border-b border-border py-7" aria-labelledby="visibility-heading">
         <div className="mb-5 flex items-start justify-between"><div><p className="m-0 eyebrow text-text-muted">Catalogue visibility</p><h2 id="visibility-heading" className="mt-1 mb-0 font-display text-title font-normal">Status</h2></div></div>
