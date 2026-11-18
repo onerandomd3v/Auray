@@ -40,8 +40,8 @@ export async function CatalogueView({ basePath, title, description, category, ca
         description={query.q ? undefined : description ?? undefined}
       />
       <CategoryTabs categories={categories} current={category?.slug} />
-      {/* Sticky frosted toolbar under the header (a direct child of the page column, so it sticks through the grid). */}
-      <div className="glass sticky top-16 z-30 -mx-5 mt-6 px-5 py-3 sm:-mx-8 sm:px-8 lg:top-20 lg:-mx-12 lg:px-12">
+      {/* Sticky opaque toolbar under the header (a direct child of the page column, so it sticks through the grid). */}
+      <div className="sticky top-16 z-30 -mx-5 mt-6 border-b border-border bg-surface px-5 py-3 sm:-mx-8 sm:px-8 lg:top-20 lg:-mx-12 lg:px-12">
         <CatalogueFilters key={catalogueHref(basePath, query)} basePath={basePath} query={query} facets={facets} />
       </div>
 
