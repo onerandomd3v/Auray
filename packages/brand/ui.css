@@ -1,0 +1,204 @@
+/*
+ * Auray UI tokens: the semantic design-system layer used by the storefront and admin.
+ * Builds on tokens.css (brand palette and fonts). Documented in /DESIGN.md.
+ * Import after tokens.css:
+ *   @import "@auray/brand/tokens.css";
+ *   @import "@auray/brand/ui.css";
+ * Contrast for every text/background pairing is checked in packages/brand/test/brand.test.mjs.
+ *
+ * Language: quiet luxury. Small, light type; square edges; hairlines only where structure needs them;
+ * imagery carries the colour. Poiret One appears rarely, and large.
+ */
+
+@theme {
+  /* Surfaces */
+  --color-surface: var(--color-ivory); /* page background */
+  --color-surface-raised: #fffff5; /* inputs, dialogs, popovers */
+  --color-surface-sunken: #f5f3d2; /* image wells, bands, skeletons */
+  --color-surface-brand: var(--color-olive); /* announcement bar, footer, primary buttons */
+  --color-surface-support: var(--color-wine); /* rare secondary feature blocks */
+
+  /* Text */
+  --color-text: var(--color-wine); /* body and headings on light surfaces */
+  --color-text-muted: #75465b; /* secondary copy, prices, hints (7.4:1 on ivory) */
+  --color-text-subtle: #9a7a88; /* placeholders, disabled (3.75:1; never for essential info) */
+  --color-text-inverse: var(--color-ivory); /* on olive, wine, danger and photography */
+
+  /* Lines */
+  --color-border: #e2ddb8; /* hairline dividers */
+  --color-border-strong: #8e7080; /* input and control outlines (4.3:1, meets 3:1 UI) */
+
+  /* Actions */
+  --color-action: var(--color-olive);
+  --color-action-hover: #4f5625;
+  --color-action-active: #434a1f;
+  --color-action-text: var(--color-ivory);
+  --color-focus: var(--color-wine); /* focus ring on light surfaces; use ivory on dark */
+
+  /* Feedback (fg / bg / border) */
+  --color-success: #4a5122;
+  --color-success-bg: #eef0d5;
+  --color-success-border: #b9c08a;
+  --color-warning: #75480a;
+  --color-warning-bg: #fbefc9;
+  --color-warning-border: #e4c97c;
+  --color-danger: #9a1b1f;
+  --color-danger-bg: #fbe5de;
+  --color-danger-border: #e8ad9f;
+  --color-info: var(--color-wine);
+  --color-info-bg: #f6e7eb;
+  --color-info-border: #dfb9c6;
+
+  /* Type scale: display sizes are Poiret One; everything else is Aileron. */
+  --text-display-xl: 4rem; /* 64: home hero only */
+  --text-display-xl--line-height: 1.04;
+  --text-display-xl--letter-spacing: -0.01em;
+  --text-display-lg: 3rem; /* 48 */
+  --text-display-lg--line-height: 1.08;
+  --text-display-md: 2.25rem; /* 36 */
+  --text-display-md--line-height: 1.12;
+  --text-display-sm: 1.75rem; /* 28 */
+  --text-display-sm--line-height: 1.2;
+  --text-title: 1.5rem; /* 24: smallest Poiret One size */
+  --text-title--line-height: 1.3;
+  --text-body-lg: 1rem; /* 16: long-form copy and form inputs (prevents iOS zoom) */
+  --text-body-lg--line-height: 1.7;
+  --text-body: 0.875rem; /* 14: default UI and body text */
+  --text-body--line-height: 1.65;
+  --text-small: 0.8125rem; /* 13: product names, prices, secondary text */
+  --text-small--line-height: 1.55;
+  --text-caption: 0.75rem; /* 12: field labels, hints, fine print */
+  --text-caption--line-height: 1.5;
+  --text-label: 0.6875rem; /* 11: navigation, buttons, eyebrows (uppercase) */
+  --text-label--line-height: 1.4;
+  --text-label--letter-spacing: 0.14em;
+
+  /* Shape: square. Fashion houses do not round corners. */
+  --radius-control: 0px;
+  --radius-card: 0px;
+
+  /* Elevation: only overlays float */
+  --shadow-overlay: 0 30px 80px -30px rgb(102 0 51 / 0.3);
+
+  /* Layout */
+  --container-page: 90rem; /* 1440px max content width */
+  --container-prose: 40rem; /* long-form text, policies */
+  --container-narrow: 26rem; /* product info column, forms */
+
+  /* Motion: slow, weighted easing. Nothing snaps. */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-luxe: cubic-bezier(0.32, 0.72, 0, 1);
+  --animate-shimmer: shimmer 1.8s linear infinite;
+  --animate-fade-up: fade-up 1s var(--ease-soft) both;
+  --animate-fade-in: fade-in 1.2s var(--ease-soft) both;
+
+  @keyframes shimmer {
+    from {
+      background-position: -200% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
+  }
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+
+/* Text link with an underline that draws in on hover. */
+@utility link-draw {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0% 1px;
+  padding-bottom: 2px;
+  transition: background-size 600ms var(--ease-soft);
+  &:hover,
+  &:focus-visible,
+  &[aria-current="page"] {
+    background-size: 100% 1px;
+  }
+}
+
+/* Text link that is always underlined, with the line easing away on hover. */
+@utility link-static {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 100% 100%;
+  background-size: 100% 1px;
+  padding-bottom: 2px;
+  transition: background-size 600ms var(--ease-soft);
+  &:hover {
+    background-size: 0% 1px;
+  }
+}
+
+/* Uppercase micro-label for navigation, buttons and eyebrows. */
+@utility eyebrow {
+  font-size: var(--text-label);
+  line-height: var(--text-label--line-height);
+  letter-spacing: var(--text-label--letter-spacing);
+  text-transform: uppercase;
+  font-weight: 400;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-font-smoothing: antialiased;
+  }
+  :where(:focus-visible) {
+    outline: 1px solid var(--color-focus);
+    outline-offset: 3px;
+  }
+  ::selection {
+    background-color: var(--color-olive);
+    color: var(--color-ivory);
+  }
+  /* Scroll reveals (see the Reveal component). Content is visible without JavaScript. */
+  [data-reveal="pending"] {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  [data-reveal="shown"] {
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity 1s var(--ease-soft),
+      transform 1.2s var(--ease-soft);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+    [data-reveal] {
+      opacity: 1 !important;
+      transform: none !important;
+    }
+  }
+}

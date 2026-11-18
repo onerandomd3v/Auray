@@ -1,3 +1,5 @@
 @import "tailwindcss";
+@import "@auray/brand/tokens.css";
+@import "@auray/brand/ui.css";
 
-/* Brand tokens and custom CSS will follow approved Auray designs. */
+/* Brand tokens: /BRAND.md. UI tokens and base styles: /DESIGN.md. */
