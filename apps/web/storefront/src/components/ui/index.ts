@@ -7,6 +7,7 @@ export { cx } from "./cx";
 export { Dialog } from "./dialog";
 export { EmptyState } from "./empty-state";
 export { FieldShell, SelectField, TextareaField, TextField } from "./field";
+export { BagIcon, BookmarkIcon, SearchIcon } from "./icons";
 export { Logo } from "./logo";
 export { LogoMark } from "./logo-mark";
 export { OptionGroup, type Option } from "./option-group";

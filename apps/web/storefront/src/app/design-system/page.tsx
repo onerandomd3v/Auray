@@ -107,10 +107,10 @@ const typeScale = [
   ["display-sm · 28", "font-display text-display-sm", "Your bag"],
   ["title · 24", "font-display text-title", "Order AUR-1042"],
   ["body-lg · 16", "text-body-lg font-light", "Clean lines, considered fabrics and an understated sense of luxury."],
-  ["body · 14", "text-body", "Delivery is arranged and paid separately — we'll contact you with a quote."],
-  ["small · 13", "text-small", "Olive Agbada — ₦120,000"],
+  ["body · 14", "text-body", "Delivery is arranged and paid separately. We'll contact you with a quote."],
+  ["small · 13", "text-small", "Olive Agbada, ₦120,000"],
   ["caption · 12", "text-caption text-text-muted", "Email address"],
-  ["label · 11", "eyebrow", "New season"],
+  ["label · 12", "eyebrow", "New season"],
 ] as const;
 
 export default function DesignSystemPage() {

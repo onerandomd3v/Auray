@@ -1,0 +1,128 @@
+import { ApiError, isProblem, parseRetryAfter } from "./errors";
+import type {
+  CartLine,
+  Category,
+  CheckoutCreated,
+  CheckoutPreview,
+  CheckoutReplay,
+  CheckoutRequest,
+  GuestOrder,
+  Page,
+  Policy,
+  Product,
+  ProductQuery,
+  StorefrontApi,
+} from "./types";
+
+type FetchOptions = {
+  method?: "GET" | "POST";
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Seconds to cache public reads in the Next.js data cache; omit for no-store. */
+  revalidate?: number;
+};
+
+/** Typed fetch against the NestJS API. Unwraps `{ data }` envelopes and throws ApiError on failure. */
+export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetch) {
+  const root = baseUrl.replace(/\/+$/, "");
+
+  async function request<T>(path: string, options: FetchOptions = {}): Promise<{ data: T; meta?: unknown }> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "X-Correlation-ID": crypto.randomUUID(),
+      ...options.headers,
+    };
+    if (options.body !== undefined) headers["Content-Type"] = "application/json";
+
+    const cacheOptions: RequestInit & { next?: { revalidate: number } } =
+      options.revalidate === undefined ? { cache: "no-store" } : { next: { revalidate: options.revalidate } };
+
+    let response: Response;
+    try {
+      response = await fetchImpl(`${root}/v1${path}`, {
+        method: options.method ?? "GET",
+        headers,
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        referrerPolicy: "no-referrer",
+        ...cacheOptions,
+      });
+    } catch {
+      throw new ApiError({ status: 0, code: "NETWORK_ERROR", message: "Network request failed" });
+    }
+
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+      const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
+      if (isProblem(payload)) throw ApiError.fromProblem(payload, retryAfter);
+      throw new ApiError({
+        status: response.status,
+        code: response.status === 404 ? "NOT_FOUND" : response.status >= 500 ? "SERVICE_UNAVAILABLE" : "UNEXPECTED_RESPONSE",
+        message: response.statusText || "Request failed",
+        correlationId: response.headers.get("X-Correlation-ID"),
+        retryAfterSeconds: retryAfter,
+      });
+    }
+    if (!payload || typeof payload !== "object" || !("data" in payload)) {
+      throw new ApiError({ status: response.status, code: "UNEXPECTED_RESPONSE", message: "Malformed API response" });
+    }
+    return payload as { data: T; meta?: unknown };
+  }
+
+  return { request };
+}
+
+function productQueryString(query: ProductQuery = {}): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+/** Live client used when AURAY_API_URL is configured. */
+export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): StorefrontApi {
+  const { request } = createHttpClient(baseUrl, fetchImpl);
+  return {
+    async listCategories() {
+      return (await request<Category[]>("/catalog/categories", { revalidate: 300 })) as Page<Category>;
+    },
+    async listProducts(query) {
+      return (await request<Product[]>(`/catalog/products${productQueryString(query)}`, { revalidate: 60 })) as Page<Product>;
+    },
+    async getProduct(slug) {
+      try {
+        return (await request<Product>(`/catalog/products/${encodeURIComponent(slug)}`, { revalidate: 60 })).data;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
+    async getCurrentPolicy() {
+      return (await request<Policy>("/policies/current", { revalidate: 60 })).data;
+    },
+    async previewCheckout(items: CartLine[]) {
+      return (await request<CheckoutPreview>("/checkouts/preview", { method: "POST", body: { items } })).data;
+    },
+    async createCheckout(body: CheckoutRequest, idempotencyKey: string) {
+      return (
+        await request<CheckoutCreated | CheckoutReplay>("/checkouts", {
+          method: "POST",
+          body,
+          headers: { "Idempotency-Key": idempotencyKey },
+        })
+      ).data;
+    },
+    async getGuestOrder(orderReference: string, guestAccessToken: string) {
+      return (
+        await request<GuestOrder>(`/guest/orders/${encodeURIComponent(orderReference)}`, {
+          headers: { Authorization: `Bearer ${guestAccessToken}` },
+        })
+      ).data;
+    },
+    async getStoreInfo() {
+      // The owner-managed settings endpoint arrives with COD-432. Until then show no contact details.
+      return null;
+    },
+  };
+}

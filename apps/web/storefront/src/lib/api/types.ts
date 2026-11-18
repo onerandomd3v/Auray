@@ -1,0 +1,151 @@
+/**
+ * Types for the public commerce contract (docs/public-commerce.openapi.json).
+ * Keep in sync with the OpenAPI source; the storefront must depend on documented fields only.
+ */
+import type { Availability, DeliveryPaymentStatus, FulfilmentStatus, OrderStatus, PaymentStatus } from "../../components/ui/status";
+
+export type Money = { amountKobo: number; currency: "NGN" };
+
+export type Category = { slug: string; name: string; description: string | null; parentSlug: string | null };
+
+export type ProductImage = { url: string; altText: string; position: number };
+
+export type Variant = {
+  id: string;
+  size: string;
+  color: string;
+  colorCode: string | null;
+  price: Money;
+  availability: { status: Availability };
+};
+
+export type Product = {
+  slug: string;
+  name: string;
+  description: string | null;
+  category: Category;
+  images: ProductImage[];
+  variants: Variant[];
+};
+
+export type PageMeta = { nextCursor: string | null };
+export type Page<T> = { data: T[]; meta: PageMeta };
+
+export type ProductSort = "relevance" | "newest" | "price_asc" | "price_desc" | "name_asc";
+
+export type ProductQuery = {
+  q?: string;
+  category?: string;
+  size?: string;
+  color?: string;
+  inStock?: boolean;
+  sort?: ProductSort;
+  cursor?: string;
+  limit?: number;
+};
+
+export type Policy = { versionId: string; version: number; publishedAt: string; content: string };
+
+export type CartLine = { variantId: string; quantity: number };
+
+export type PreviewLine = { variantId: string; quantity: number; unitPrice: Money; lineTotal: Money; availability: "available" };
+
+export type CheckoutPreview = {
+  items: PreviewLine[];
+  productTotal: Money;
+  deliveryChargeExcluded: true;
+  deliveryDisclosure: string;
+};
+
+export type DeliveryAddress = {
+  line1: string;
+  line2?: string | null;
+  city: string;
+  state: string;
+  postalCode?: string | null;
+  country: string;
+};
+
+export type GuestDetails = { name: string; email: string; phone: string; deliveryAddress: DeliveryAddress };
+
+export type CheckoutRequest = {
+  items: CartLine[];
+  customer: GuestDetails;
+  acceptedPolicyVersionId: string;
+  policyAccepted: true;
+};
+
+export type CheckoutCreated = {
+  orderReference: string;
+  orderStatus: OrderStatus;
+  productTotal: Money;
+  deliveryChargeExcluded: true;
+  deliveryDisclosure: string;
+  productPayment: { status: PaymentStatus };
+  /** One-time secret. Never log it or put it in a URL path or query. */
+  guestAccessToken: string;
+  /** Present only once COD-396 enables hosted Bachs checkout. */
+  checkoutUrl?: string;
+};
+
+export type CheckoutReplay = { orderReference: string; recovery: { method: "support" } };
+
+export type GuestOrderItem = {
+  productName: string;
+  sku: string;
+  size: string;
+  color: string;
+  quantity: number;
+  unitPrice: Money;
+  lineTotal: Money;
+};
+
+export type GuestOrder = {
+  orderReference: string;
+  orderStatus: OrderStatus;
+  items: GuestOrderItem[];
+  productTotal: Money;
+  productPayment: { status: PaymentStatus };
+  deliveryPayment: { status: DeliveryPaymentStatus } | null;
+  fulfilmentStatus: FulfilmentStatus;
+  createdAt: string;
+};
+
+export type FieldError = { path: string; code: string; message?: string; variantId?: string };
+
+export type Problem = {
+  type: string;
+  title: string;
+  status: number;
+  code: string;
+  correlationId: string;
+  detail?: string;
+  fieldErrors?: FieldError[];
+  currentPolicy?: Pick<Policy, "versionId" | "version">;
+};
+
+/**
+ * Public store and support details. Provisional shape until the COD-432 settings API is published;
+ * every field is optional so the UI never shows contact details that the owner has not provided.
+ */
+export type StoreInfo = {
+  storeName: string;
+  supportEmail: string | null;
+  supportPhone: string | null;
+  whatsapp: string | null;
+  supportHours: string | null;
+};
+
+/** Everything the storefront reads from or sends to the API. Implemented by the live and mock clients. */
+export interface StorefrontApi {
+  listCategories(): Promise<Page<Category>>;
+  listProducts(query?: ProductQuery): Promise<Page<Product>>;
+  /** Returns null when the product is unknown or unpublished (404). */
+  getProduct(slug: string): Promise<Product | null>;
+  getCurrentPolicy(): Promise<Policy>;
+  previewCheckout(items: CartLine[]): Promise<CheckoutPreview>;
+  createCheckout(request: CheckoutRequest, idempotencyKey: string): Promise<CheckoutCreated | CheckoutReplay>;
+  getGuestOrder(orderReference: string, guestAccessToken: string): Promise<GuestOrder>;
+  /** Null until the owner-managed settings API (COD-432) is available. */
+  getStoreInfo(): Promise<StoreInfo | null>;
+}
