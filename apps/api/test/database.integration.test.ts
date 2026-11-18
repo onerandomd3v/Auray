@@ -2316,6 +2316,65 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           assert.deepEqual(adapterCalls, ["/v1/accounts/me", "/v1/refunds/rf_payment_integration", "/v1/accounts/me", "/v1/refunds/rf_payment_integration"]);
           assert.equal((await adapterBackedRefunds.get(activeRequestId) as { status: string }).status, "succeeded",
             "the documented currency-less Bachs refund response reconciles using the verified NGN charge evidence");
+
+          const insufficientBalanceRequest = new RefundService(pool, new BachsPaymentGateway({
+            apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
+          }, async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_cod408_sandbox" } }), { status: 200 });
+            if (url.pathname === "/v1/payments/ch_payment_integration") return new Response(JSON.stringify({
+              payment_id: "ch_payment_integration", checkout_id: "chk_payment_integration", status: "SUCCEEDED", is_refundable: true,
+              amount: "102.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
+              fees: { amount: "2.00", currency: "NGN" }, merchant_bears_cost: false, fee_paid_by: "customer",
+            }), { status: 200 });
+            if (url.pathname === "/v1/checkout-sessions/chk_payment_integration") return new Response(JSON.stringify({
+              checkout_id: "chk_payment_integration", status: "COMPLETED", payment_status: "SUCCEEDED", amount: "100.00", currency: "NGN",
+              reference: payableReference, charge_id: "ch_payment_integration", charge: { status: "SUCCEEDED", amount: "102.00", currency: "NGN" },
+            }), { status: 200 });
+            if (url.pathname === "/v1/refunds" && init?.method === "POST") return new Response(JSON.stringify({ error_code: "INSUFFICIENT_BALANCE" }), { status: 400 });
+            throw new Error(`Unexpected Bachs request: ${url.pathname}`);
+          }));
+          await pool.query("update refund_requests set status='failed' where id=$1", [activeRequestId]);
+          await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [activeRequestId]);
+          const insufficientBalanceKey = `refund-insufficient-balance-${randomUUID()}`;
+          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey });
+          assert.equal((insufficientBalanceResult as { status: string }).status, "failed",
+            "a provider 400 INSUFFICIENT_BALANCE response marks the service request failed");
+          assert.equal((insufficientBalanceResult as { failureCode: string }).failureCode, "bachs_insufficient_balance");
+
+          let retriedRefundCalls = 0;
+          let acceptedRetryReference: string | undefined;
+          const retryAfterInsufficientBalance = new RefundService(pool, new BachsPaymentGateway({
+            apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
+          }, async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_cod408_sandbox" } }), { status: 200 });
+            if (url.pathname === "/v1/payments/ch_payment_integration") return new Response(JSON.stringify({
+              payment_id: "ch_payment_integration", checkout_id: "chk_payment_integration", status: "SUCCEEDED", is_refundable: true,
+              amount: "102.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
+              fees: { amount: "2.00", currency: "NGN" }, merchant_bears_cost: false, fee_paid_by: "customer",
+            }), { status: 200 });
+            if (url.pathname === "/v1/checkout-sessions/chk_payment_integration") return new Response(JSON.stringify({
+              checkout_id: "chk_payment_integration", status: "COMPLETED", payment_status: "SUCCEEDED", amount: "100.00", currency: "NGN",
+              reference: payableReference, charge_id: "ch_payment_integration", charge: { status: "SUCCEEDED", amount: "102.00", currency: "NGN" },
+            }), { status: 200 });
+            if (url.pathname === "/v1/refunds" && init?.method === "POST") {
+              retriedRefundCalls += 1;
+              const body = JSON.parse(String(init.body)) as { reference: string };
+              acceptedRetryReference = body.reference;
+              return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance", charge_id: "ch_payment_integration",
+                reference: body.reference, status: "processing", requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 201 });
+            }
+            if (url.pathname === "/v1/refunds/rf_after_insufficient_balance") return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance",
+              charge_id: "ch_payment_integration", reference: acceptedRetryReference, status: "processing", requested_amount: "100.00",
+              refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 200 });
+            throw new Error(`Unexpected Bachs request: ${url.pathname}`);
+          }));
+          const retryAfterInsufficientBalanceResult = await retryAfterInsufficientBalance.create({ ...input,
+            idempotencyKey: `refund-retry-after-insufficient-balance-${randomUUID()}` });
+          assert.equal((retryAfterInsufficientBalanceResult as { status: string }).status, "pending",
+            "a new refund request for the same payment is accepted after a definite no-payout rejection");
+          assert.equal(retriedRefundCalls, 1, "the new refund request reaches the Bachs refund endpoint once");
           t.after(() => { releaseProviderCall(); });
         });
 
