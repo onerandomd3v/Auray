@@ -230,6 +230,9 @@ test("production adapter fails closed without loading development fixtures", asy
     const adapter = await getCatalogueAdapter();
     assert.equal(adapter, unavailableCatalogueAdapter);
     await assert.rejects(adapter.listProducts({}), { code: "ADMIN_INTEGRATION_UNAVAILABLE", status: 503 });
+    await assert.rejects(adapter.listProductMedia("product-id"), { code: "ADMIN_INTEGRATION_UNAVAILABLE", status: 503 });
+    await assert.rejects(adapter.uploadProductMedia("product-id", {} as File, "Alt text"), { code: "ADMIN_INTEGRATION_UNAVAILABLE", status: 503 });
+    await assert.rejects(adapter.updateVariant("variant-id", { onHand: 1 }), { code: "ADMIN_INTEGRATION_UNAVAILABLE", status: 503 });
   } finally {
     if (previous === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
     else Object.defineProperty(process.env, "NODE_ENV", { value: previous, configurable: true, enumerable: true, writable: true });
