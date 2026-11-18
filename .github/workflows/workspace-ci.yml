@@ -27,5 +27,7 @@ jobs:
         run: pnpm verify:workspace
       - name: Validate public commerce API contract and fixtures
         run: pnpm test:contracts
+      - name: Verify brand assets and BRAND.md
+        run: pnpm --filter @auray/brand test
       - name: Verify engineering documentation
         run: node scripts/verify-bootstrap.mjs workspace

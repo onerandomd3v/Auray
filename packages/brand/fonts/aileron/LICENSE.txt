@@ -1,0 +1,8 @@
+Aileron by Sora Sagano (dotcolon.net).
+Released with "No Rights Reserved" (dedicated to the public domain); the
+copyright field embedded in the original Aileron 0102 OTF files reads
+"No Rights Reserved." Free for personal and commercial use, modification and
+redistribution. Source: http://www.dotcolon.net
+
+Files here are WOFF2 conversions of the original OTFs (Light, Regular,
+SemiBold, Bold, Italic) for web use.

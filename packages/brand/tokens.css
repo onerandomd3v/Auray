@@ -1,0 +1,26 @@
+/*
+ * Auray brand tokens: the single source of brand values for both Next.js apps.
+ * Rules and rationale live in /BRAND.md. UI-level semantic tokens (states, spacing,
+ * radii, type scale) belong to /DESIGN.md and should build on these, not redefine them.
+ *
+ * Usage in an app's globals.css (after `@import "tailwindcss";`):
+ *   @import "@auray/brand/tokens.css";
+ */
+
+@theme {
+  /* Palette: olive leads, ivory is the base, wine (burgundy) supports. */
+  --color-olive: #636b2f;
+  --color-wine: #660033;
+  --color-ivory: #ffffe3;
+
+  /* Brand roles */
+  --color-brand-primary: var(--color-olive); /* olive: large surfaces, logos, primary actions */
+  --color-brand-support: var(--color-wine); /* wine: text, lines, details, secondary surfaces */
+  --color-brand-base: var(--color-ivory); /* ivory: backgrounds and space */
+}
+
+/* Font families. The CSS variables are set by next/font in each app's layout. */
+@theme inline {
+  --font-display: var(--font-poiret-one), "Poiret One", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-aileron), "Aileron", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
