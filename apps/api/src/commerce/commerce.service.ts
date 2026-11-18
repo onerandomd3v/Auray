@@ -265,7 +265,7 @@ export class CommerceService {
          values ($1,'guest_order.created',$2,$3::jsonb)`, [
           `cod395:order-created:${order.id}`,
           input.customer.email,
-          JSON.stringify({ orderId: order.id, orderReference, productTotalKobo: total.toString() }),
+          JSON.stringify({ orderId: order.id, orderReference, orderStatus: "pending_payment", productTotalKobo: total.toString() }),
         ]);
 
       const tokenRow = first(await this.query<{ id: string }>(tx,

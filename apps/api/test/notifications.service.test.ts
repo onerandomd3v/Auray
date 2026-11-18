@@ -4,6 +4,8 @@ import type { Pool } from "pg";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
 import type { EmailSender } from "../src/providers/contracts.js";
 
+process.env.SENDBYTE_FROM ??= "Auray <orders@example.test>";
+
 test("outbox worker sends with the persistent idempotency key and marks the provider message", async () => {
   const queries: Array<{ sql: string; values?: unknown[] }> = [];
   const pool = { query: async (sql: string, values?: unknown[]) => {
@@ -11,11 +13,12 @@ test("outbox worker sends with the persistent idempotency key and marks the prov
     if (sql.includes("with candidates")) return { rows: [{ id: "row-1", key: "cod395:order-created:1", type: "guest_order.created", recipient: "buyer@example.test", payload: { orderReference: "AUR-1", productTotalKobo: "10500" }, attempt: 1 }] };
     return { rows: [] };
   } } as unknown as Pool;
-  const sent: string[] = [];
-  const sender = { sendTransactional: async (message) => { sent.push(message.idempotencyKey); return { providerMessageId: "msg-1" }; } } as EmailSender;
+  const sent: Array<{ key: string; html: string }> = [];
+  const sender = { sendTransactional: async (message) => { sent.push({ key: message.idempotencyKey, html: message.html }); return { providerMessageId: "msg-1" }; } } as EmailSender;
   const result = await new NotificationsService(pool, sender).dispatch(1);
-  assert.deepEqual(result, { sent: 1, retried: 0 });
-  assert.deepEqual(sent, ["cod395:order-created:1"]);
+  assert.deepEqual(result, { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  assert.deepEqual(sent.map((message) => message.key), ["cod395:order-created:1"]);
+  assert.match(sent[0]!.html, /NGN 105\.00/);
   assert.match(queries.at(-1)!.sql, /provider_message_id/);
   assert.deepEqual(queries.at(-1)!.values, ["row-1", "msg-1"]);
 });
@@ -28,9 +31,42 @@ test("provider outage releases the lease and schedules exponential retry without
     return { rows: [] };
   } } as unknown as Pool;
   const sender = { sendTransactional: async () => { throw new Error("offline"); } } as unknown as EmailSender;
-  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 1 });
+  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 1, failed: 0, requeued: 0 });
   assert.match(queries.at(-1)!.sql, /status='pending'/);
   assert.deepEqual(queries.at(-1)!.values, ["row-2", 60, "provider_unavailable"]);
+});
+
+test("missing verified sender configuration stops as a visible terminal outbox failure", async () => {
+  const originalFrom = process.env.SENDBYTE_FROM;
+  delete process.env.SENDBYTE_FROM;
+  const queries: Array<{ sql: string; values?: unknown[] }> = [];
+  const pool = { query: async (sql: string, values?: unknown[]) => {
+    queries.push({ sql, values });
+    return sql.includes("with candidates") ? { rows: [{ id: "row-config", key: "key-config", type: "guest_order.created", recipient: "buyer@example.test", payload: {}, attempt: 1 }] } : { rows: [] };
+  } } as unknown as Pool;
+  const sender = { sendTransactional: async () => { throw new Error("must not call provider without configured sender"); } } as unknown as EmailSender;
+  try {
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 0, failed: 1, requeued: 0 });
+    assert.match(queries.at(-1)!.sql, /status='failed'/);
+    assert.deepEqual(queries.at(-1)!.values, ["row-config", "configuration"]);
+  } finally {
+    if (originalFrom === undefined) delete process.env.SENDBYTE_FROM; else process.env.SENDBYTE_FROM = originalFrom;
+  }
+});
+
+test("operator retry requeues terminal failures before claiming the next batch", async () => {
+  const queries: string[] = [];
+  const pool = { query: async (sql: string) => {
+    queries.push(sql);
+    if (sql.startsWith("update email_outbox set status='pending'")) return { rowCount: 1, rows: [] };
+    if (sql.includes("with candidates")) return { rowCount: 1, rows: [{ id: "row-retry", key: "key-retry", type: "guest_order.created", recipient: "buyer@example.test", payload: {}, attempt: 2 }] };
+    return { rowCount: 1, rows: [] };
+  } } as unknown as Pool;
+  const sender = { sendTransactional: async () => ({ providerMessageId: "msg-retry" }) } as unknown as EmailSender;
+  const result = await new NotificationsService(pool, sender).dispatch(1, true);
+  assert.deepEqual(result, { sent: 1, retried: 0, failed: 0, requeued: 1 });
+  assert.match(queries[0]!, /where status='failed'/);
+  assert.match(queries[1]!, /with candidates/);
 });
 
 test("a retried outbox item recovers with the same idempotency key", async () => {
@@ -40,21 +76,24 @@ test("a retried outbox item recovers with the same idempotency key", async () =>
     sql.push(statement);
     if (statement.includes("with candidates")) {
       claimCount++;
-      return { rows: [{ id: "row-4", key: "stable-retry-key", type: "guest_order.created", recipient: "buyer@example.test", payload: { orderReference: "AUR-4" }, attempt: claimCount }] };
+      return { rows: [{ id: "row-4", key: "stable-retry-key", type: "guest_order.created", recipient: "buyer@example.test", payload: { orderReference: "AUR-4", productTotalKobo: "9007199254740991" }, attempt: claimCount }] };
     }
     return { rows: [] };
   } } as unknown as Pool;
   let sends = 0;
   const keys: string[] = [];
+  let lastHtml = "";
   const sender = { sendTransactional: async (message) => {
     sends++; keys.push(message.idempotencyKey);
+    lastHtml = message.html;
     if (sends === 1) throw new Error("temporary outage");
     return { providerMessageId: "msg-recovered" };
   } } as EmailSender;
   const service = new NotificationsService(pool, sender);
-  assert.deepEqual(await service.dispatch(1), { sent: 0, retried: 1 });
-  assert.deepEqual(await service.dispatch(1), { sent: 1, retried: 0 });
+  assert.deepEqual(await service.dispatch(1), { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  assert.deepEqual(await service.dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
   assert.deepEqual(keys, ["stable-retry-key", "stable-retry-key"]);
+  assert.match(lastHtml, /NGN 90,071,992,547,409\.91/);
   assert.equal(claimCount, 2);
   assert.match(sql[0]!, /claimed_until < clock_timestamp\(\)/);
 });

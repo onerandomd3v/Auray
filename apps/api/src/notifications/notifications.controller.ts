@@ -1,4 +1,4 @@
-import { Controller, Headers, HttpCode, Inject, NotFoundException, Post, Req } from "@nestjs/common";
+import { Controller, Headers, HttpCode, Inject, NotFoundException, Post, Req, ServiceUnavailableException } from "@nestjs/common";
 import { EMAIL_SENDER } from "../providers/providers.module.js";
 import type { EmailSender } from "../providers/contracts.js";
 import { NotificationsService } from "./notifications.service.js";
@@ -19,6 +19,7 @@ export class NotificationsController {
     const event = this.sender.normalizeDeliveryEvent(payload, deliveryId);
     if (!event.eventId || !event.providerMessageId) throw new NotFoundException({ code: "WEBHOOK_NOT_FOUND" });
     const result = await this.notifications.recordDelivery(event);
+    if (!result.matched) throw new ServiceUnavailableException({ code: "DELIVERY_MESSAGE_NOT_READY" });
     return { received: true, processed: result.matched, duplicate: result.duplicate };
   }
 }

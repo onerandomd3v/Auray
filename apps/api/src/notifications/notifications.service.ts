@@ -2,7 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Pool } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { EMAIL_SENDER } from "../providers/providers.module.js";
-import type { EmailDeliveryEvent, EmailSender } from "../providers/contracts.js";
+import { ProviderError, type EmailDeliveryEvent, type EmailSender } from "../providers/contracts.js";
 
 const LEASE_SECONDS = 60;
 const MAX_BATCH = 100;
@@ -12,9 +12,13 @@ export class NotificationsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined, @Inject(EMAIL_SENDER) private readonly sender: EmailSender) {}
 
   /** Claim and deliver a bounded batch. Safe to run from multiple API workers. */
-  async dispatch(limit = 25): Promise<{ sent: number; retried: number }> {
+  async dispatch(limit = 25, retryFailed = false): Promise<{ sent: number; retried: number; failed: number; requeued: number }> {
     const pool = this.poolOrThrow();
-    const count = Math.max(1, Math.min(MAX_BATCH, Math.trunc(limit)));
+    const requested = Number.isFinite(limit) ? Math.trunc(limit) : 25;
+    const count = Math.max(1, Math.min(MAX_BATCH, requested));
+    const requeued = retryFailed
+      ? (await pool.query("update email_outbox set status='pending',available_at=clock_timestamp(),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where status='failed'")).rowCount ?? 0
+      : 0;
     const claimed = await pool.query<{ id: string; key: string; type: string; recipient: string; payload: Record<string, unknown>; attempt: number }>(
       `with candidates as (
          select id from email_outbox where available_at <= clock_timestamp()
@@ -24,24 +28,32 @@ export class NotificationsService {
          attempt_count=e.attempt_count+1,updated_at=clock_timestamp()
          from candidates c where e.id=c.id
          returning e.id,e.idempotency_key as key,e.event_type as type,e.recipient,e.payload,e.attempt_count as attempt`, [count, LEASE_SECONDS]);
-    let sent = 0; let retried = 0;
+    let sent = 0; let retried = 0; let failed = 0;
     for (const row of claimed.rows) {
       try {
+        if (!process.env.SENDBYTE_FROM) throw new ProviderError("SendByte", "configuration", false);
         const data = row.payload;
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
-        const amount = typeof data.productTotalKobo === "string" ? `NGN ${(Number(data.productTotalKobo) / 100).toLocaleString("en-NG", { minimumFractionDigits: 2 })}` : "";
+        const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";
         const result = await this.sender.sendTransactional({
-          to: row.recipient, from: process.env.SENDBYTE_FROM ?? "",
+          to: row.recipient, from: process.env.SENDBYTE_FROM,
           subject: `${label} · ${reference}`,
           html: `<p>${label} for order <strong>${escapeHtml(reference)}</strong>${typeof data.orderStatus === "string" ? `: ${escapeHtml(data.orderStatus.replaceAll("_", " "))}` : ""}.</p>${amount ? `<p>Product total: ${escapeHtml(amount)}</p>` : ""}`,
           idempotencyKey: row.key,
         });
         await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
-          delivered_at=clock_timestamp(),claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+          claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
           where id=$1 and status='processing'`, [row.id, result.providerMessageId]);
         sent++;
       } catch (error) {
+        if (error instanceof ProviderError && !error.retryable) {
+          const code = error.code ?? error.kind;
+          await pool.query(`update email_outbox set status='failed',claimed_until=null,last_error_code=$2,updated_at=clock_timestamp()
+            where id=$1 and status='processing'`, [row.id, code.slice(0, 80)]);
+          failed++;
+          continue;
+        }
         const backoffSeconds = Math.min(3600, 15 * (2 ** Math.min(row.attempt - 1, 8)));
         const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code.slice(0, 80) : "provider_unavailable";
         await pool.query(`update email_outbox set status='pending',claimed_until=null,available_at=clock_timestamp()+($2::int * interval '1 second'),
@@ -49,7 +61,7 @@ export class NotificationsService {
         retried++;
       }
     }
-    return { sent, retried };
+    return { sent, retried, failed, requeued };
   }
 
   /** Signature verification is performed by the adapter before this method is called. */
@@ -65,8 +77,10 @@ export class NotificationsService {
         values ($1,'sendbyte',$2,$3,$4) on conflict (provider,provider_event_id) do nothing returning id`,
         [outbox.rows[0].id, event.eventId, event.status, event.createdAt ?? new Date()]);
       if (!insert.rows.length) { await client.query("commit"); return { duplicate: true, matched: true }; }
-      if (event.status !== "unknown") await client.query(`update email_outbox set delivery_status=$2,
-        delivered_at=case when $2='delivered' then coalesce(delivered_at,clock_timestamp()) else delivered_at end,
+      if (event.status !== "unknown") await client.query(`update email_outbox set delivery_status=case
+        when delivery_status in ('delivered','bounced','complained') then delivery_status else $2 end,
+        delivered_at=case when $2='delivered' and delivery_status not in ('bounced','complained')
+          then coalesce(delivered_at,clock_timestamp()) else delivered_at end,
         updated_at=clock_timestamp() where id=$1`, [outbox.rows[0].id, event.status]);
       await client.query("commit");
       return { duplicate: false, matched: true };
@@ -78,3 +92,10 @@ export class NotificationsService {
 }
 
 function escapeHtml(value: string): string { return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!); }
+function formatNgn(koboText: string): string {
+  if (!/^\d+$/.test(koboText)) return "";
+  const kobo = BigInt(koboText);
+  const whole = new Intl.NumberFormat("en-NG").format(kobo / 100n);
+  const fraction = (kobo % 100n).toString().padStart(2, "0");
+  return `NGN ${whole}.${fraction}`;
+}

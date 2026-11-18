@@ -198,6 +198,7 @@ export class PaymentService {
         await this.query(tx,
           "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','cancelled','on_hold')",
           [intent.orderId]);
+        await this.enqueueOrderStatusEmail(tx, intent.orderId, "on_hold");
         await this.writePaymentEvent(tx, intent.paymentAttemptId, current?.status ?? "unknown", "on_hold",
           "provider_session_arrived_after_dispatch_fence", { checkoutId: checkout.providerSessionId });
         await this.query(tx,
@@ -527,6 +528,7 @@ export class PaymentService {
         await this.query(tx,
           "update orders set order_status='on_hold',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','cancelled','on_hold')",
           [intent.orderId]);
+        await this.enqueueOrderStatusEmail(tx, intent.orderId, "on_hold");
         await this.writePaymentEvent(tx, intent.id, current?.status ?? "unknown", "on_hold",
           "provider_retry_session_arrived_after_dispatch_fence", { checkoutId: checkout.providerSessionId, evidenceRef });
         await this.query(tx,
@@ -582,6 +584,7 @@ export class PaymentService {
       if (failed.length !== 1) throw new ConflictException({ code: "PAYMENT_RECOVERY_NOT_ALLOWED" });
       await this.query(tx, "update checkout_attempts set status='failed' where id=$1 and status='ordered'", [linkage.checkoutAttemptId]);
       await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1 and order_status in ('pending_payment','on_hold')", [linkage.orderId]);
+      await this.enqueueOrderStatusEmail(tx, linkage.orderId, "cancelled");
       await this.inventory.releaseAfterPaymentFailureInTransaction(tx as InventoryTransaction, linkage.checkoutAttemptId, {
         confirmedAt: new Date(), paymentAttemptIds: [attempt.id],
       });
@@ -685,6 +688,7 @@ export class PaymentService {
       if (rejected.length !== 1) return;
       await this.query(tx, "update checkout_attempts set status='failed' where id=$1 and status='ordered'", [intent.checkoutAttemptId]);
       await this.query(tx, "update orders set order_status='cancelled',updated_at=clock_timestamp() where id=$1", [intent.orderId]);
+      await this.enqueueOrderStatusEmail(tx, intent.orderId, "cancelled");
       await this.inventory.releaseAfterPaymentFailureInTransaction(tx as InventoryTransaction, intent.checkoutAttemptId, {
         confirmedAt: new Date(), paymentAttemptIds: [intent.paymentAttemptId],
       });
@@ -783,7 +787,7 @@ export class PaymentService {
       await this.query(tx, "update orders set order_status='paid',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
       await this.query(tx, `insert into email_outbox (idempotency_key,event_type,recipient,payload)
         select 'cod409:order-paid:' || id,'guest_order.paid',customer_email,
-          jsonb_build_object('orderId',id,'orderReference',order_reference,'productTotalKobo',product_total_kobo::text)
+          jsonb_build_object('orderId',id,'orderReference',order_reference,'orderStatus','paid','productTotalKobo',product_total_kobo::text)
         from orders where id=$1 on conflict (idempotency_key) do nothing`, [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "succeeded", "provider_reconciled_success", {
         checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: decimalNgn(parseMoney(attempt.amount)),
