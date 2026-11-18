@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import profile from "@auray/brand/images/placeholders/editorial-profile-monochrome.webp";
+import pair from "@auray/brand/images/placeholders/editorial-pair-quilted.webp";
 import hero from "@auray/brand/images/placeholders/portrait-fan-mustard.webp";
 import story from "@auray/brand/images/placeholders/texture-print-fabric.webp";
 import { ProductGrid } from "../../components/catalogue/product-grid";
@@ -71,7 +71,7 @@ export default async function HomePage() {
         </div>
       </section>
 
-      {/* Editorial split: a large statement against one quiet portrait. */}
+      {/* Editorial split: a large statement against one portrait of a man and a woman (Auray is unisex). */}
       <section aria-labelledby="statement" className="mx-auto max-w-page px-5 py-28 sm:px-8 md:py-44 lg:px-12">
         <div className="grid gap-16 lg:grid-cols-12 lg:items-end">
           <Reveal className="flex flex-col gap-10 lg:col-span-7">
@@ -93,8 +93,8 @@ export default async function HomePage() {
           <Reveal delay={150} className="lg:col-span-4 lg:col-start-9">
             <div className="sheen group relative aspect-[3/4] overflow-hidden bg-surface-sunken">
               <Image
-                src={profile}
-                alt="Portrait in profile, in black and white"
+                src={pair}
+                alt="A man in a quilted beige jacket and tie beside a woman in a black coat and gele"
                 fill
                 sizes="(min-width: 1024px) 30vw, 100vw"
                 className="object-cover transition-transform duration-[2400ms] ease-soft group-hover:scale-[1.04]"
@@ -148,12 +148,8 @@ export default async function HomePage() {
         ) : null}
       </section>
 
-      {/* The one dark moment: deep wine, a soft glow and ivory type. */}
-      <section aria-labelledby="story" className="relative isolate overflow-hidden bg-surface-deep text-ivory">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -right-1/4 -top-1/3 -z-10 size-[70rem] rounded-full bg-[radial-gradient(closest-side,rgb(255_255_227/0.12),transparent)]"
-        />
+      {/* The one dark moment: deep wine and ivory type. */}
+      <section aria-labelledby="story" className="bg-surface-deep text-ivory">
         <div className="mx-auto grid max-w-page items-center gap-14 px-5 py-24 sm:px-8 lg:grid-cols-12 lg:px-12 lg:py-36">
           <Reveal className="lg:col-span-6">
             <div className="sheen group relative aspect-[4/5] overflow-hidden">

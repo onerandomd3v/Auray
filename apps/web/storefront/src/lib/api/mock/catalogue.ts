@@ -4,7 +4,20 @@
  */
 import type { Category } from "../types";
 
-export type MockImageKey = "headwrap" | "agbada" | "profile" | "silk" | "fan" | "rack" | "fabric";
+export type MockImageKey =
+  | "headwrap"
+  | "agbada"
+  | "profile"
+  | "silk"
+  | "fan"
+  | "rack"
+  | "fabric"
+  | "leather"
+  | "tailoring"
+  | "lattice"
+  | "kaftan"
+  | "suit"
+  | "pair";
 
 export type MockProductSeed = {
   slug: string;
@@ -42,16 +55,15 @@ export const mockProducts: MockProductSeed[] = [
     soldOut: ["L/Fuchsia"],
   },
   {
-    slug: "olive-agbada",
-    name: "Olive Agbada",
-    description: "Hand-finished three-piece agbada in olive check, with an embroidered neckline.",
-    category: "men",
-    images: [{ key: "agbada", alt: "Man in an olive check agbada holding a carved cane" }],
-    colours: [{ color: "Olive", colorCode: "#636B2F" }],
-    sizes: ["M", "L", "XL"],
-    priceKobo: 12000000,
-    priceBySize: { XL: 13500000 },
-    soldOut: ["XL/Olive"],
+    slug: "lacquered-leather-jacket",
+    name: "Lacquered Leather Jacket",
+    description: "A boxy jacket in high-shine lacquered leather, with a stand collar and flap pockets.",
+    category: "outerwear",
+    images: [{ key: "leather", alt: "Man in a glossy red leather jacket against a deep teal backdrop" }],
+    colours: [{ color: "Oxblood", colorCode: "#7A1426" }],
+    sizes: ["S", "M", "L", "XL"],
+    priceKobo: 14500000,
+    soldOut: ["S/Oxblood"],
   },
   {
     slug: "silk-statement-coat",
@@ -64,15 +76,26 @@ export const mockProducts: MockProductSeed[] = [
     priceKobo: 9800000,
   },
   {
-    slug: "tailored-black-blazer",
-    name: "Tailored Black Blazer",
-    description: "Single-breasted blazer with a softened shoulder, cut in a mid-weight wool blend.",
-    category: "women",
-    images: [{ key: "profile", alt: "Black and white profile of a woman in a black blazer and hoop earrings" }],
-    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
-    sizes: ["XS", "S", "M", "L"],
-    priceKobo: 6850050,
-    soldOut: ["*"],
+    slug: "olive-agbada",
+    name: "Olive Agbada",
+    description: "Hand-finished three-piece agbada in olive check, with an embroidered neckline.",
+    category: "men",
+    images: [{ key: "agbada", alt: "Man in an olive check agbada holding a carved cane" }],
+    colours: [{ color: "Olive", colorCode: "#636B2F" }],
+    sizes: ["M", "L", "XL"],
+    priceKobo: 12000000,
+    priceBySize: { XL: 13500000 },
+    soldOut: ["XL/Olive"],
+  },
+  {
+    slug: "quilted-collar-jacket",
+    name: "Quilted Collar Jacket",
+    description: "Cropped jacket in quilted cotton sateen with a wide scalloped collar. Made to fit men and women.",
+    category: "outerwear",
+    images: [{ key: "pair", alt: "Man in a quilted beige jacket and tie beside a woman in a black coat and gele" }],
+    colours: [{ color: "Stone", colorCode: "#CDBA9E" }],
+    sizes: ["XS", "S", "M", "L", "XL"],
+    priceKobo: 9600000,
   },
   {
     slug: "mustard-statement-top",
@@ -89,6 +112,41 @@ export const mockProducts: MockProductSeed[] = [
     soldOut: ["S/Ivory"],
   },
   {
+    slug: "wide-pleated-trousers",
+    name: "Wide Pleated Trousers",
+    description: "High-rise trousers with deep front pleats and a full, fluid leg, worn with a tucked shirt.",
+    category: "men",
+    images: [{ key: "tailoring", alt: "Two men in tailored shirts and wide pleated trousers against a curved metal wall" }],
+    colours: [
+      { color: "Sand", colorCode: "#C2A98A" },
+      { color: "Charcoal", colorCode: "#3A3A3A" },
+    ],
+    sizes: ["S", "M", "L", "XL"],
+    priceKobo: 4200000,
+    soldOut: ["S/Charcoal"],
+  },
+  {
+    slug: "tailored-black-blazer",
+    name: "Tailored Black Blazer",
+    description: "Single-breasted blazer with a softened shoulder, cut in a mid-weight wool blend.",
+    category: "women",
+    images: [{ key: "profile", alt: "Black and white profile of a woman in a black blazer and hoop earrings" }],
+    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
+    sizes: ["XS", "S", "M", "L"],
+    priceKobo: 6850050,
+    soldOut: ["*"],
+  },
+  {
+    slug: "lattice-knit-shirt",
+    name: "Lattice Knit Shirt",
+    description: "Long-sleeve shirt with a raised lattice knit over a fine black base. Wear it buttoned or open.",
+    category: "men",
+    images: [{ key: "lattice", alt: "Man in a black shirt with a yellow lattice knit, seated among branches" }],
+    colours: [{ color: "Black and yellow", colorCode: "#E2C024" }],
+    sizes: ["M", "L", "XL"],
+    priceKobo: 3600000,
+  },
+  {
     slug: "essential-black-tee",
     name: "Essential Black Tee",
     description: "Heavyweight cotton tee with a clean neckline and a relaxed fit.",
@@ -97,41 +155,6 @@ export const mockProducts: MockProductSeed[] = [
     colours: [{ color: "Black", colorCode: "#1A1A1A" }],
     sizes: ["XS", "S", "M", "L", "XL"],
     priceKobo: 1500000,
-  },
-  {
-    slug: "printed-wrap-scarf",
-    name: "Printed Wrap Scarf",
-    description: "Oversized scarf in a graphic geometric print, soft enough to wear as a wrap.",
-    category: "essentials",
-    images: [{ key: "fabric", alt: "Folds of black and white geometric printed fabric" }],
-    colours: [{ color: "Monochrome", colorCode: "#E8EBDD" }],
-    sizes: ["One size"],
-    priceKobo: 1250000,
-  },
-  {
-    slug: "linen-overshirt",
-    name: "Linen Overshirt",
-    description: "Boxy overshirt in washed linen with patch pockets. An easy layer for warm evenings.",
-    category: "men",
-    images: [{ key: "rack", alt: "Row of black garments on a rail against a white wall" }],
-    colours: [
-      { color: "Black", colorCode: "#1A1A1A" },
-      { color: "Olive", colorCode: "#636B2F" },
-    ],
-    sizes: ["M", "L", "XL"],
-    priceKobo: 2750000,
-    soldOut: ["M/Olive"],
-  },
-  {
-    slug: "sculpted-gold-top",
-    name: "Sculpted Gold Top",
-    description: "Structured top in metallic jacquard with a wide, folded neckline.",
-    category: "women",
-    images: [{ key: "headwrap", alt: "Model in a structured gold top and sculpted headwrap" }],
-    colours: [{ color: "Gold", colorCode: "#C9A14A" }],
-    sizes: ["XS", "S", "M", "L"],
-    priceKobo: 2950000,
-    soldOut: ["XS/Gold"],
   },
   {
     slug: "pleated-mustard-skirt",
@@ -144,44 +167,34 @@ export const mockProducts: MockProductSeed[] = [
     priceKobo: 3200000,
   },
   {
-    slug: "long-wool-coat",
-    name: "Long Wool Coat",
-    description: "Ankle-length coat in brushed wool with dropped shoulders and deep pockets.",
-    category: "outerwear",
-    images: [{ key: "profile", alt: "Black and white profile of a woman in a long dark coat" }],
-    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
-    sizes: ["S", "M", "L"],
-    priceKobo: 11500000,
-  },
-  {
-    slug: "check-kaftan",
-    name: "Check Kaftan",
-    description: "Lightweight kaftan in olive check with a mandarin collar and side vents.",
+    slug: "mustard-corduroy-blazer",
+    name: "Mustard Corduroy Blazer",
+    description: "Relaxed single-breasted blazer in fine-wale corduroy, cut long with soft shoulders.",
     category: "men",
-    images: [{ key: "agbada", alt: "Man in an olive check kaftan" }],
-    colours: [{ color: "Olive", colorCode: "#636B2F" }],
+    images: [{ key: "suit", alt: "Man in a mustard corduroy blazer, one arm raised, in warm evening light" }],
+    colours: [{ color: "Mustard", colorCode: "#C08A2A" }],
     sizes: ["M", "L", "XL"],
-    priceKobo: 6400000,
+    priceKobo: 8900000,
+    soldOut: ["XL/Mustard"],
   },
   {
-    slug: "relaxed-black-trousers",
-    name: "Relaxed Black Trousers",
-    description: "Wide-leg trousers in a fluid twill with a flat front and side pockets.",
+    slug: "printed-wrap-scarf",
+    name: "Printed Wrap Scarf",
+    description: "Oversized scarf in a graphic geometric print, soft enough to wear as a wrap.",
     category: "essentials",
-    images: [{ key: "rack", alt: "Black garments hanging on a rail" }],
-    colours: [{ color: "Black", colorCode: "#1A1A1A" }],
-    sizes: ["XS", "S", "M", "L", "XL"],
-    priceKobo: 2200000,
-    soldOut: ["XS/Black", "XL/Black"],
-  },
-  {
-    slug: "printed-silk-scarf",
-    name: "Printed Silk Scarf",
-    description: "Square silk twill scarf in a black and white geometric print, hand-rolled edges.",
-    category: "essentials",
-    images: [{ key: "fabric", alt: "Black and white geometric printed silk" }],
+    images: [{ key: "fabric", alt: "Folds of black and white geometric printed fabric" }],
     colours: [{ color: "Monochrome", colorCode: "#E8EBDD" }],
     sizes: ["One size"],
-    priceKobo: 950000,
+    priceKobo: 1250000,
+  },
+  {
+    slug: "ivory-embroidered-kaftan",
+    name: "Ivory Embroidered Kaftan",
+    description: "Flowing kaftan and trouser set in ivory cotton, with tonal embroidery at the chest.",
+    category: "men",
+    images: [{ key: "kaftan", alt: "Black and white photo of a man seated in a flowing embroidered kaftan" }],
+    colours: [{ color: "Ivory", colorCode: "#F4F1E4" }],
+    sizes: ["M", "L", "XL"],
+    priceKobo: 7400000,
   },
 ];

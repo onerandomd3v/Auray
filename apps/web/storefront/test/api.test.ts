@@ -85,9 +85,11 @@ test("mock preview computes server totals and rejects sold-out lines", async () 
   assert.equal(preview.productTotal.amountKobo, 2 * 4500000);
   assert.equal(preview.deliveryChargeExcluded, true);
   assert.match(preview.deliveryDisclosure, /outside this website/);
-  // Tailored Black Blazer is fully sold out.
-  const error = await rejects(api.previewCheckout([{ variantId: mockVariantId(3, 0), quantity: 1 }]), "AVAILABILITY_CHANGED", 409);
-  assert.equal(error.fieldErrors[0].variantId, mockVariantId(3, 0));
+  // Tailored Black Blazer is fully sold out. Look it up by slug so catalogue order can change.
+  const blazer = mockProducts.findIndex((p) => p.slug === "tailored-black-blazer");
+  assert.ok(blazer >= 0);
+  const error = await rejects(api.previewCheckout([{ variantId: mockVariantId(blazer, 0), quantity: 1 }]), "AVAILABILITY_CHANGED", 409);
+  assert.equal(error.fieldErrors[0].variantId, mockVariantId(blazer, 0));
   await rejects(api.previewCheckout([]), "VALIDATION_FAILED", 422);
 });
 
