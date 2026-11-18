@@ -154,27 +154,30 @@ test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
   const input = { orderReference: "AUR-1", amountKobo: 1001n, currency: "NGN" as const, customerEmail: "test@example.com", idempotencyKey: "stable", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
   await assert.rejects(() => inProgress.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && e.retryable && e.code === "IDEMPOTENCY_IN_PROGRESS");
   await assert.rejects(() => conflict.initiateCheckout(input), (e: unknown) => e instanceof ProviderError && !e.retryable && e.kind === "terminal");
+  const insufficientBalance = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => response({ error_code: "INSUFFICIENT_BALANCE" }, 422));
+  await assert.rejects(() => insufficientBalance.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "refund-insufficient", reference: "refund-1" }),
+    (error: unknown) => error instanceof ProviderError && error.kind === "terminal" && error.code === "INSUFFICIENT_BALANCE");
 });
 
 test("Bachs blocks NGN bank transfer refunds and requires credentials", async () => {
   const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" });
   await assert.rejects(() => gateway.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1", method: "bank_transfer" }), ProviderError);
-  const forbidden = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async () => response({ detail: "credential secret not for output" }, 403));
+  const forbidden = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => response({ detail: "credential secret not for output" }, 403));
   await assert.rejects(() => forbidden.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1" }), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.message.includes("credential"));
   await assert.rejects(() => new BachsPaymentGateway({}).getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
 });
 
 test("Bachs refund requests carry stable idempotency and retain provider identity and fee evidence", async () => {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
-  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input, init) => {
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async (input, init) => {
     calls.push({ url: String(input), init });
-    if (String(input).endsWith("/v1/refunds")) return response({
-      refund_id: "rf_exact", charge_id: "ch_exact", reference: "AUR-REF-123", status: "processing",
-      requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "1.00", fee_bearer: "merchant",
-    });
+    assert.equal(new URL(String(input)).pathname, calls.length === 1 ? "/v1/refunds" : "/v1/refunds/rf_exact");
+    assert.equal(init?.method, calls.length === 1 ? "POST" : "GET");
+    if (calls.length === 1) return response({ refund_id: "rf_exact", charge_id: "ch_exact", reference: "AUR-REF-123", status: "processing",
+      requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "1.00", fee_bearer: "org" });
     return response({
       refund_id: "rf_exact", charge_id: "ch_exact", reference: "AUR-REF-123", status: "paid",
-      requested_amount: "100.00", refunded_amount: "100.00", refund_fee_amount: "1.00", fee_bearer: "merchant",
+      requested_amount: "100.00", refunded_amount: "100.00", refund_fee_amount: "1.00", fee_bearer: "org",
     });
   });
   const created = await gateway.initiateRefund({ chargeId: "ch_exact", amountKobo: 10000n, currency: "NGN",
@@ -187,10 +190,10 @@ test("Bachs refund requests carry stable idempotency and retain provider identit
   assert.equal(created.refundedAmount, "0.00");
   assert.equal(created.currency, undefined, "the adapter does not invent a provider-reported currency");
   assert.equal(created.feeAmount, "1.00");
-  assert.equal(created.feeBearer, "merchant");
+  assert.equal(created.feeBearer, "org");
   assert.equal(new Headers(calls[0]?.init?.headers).get("Idempotency-Key"), "auray-refund-stable-123");
   assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), {
-    charge_id: "ch_exact", reference: "AUR-REF-123", idempotency_key: "auray-refund-stable-123", amount: "100.00", reason: "Customer request",
+    charge_id: "ch_exact", reference: "AUR-REF-123", idempotency_key: "auray-refund-stable-123", amount: "100.00", reason: "Customer request", fee_bearer: "org",
   });
   const completed = await gateway.getRefundStatus("rf_exact");
   assert.equal(completed.status, "succeeded");
@@ -198,7 +201,10 @@ test("Bachs refund requests carry stable idempotency and retain provider identit
 });
 
 test("Bachs refund recovery reads by charge and normalizes signed refund event identities", async () => {
-  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input) => {
+  const paths: string[] = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input, init) => {
+    paths.push(`${init?.method}:${new URL(String(input)).pathname}`);
+    assert.equal(init?.method, "GET");
     if (String(input).endsWith("/ch_missing")) return response({ detail: "Not found" }, 404);
     return response({ refund: {
       refund_id: "rf_found", charge_id: "ch_found", reference: "AUR-REF-FOUND", status: "paid",
@@ -206,7 +212,9 @@ test("Bachs refund recovery reads by charge and normalizes signed refund event i
     } });
   });
   assert.equal(await gateway.getRefundByCharge("ch_missing"), null);
+  assert.equal(paths[0], "GET:/v1/refunds/by-charge/ch_missing");
   const recovered = await gateway.getRefundByCharge("ch_found");
+  assert.equal(paths[1], "GET:/v1/refunds/by-charge/ch_found");
   assert.equal(recovered?.providerRefundId, "rf_found");
   assert.equal(recovered?.chargeId, "ch_found");
   assert.equal(recovered?.reference, "AUR-REF-FOUND");
@@ -215,9 +223,11 @@ test("Bachs refund recovery reads by charge and normalizes signed refund event i
   assert.equal(recovered?.currency, undefined);
   assert.deepEqual(gateway.normalizeRefundEvent({ id: "evt_refund", type: "refund.paid", data: {
     refund_id: "rf_found", charge_id: "ch_found", reference: "AUR-REF-FOUND", requested_amount: "12.34", refunded_amount: "12.34",
+    refund_fee_amount: "0.00", fee_bearer: "org",
   } }), {
     eventId: "evt_refund", type: "refund.paid", status: "succeeded", providerRefundId: "rf_found",
     chargeId: "ch_found", reference: "AUR-REF-FOUND", requestedAmount: "12.34", refundedAmount: "12.34", currency: undefined,
+    feeAmount: "0.00", feeBearer: "org",
   });
 });
 

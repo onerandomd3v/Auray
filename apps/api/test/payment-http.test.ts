@@ -18,9 +18,9 @@ const service = {
 };
 const refunds = { receiveWebhook: async (rawBody: Buffer, signature: string | undefined) => {
   calls.push({ route: "refund-webhook", token: "", rawBody: rawBody.toString("utf8"), signature });
-  return { accepted: true, duplicate: false };
+  return { received: true };
 } };
-const gateway = { verifyWebhook: () => true };
+const gateway = { verifyWebhook: (_body: Buffer, signature?: string) => signature !== "invalid" };
 
 @Module({ controllers: [PaymentController], providers: [
   { provide: PaymentService, useValue: service },
@@ -57,5 +57,12 @@ test("payment initiation uses a separate bearer token and webhook receives raw s
     method: "POST", headers: { "content-type": "application/json", "x-bachs-signature-v2": "t=124,v1=refund-signature" }, body: refundRaw,
   });
   assert.equal(refundWebhook.status, 200);
+  assert.deepEqual(await refundWebhook.json(), { received: true });
   assert.deepEqual(calls[2], { route: "refund-webhook", token: "", rawBody: refundRaw, signature: "t=124,v1=refund-signature" });
+
+  const rejected = await fetch(`${base}/webhooks/bachs`, {
+    method: "POST", headers: { "content-type": "application/json", "x-bachs-signature-v2": "invalid" }, body: refundRaw,
+  });
+  assert.equal(rejected.status, 404);
+  assert.equal(calls.length, 3, "invalid signatures never reach payment or refund processing");
 });

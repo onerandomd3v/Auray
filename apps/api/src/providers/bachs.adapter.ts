@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
-export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; }
+export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; refundFeeBearer?: "org" | "customer"; }
 type JsonRecord = Record<string, unknown>;
 
 export function koboToNgnDecimal(amountKobo: bigint): string {
@@ -100,6 +100,8 @@ export class BachsPaymentGateway implements PaymentGateway {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.reference) || (input.reason !== undefined && input.reason.length > 500)) throw new ProviderError("Bachs", "validation", false);
     if (input.amountKobo !== undefined) koboToNgnDecimal(input.amountKobo);
     const body: JsonRecord = { charge_id: requireIdentifier(input.chargeId), reference: input.reference, idempotency_key: input.idempotencyKey };
+    if (!this.config.refundFeeBearer) throw new ProviderError("Bachs", "configuration", false);
+    body.fee_bearer = this.config.refundFeeBearer;
     if (input.amountKobo !== undefined) body.amount = koboToNgnDecimal(input.amountKobo);
     if (input.reason) body.reason = input.reason;
     const result = await this.call("/v1/refunds", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify(body) });
@@ -131,6 +133,7 @@ export class BachsPaymentGateway implements PaymentGateway {
       eventId: string(root?.id) ?? "", type, status,
       providerRefundId: string(data?.refund_id), chargeId: string(data?.charge_id), reference: string(data?.reference),
       requestedAmount: string(data?.requested_amount), refundedAmount: string(data?.refunded_amount), currency: string(data?.currency),
+      feeAmount: string(data?.refund_fee_amount), feeBearer: string(data?.fee_bearer),
     };
   }
 
@@ -144,13 +147,16 @@ export class BachsPaymentGateway implements PaymentGateway {
       try { response = await this.request(`${this.baseUrl}${path}`, { ...init, signal: controller.signal, headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json", ...init.headers } }); }
       catch { throw new ProviderError("Bachs", "ambiguous", true); }
       if (!response.ok) {
-        if (allowNotFound && response.status === 404) return null;
+        if (allowNotFound && response.status === 404) { await response.body?.cancel(); return null; }
+        let errorCode: string | undefined;
+        if (response.status === 409 || response.status === 422) {
+          try { const body = record(await response.json()); const error = record(body?.error); errorCode = safeProviderCode(string(body?.error_code) ?? string(error?.code)); } catch { /* A malformed provider error remains classified by status. */ }
+        }
         if (response.status === 409) {
-          let errorCode: string | undefined;
-          try { const body = record(await response.json()); const error = record(body?.error); errorCode = string(body?.error_code) ?? string(error?.code); } catch { /* A malformed conflict remains terminal. */ }
           const inProgress = errorCode === "IDEMPOTENCY_IN_PROGRESS";
           throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress, errorCode);
         }
+        if (response.status === 422 && errorCode === "INSUFFICIENT_BALANCE") throw new ProviderError("Bachs", "terminal", false, errorCode);
         const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : writeOutcomeUnknown ? "ambiguous" : retryable ? "retryable" : "terminal", retryable);
@@ -178,5 +184,6 @@ function requireIdentifier(value: string): string { if (!/^[A-Za-z0-9_-]{1,128}$
 function record(value: unknown): JsonRecord | undefined { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as JsonRecord : undefined; }
 function string(value: unknown): string | undefined { return typeof value === "string" && value.length > 0 ? value : undefined; }
 function upper(value: unknown): string { return typeof value === "string" ? value.toUpperCase() : ""; }
+function safeProviderCode(value: string | undefined): string | undefined { return value && /^[A-Z0-9_]{1,80}$/i.test(value) ? value.toUpperCase() : undefined; }
 function parseDate(value: unknown): Date | null { if (typeof value !== "string") return null; const date = new Date(value); return Number.isFinite(date.getTime()) ? date : null; }
 function isHttps(value: string): boolean { try { return new URL(value).protocol === "https:"; } catch { return false; } }

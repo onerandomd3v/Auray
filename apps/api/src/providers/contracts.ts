@@ -71,6 +71,8 @@ export interface NormalizedRefundEvent {
   requestedAmount?: string;
   refundedAmount?: string;
   currency?: string;
+  feeAmount?: string;
+  feeBearer?: string;
 }
 export interface PaymentGateway {
   initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout>;

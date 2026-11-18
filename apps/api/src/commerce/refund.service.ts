@@ -11,6 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { PAYMENT_GATEWAY } from "../providers/providers.module.js";
 import { ProviderError, type PaymentGateway, type RefundResult } from "../providers/contracts.js";
+import { validPaidAmount } from "./payment.service.js";
 import type { Pool, PoolClient } from "pg";
 
 const REFUND_LEASE_SECONDS = 60;
@@ -27,6 +28,7 @@ interface CreateRefundInput {
 interface RefundRecord {
   requestId: string;
   paymentAttemptId: string;
+  liveChargeId: string;
   orderReference: string;
   productAmountKobo: string;
   paymentStatus: string;
@@ -65,16 +67,18 @@ export class RefundService {
 
   async create(input: CreateRefundInput): Promise<Record<string, unknown>> {
     const amountKobo = parsePositiveKobo(input.amountKobo);
+    const paymentAttemptId = input.paymentAttemptId.toLowerCase();
     if (!input.confirmed) throw new BadRequestException({ code: "REFUND_CONFIRMATION_REQUIRED" });
     if (!UUID_PATTERN.test(input.paymentAttemptId) || !IDEMPOTENCY_PATTERN.test(input.idempotencyKey)) {
       throw new BadRequestException({ code: "REFUND_REQUEST_INVALID" });
     }
-    if (input.reason !== undefined && (input.reason.length < 1 || input.reason.length > 500)) {
+    if (input.reason !== undefined && (typeof input.reason !== "string" || input.reason.length < 1 || input.reason.length > 500)) {
       throw new BadRequestException({ code: "REFUND_REASON_INVALID" });
     }
-    const requestHash = sha256(JSON.stringify({ paymentAttemptId: input.paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null }));
+    const requestHash = sha256(JSON.stringify({ paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null }));
     const providerScopeHash = this.currentProviderScope();
     const intent = await this.transaction(async (client) => {
+      await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [input.idempotencyKey]);
       const prior = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
       if (prior) return this.assertSameIntent(prior, requestHash);
 
@@ -90,7 +94,7 @@ export class RefundService {
                 pa.provider_reference as "providerReference",pa.provider_session_id as "providerSessionId",pa.confirmed_at as "confirmedAt",
                 o.order_reference as "orderReference",o.product_total_kobo::text as "productAmountKobo"
          from payment_attempts pa join orders o on o.id=pa.order_id where pa.id=$1 for update of pa`,
-        [input.paymentAttemptId],
+        [paymentAttemptId],
       )).rows[0];
       if (!payment) throw new NotFoundException({ code: "PAYMENT_NOT_FOUND" });
       const priorAfterPaymentLock = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
@@ -161,6 +165,7 @@ export class RefundService {
   }
 
   async reconcile(requestId: string, adminId: number | null): Promise<void> {
+    if (!UUID_PATTERN.test(requestId)) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
     const token = randomUUID();
     const claim = await this.transaction(async (client) => {
       const row = await this.findRequest(client, requestId, true);
@@ -215,31 +220,39 @@ export class RefundService {
     if (!event || !event.eventId || !event.type.startsWith("refund.")) throw new BadRequestException({ code: "WEBHOOK_PAYLOAD_INVALID" });
     const bodyHash = sha256(rawBody);
     const eventRow = await this.transaction(async (client) => {
-      const match = (await client.query<{ requestId: string; attemptId: string; status: RefundStatus }>(
-        `select rr.id as "requestId",ra.id as "attemptId",rr.status from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id
+      const match = (await client.query<{ requestId: string; attemptId: string; status: RefundStatus; dispatchedAt: Date | null }>(
+        `select rr.id as "requestId",ra.id as "attemptId",rr.status,ra.dispatched_at as "dispatchedAt" from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id
          where ra.provider='bachs' and (($1::text is not null and ra.provider_refund_id=$1) or ($2::text is not null and ra.provider_reference=$2)
            or ($3::varchar is not null and ra.provider_charge_id=$3))
-         order by rr.requested_at desc limit 1 for update of rr,ra`,
+         order by rr.requested_at desc limit 1`,
         [event.providerRefundId ?? null, event.reference ?? null, event.chargeId ?? null],
       )).rows[0];
       const attempt = match ? await this.findRequest(client, match.requestId, true) : null;
-      await client.query(
+      const insertedEvent = await client.query<{ id: number; processingStatus: string; attemptedAt: Date | null }>(
         `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
           provider_charge_id,processing_status)
-         values ('bachs',$1,$2,$3,clock_timestamp(),$4,'received') on conflict (provider,provider_event_id) do nothing`,
+         values ('bachs',$1,$2,$3,clock_timestamp(),$4,'received') on conflict (provider,provider_event_id) do update
+           set provider_event_id=excluded.provider_event_id returning id,processing_status as "processingStatus",processing_attempted_at as "attemptedAt"`,
         [event.eventId, event.type, bodyHash, event.chargeId ?? null],
       );
-      if (!attempt || !match) return null;
+      const webhook = insertedEvent.rows[0];
+      if (!attempt || !match || webhook?.processingStatus === "processed" || webhook?.processingStatus === "ignored" ||
+          (webhook?.processingStatus === "processing" && webhook.attemptedAt && Date.now() - webhook.attemptedAt.getTime() < REFUND_LEASE_SECONDS * 1000)) return null;
       await client.query(
         `insert into refund_events (refund_request_id,refund_attempt_id,event_type,provider_event_id,payload_sha256,signature_verified_at,status,details)
          values ($1,$2,'provider.refund_hint',$3,$4,clock_timestamp(),$5,$6::jsonb) on conflict (provider_event_id) where provider_event_id is not null do nothing`,
         [match.requestId, match.attemptId, event.eventId, bodyHash, match.status,
           JSON.stringify({ type: event.type, providerRefundId: event.providerRefundId ?? null, chargeId: event.chargeId ?? null,
-            reference: event.reference ?? null, requestedAmount: event.requestedAmount ?? null, refundedAmount: event.refundedAmount ?? null })],
+            reference: event.reference ?? null, requestedAmount: event.requestedAmount ?? null, refundedAmount: event.refundedAmount ?? null,
+            feeAmount: event.feeAmount ?? null, feeBearer: event.feeBearer ?? null })],
       );
-      return { requestId: match.requestId, status: match.status };
+      await client.query("update provider_webhook_events set processing_status='processing',processing_attempted_at=clock_timestamp() where id=$1", [webhook?.id]);
+      return { requestId: match.requestId, status: match.status, eventId: event.eventId, dispatched: match.dispatchedAt !== null };
     });
-    if (eventRow && !["succeeded", "failed", "cancelled"].includes(eventRow.status)) await this.reconcile(eventRow.requestId, null);
+    if (eventRow) {
+      if (eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status)) await this.reconcile(eventRow.requestId, null);
+      await this.poolOrThrow().query("update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+    }
     return { received: true };
   }
 
@@ -256,6 +269,10 @@ export class RefundService {
       return (claim.rowCount ?? 0) === 1 ? { ...current, leaseToken: token, leaseValid: true } : null;
     });
     if (!claimed) return;
+    if (claimed.liveChargeId !== claimed.chargeId) {
+      await this.failUnsent(claimed, "refund_charge_reference_changed", adminId);
+      return;
+    }
 
     let providerPayment;
     let providerCheckout;
@@ -304,7 +321,7 @@ export class RefundService {
         reason: claimed.reason ?? undefined, method: claimed.paymentMethod });
     } catch (error) {
       if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
-        await this.failAfterDefiniteRejection(claimed, error.kind, adminId);
+        await this.failAfterDefiniteRejection(claimed, error.code === "INSUFFICIENT_BALANCE" ? "bachs_insufficient_balance" : error.kind, adminId);
       } else {
         await this.setAttemptAmbiguous(claimed, error instanceof ProviderError ? error.kind : "provider_write_ambiguous", adminId);
       }
@@ -327,12 +344,19 @@ export class RefundService {
   }
 
   private async applyProviderResult(intent: RefundRecord, result: RefundResult, adminId: number | null): Promise<void> {
-    const requested = parseNgnDecimal(result.requestedAmount ?? result.amount);
+    const requested = parseNgnDecimal(result.requestedAmount);
     const refunded = parseNgnDecimal(result.refundedAmount);
+    const fee = parseNgnDecimal(result.feeAmount);
+    const feeBearer = result.feeBearer;
+    const successAmountMatches = feeBearer === process.env.BACHS_REFUND_FEE_BEARER && feeBearer === "org"
+      ? refunded === BigInt(intent.requestAmountKobo)
+      : feeBearer === process.env.BACHS_REFUND_FEE_BEARER && feeBearer === "customer" && fee !== null && fee <= BigInt(intent.requestAmountKobo)
+        ? refunded === BigInt(intent.requestAmountKobo) - fee
+        : false;
     let next: RefundStatus;
     let failureCode: string | null = null;
-    if (result.status === "succeeded" && requested === BigInt(intent.requestAmountKobo) && refunded === BigInt(intent.requestAmountKobo)) next = "succeeded";
-    else if (result.status === "failed" && (refunded === null || refunded === 0n) && requested === BigInt(intent.requestAmountKobo)) next = "failed";
+    if (result.status === "succeeded" && requested === BigInt(intent.requestAmountKobo) && successAmountMatches) next = "succeeded";
+    else if (result.status === "failed" && (result.refundedAmount == null || (refunded === 0n && result.refundedAmount !== null)) && requested === BigInt(intent.requestAmountKobo)) next = "failed";
     else if (result.status === "pending" && requested === BigInt(intent.requestAmountKobo)) next = "pending";
     else { next = "ambiguous"; failureCode = "provider_refund_amount_or_status_mismatch"; }
     await this.transaction(async (client) => {
@@ -372,14 +396,17 @@ export class RefundService {
     await this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
       if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || current.requestStatus === "succeeded") return;
+      const trustedRefundId = result && refundIdentityMatches(current, result) ? result.providerRefundId : "";
       await client.query(
         `update refund_attempts set status='ambiguous',provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
            failure_code=$3,reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$4`,
-        [current.attemptId, result?.providerRefundId ?? "", safeCode(reason), intent.leaseToken],
+        [current.attemptId, trustedRefundId, safeCode(reason), intent.leaseToken],
       );
       await client.query("update refund_requests set status='ambiguous',updated_at=clock_timestamp() where id=$1", [current.requestId]);
       await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.outcome_ambiguous", "ambiguous", {
         failureCode: safeCode(reason), providerRefundId: result?.providerRefundId ?? null,
+        chargeId: result?.chargeId ?? null, reference: result?.reference ?? null,
+        requestedAmount: result?.requestedAmount ?? null, refundedAmount: result?.refundedAmount ?? null,
       });
       await client.query(
         `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
@@ -421,7 +448,7 @@ export class RefundService {
     await this.transaction(async (client) => {
       const current = await this.findRequest(client, intent.requestId, true);
       if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid) return;
-      if (dispatched && current.dispatchedAt) {
+      if (dispatched && current.dispatchedAt && reason !== "bachs_insufficient_balance") {
         await client.query(`update refund_attempts set status='ambiguous',failure_code=$2,reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$3`, [current.attemptId, safeCode(reason), intent.leaseToken]);
         await client.query("update refund_requests set status='ambiguous',updated_at=clock_timestamp() where id=$1", [current.requestId]);
         await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.write_rejected_ambiguous", "ambiguous", { failureCode: safeCode(reason) });
@@ -439,15 +466,23 @@ export class RefundService {
   }
 
   private async findByIdempotencyKey(client: Queryable, key: string, lock: boolean): Promise<RefundRecord | null> {
-    const row = (await client.query<{ id: string }>(`select id from refund_requests where idempotency_key=$1${lock ? " for update" : ""}`, [key])).rows[0];
+    const row = (await client.query<{ id: string }>("select id from refund_requests where idempotency_key=$1", [key])).rows[0];
     return row ? this.findRequest(client, row.id, lock) : null;
   }
 
   private async findRequest(client: Queryable, requestId: string, lock: boolean): Promise<RefundRecord | null> {
+    if (lock) {
+      const parent = (await client.query<{ paymentAttemptId: string }>(
+        "select payment_attempt_id as \"paymentAttemptId\" from refund_requests where id=$1", [requestId],
+      )).rows[0];
+      if (!parent) return null;
+      await client.query("select id from payment_attempts where id=$1 for update", [parent.paymentAttemptId]);
+    }
     const row = (await client.query<RefundRecord>(
       `select rr.id as "requestId",rr.payment_attempt_id as "paymentAttemptId",o.order_reference as "orderReference",
+              pa.provider_reference as "liveChargeId",ra.provider_charge_id as "chargeId",
               o.product_total_kobo::text as "productAmountKobo",pa.status as "paymentStatus",pa.provider_currency as "paymentCurrency",
-              pa.provider as "paymentProvider",pa.provider_reference as "chargeId",pa.provider_session_id as "sessionId",
+              pa.provider as "paymentProvider",pa.provider_session_id as "sessionId",
               pa.provider_amount_paid as "collectedAmount",pa.provider_payment_method as "paymentMethod",
               coalesce(pa.provider_is_refundable,false) as "paymentRefundable",pa.confirmed_at as "paymentConfirmedAt",
               rr.amount_kobo::text as "requestAmountKobo",rr.status as "requestStatus",rr.request_hash as "requestHash",
@@ -456,7 +491,7 @@ export class RefundService {
               ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.dispatched_at as "dispatchedAt",
               ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
        from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id
-       join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra,pa" : ""}`,
+        join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra" : ""}`,
       [requestId],
     )).rows[0];
     return row ?? null;
@@ -481,9 +516,10 @@ export class RefundService {
 
   private currentProviderScope(): string {
     const key = process.env.BACHS_API_KEY;
-    if (!key) throw new ServiceUnavailableException({ code: "REFUND_PROVIDER_UNAVAILABLE" });
+    const feeBearer = process.env.BACHS_REFUND_FEE_BEARER;
+    if (!key || (feeBearer !== "org" && feeBearer !== "customer")) throw new ServiceUnavailableException({ code: "REFUND_PROVIDER_UNAVAILABLE" });
     const environment = process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox";
-    return sha256(`bachs:${environment}:${key}`);
+    return sha256(`bachs:${environment}:${key}:${feeBearer}`);
   }
 
   private assertSameIntent(prior: RefundRecord, requestHash: string): RefundRecord {
@@ -512,12 +548,13 @@ function assertStoredEligibility(payment: {
   }
 }
 
-function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: string; checkoutId?: string; status: string; refundable?: boolean; currency?: string; paymentMethod?: string; amount?: string; amountPaid?: string }, checkout: { checkoutId: string; status: string; paymentStatus: string; reference?: string; amount?: string; currency?: string; chargeId?: string; chargeStatus?: string; chargeAmount?: string; chargeCurrency?: string }): boolean {
+function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: string; checkoutId?: string; status: string; refundable?: boolean; currency?: string; paymentMethod?: string; amount?: string; amountPaid?: string; feeAmount?: string; feeCurrency?: string; merchantBearsCost?: boolean; feePaidBy?: string | null }, checkout: { checkoutId: string; status: string; paymentStatus: string; reference?: string; amount?: string; currency?: string; chargeId?: string; chargeStatus?: string; chargeAmount?: string; chargeCurrency?: string }): boolean {
   const paidAmount = parseNgnDecimal(payment.amountPaid);
+  const paymentAmount = parseNgnDecimal(payment.amount);
   const chargeAmount = parseNgnDecimal(checkout.chargeAmount);
   return payment.paymentId === intent.chargeId && payment.checkoutId === intent.sessionId && payment.status.toLowerCase() === "succeeded" &&
     payment.refundable === true && payment.currency === "NGN" && ["NGN_CARD", "card"].includes(payment.paymentMethod ?? "") &&
-    paidAmount !== null && paidAmount >= BigInt(intent.requestAmountKobo) &&
+    paidAmount !== null && paymentAmount === paidAmount && validPaidAmount(payment, BigInt(intent.productAmountKobo)) && paidAmount >= BigInt(intent.requestAmountKobo) &&
     checkout.checkoutId === intent.sessionId && checkout.status.toLowerCase() === "completed" && checkout.paymentStatus.toLowerCase() === "succeeded" &&
     checkout.reference === intent.orderReference && checkout.currency === "NGN" && parseNgnDecimal(checkout.amount) === BigInt(intent.productAmountKobo) &&
     checkout.chargeId === intent.chargeId && checkout.chargeStatus?.toLowerCase() === "succeeded" && checkout.chargeCurrency === "NGN" && chargeAmount === paidAmount;

@@ -267,9 +267,15 @@ test("admin authentication routes require the BFF key and a session; auth respon
   assert.equal(unauthenticatedRefund.status, 401, "refund initiation is protected by the global owner-only admin guard");
   assert.equal(unauthenticatedRefund.headers.get("cache-control"), "no-store");
 
-  process.env.ADMIN_BFF_KEYS = JSON.stringify({
-    current: randomBytes(32).toString("base64url"),
+  process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: randomBytes(32).toString("base64url") });
+  const unauthenticatedRefundRead = await fetch(`${base}/v1/admin/refunds/${randomBytes(16).toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-4$3-a$4-$5")}`, {
+    headers: {
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    },
   });
+  assert.equal(unauthenticatedRefundRead.status, 401, "valid BFF transport credentials do not bypass the global owner guard for refund reads");
+
   const validKeyButNoSession = await fetch(`${base}/v1/admin/auth/session`, {
     headers: {
       "x-auray-bff-key-id": "current",

@@ -2086,11 +2086,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
       await t.test("payment initiation reserves once and inquiry consumes only the exactly verified charge", async (t) => {
         const priorApiKey = process.env.BACHS_API_KEY;
+        const priorRefundFeeBearer = process.env.BACHS_REFUND_FEE_BEARER;
         const priorOrigin = process.env.AURAY_STOREFRONT_ORIGIN;
         process.env.BACHS_API_KEY = "sandbox-integration-test-key";
+        process.env.BACHS_REFUND_FEE_BEARER = "org";
         process.env.AURAY_STOREFRONT_ORIGIN = "https://storefront.example.invalid";
         t.after(() => {
           if (priorApiKey === undefined) delete process.env.BACHS_API_KEY; else process.env.BACHS_API_KEY = priorApiKey;
+          if (priorRefundFeeBearer === undefined) delete process.env.BACHS_REFUND_FEE_BEARER; else process.env.BACHS_REFUND_FEE_BEARER = priorRefundFeeBearer;
           if (priorOrigin === undefined) delete process.env.AURAY_STOREFRONT_ORIGIN; else process.env.AURAY_STOREFRONT_ORIGIN = priorOrigin;
         });
         const payableFixture = await makeFixture(`payment-${randomUUID().slice(0, 8)}`, [5]);
@@ -2171,6 +2174,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           let providerCallStarted!: () => void;
           const providerGate = new Promise<void>((resolve) => { releaseProviderCall = resolve; });
           const providerStarted = new Promise<void>((resolve) => { providerCallStarted = resolve; });
+          const firstRefundState: { task?: Promise<Record<string, unknown>> } = {};
+          t.after(async () => {
+            releaseProviderCall();
+            if (firstRefundState.task) await firstRefundState.task.catch(() => undefined);
+          });
           let acceptedIdentity: { chargeId: string; reference: string } | undefined;
            let failRefundPreflightOnce = true;
           const refundGateway = {
@@ -2188,11 +2196,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
               providerCallStarted();
               await providerGate;
               return { providerRefundId: "rf_payment_integration", status: "pending" as const, chargeId: input.chargeId,
-                reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00" };
+                reference: input.reference, requestedAmount: "100.00", refundedAmount: "0.00", amount: "100.00", feeBearer: "org" };
             },
             getRefundStatus: async () => ({ providerRefundId: "rf_payment_integration", status: refundState,
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
-              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00" }),
+              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", feeBearer: "org" }),
             getRefundByCharge: async () => null,
             normalizeRefundEvent: () => ({ eventId: "evt_refund_test", type: "refund.paid", status: "succeeded" as const, chargeId: "ch_payment_integration" }),
           };
@@ -2209,7 +2217,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            );
            assert.equal(Number(persistedPreflight.rows[0]!.count), 1, "retryable preflight evidence preserves an undispatched request");
           const firstRefund = refunds.create(input);
-          await providerStarted;
+          firstRefundState.task = firstRefund;
+          const providerDispatchStarted = await Promise.race([
+            providerStarted.then(() => true),
+            firstRefund.then(() => false, () => false),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+          ]);
+          assert.equal(providerDispatchStarted, true, "first refund must reach provider gate before replay assertions");
           const replayRefund = await refunds.create(input);
           assert.equal((replayRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1, "a concurrent same-key replay cannot dispatch another provider refund");

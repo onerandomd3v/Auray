@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Inject, Param, Post, Req, UnauthorizedException } from "@nestjs/common";
-import { IsBoolean, IsOptional, IsString, Matches, MaxLength } from "class-validator";
+import { IsBoolean, IsString, Matches, MaxLength, ValidateIf } from "class-validator";
 import type { AdminCredential, AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { RefundService } from "./refund.service.js";
 
@@ -16,7 +16,7 @@ class CreateRefundDto {
   @IsBoolean()
   confirmed!: boolean;
 
-  @IsOptional() @IsString() @MaxLength(500)
+  @ValidateIf((_object, value) => value !== undefined) @IsString() @MaxLength(500)
   reason?: string;
 }
 
