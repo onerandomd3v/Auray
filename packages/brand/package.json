@@ -5,6 +5,7 @@
   "description": "Approved Auray brand tokens, logos, fonts, icons and placeholder imagery. See /BRAND.md.",
   "exports": {
     "./tokens.css": "./tokens.css",
+    "./ui.css": "./ui.css",
     "./logos/*": "./logos/*",
     "./icons/*": "./icons/*",
     "./fonts/*": "./fonts/*",

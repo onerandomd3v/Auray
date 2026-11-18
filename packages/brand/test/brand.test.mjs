@@ -48,6 +48,41 @@ test("documented contrast ratios match the palette", () => {
   assert.match(brandMd, /2\.28 : 1/);
 });
 
+test("UI token text pairings meet WCAG AA", () => {
+  const ui = readFileSync(resolve(pkg, "ui.css"), "utf8");
+  const vars = Object.fromEntries([...ui.matchAll(/--color-([\w-]+):\s*(#[0-9a-f]{6});/gi)].map((m) => [m[1], m[2]]));
+  const color = (name) => vars[name] ?? PALETTE[name];
+  const pairs = [
+    ["wine", "surface-raised", 7],
+    ["wine", "surface-sunken", 7],
+    ["text-muted", "ivory", 4.5],
+    ["text-muted", "surface-raised", 4.5],
+    ["text-muted", "surface-sunken", 4.5],
+    ["ivory", "action-hover", 4.5],
+    ["ivory", "action-active", 4.5],
+    ["success", "success-bg", 4.5],
+    ["warning", "warning-bg", 4.5],
+    ["danger", "danger-bg", 4.5],
+    ["danger", "ivory", 4.5],
+    ["ivory", "danger", 4.5],
+    ["wine", "info-bg", 4.5],
+    ["border-strong", "ivory", 3],
+    ["border-strong", "surface-raised", 3],
+  ];
+  for (const [fg, bg, min] of pairs) {
+    assert.ok(color(fg) && color(bg), `missing token ${fg} or ${bg}`);
+    const ratio = contrast(color(fg), color(bg));
+    assert.ok(ratio >= min, `${fg} on ${bg} is ${ratio.toFixed(2)}:1, needs ${min}:1`);
+  }
+});
+
+test("every repository path referenced in DESIGN.md exists", () => {
+  const designMd = readFileSync(resolve(root, "DESIGN.md"), "utf8");
+  const paths = [...designMd.matchAll(/`((?:packages|apps)\/[^`*<>]+)`/g)].map((m) => m[1]);
+  assert.ok(paths.length > 5, "DESIGN.md should reference real paths");
+  for (const p of paths) assert.ok(existsSync(resolve(root, p)), `missing path referenced in DESIGN.md: ${p}`);
+});
+
 test("logo family is complete, scalable and script-free", () => {
   for (const version of ["primary", "wordmark", "mark"]) {
     for (const colour of ["olive", "wine", "ivory", "currentcolor"]) {
