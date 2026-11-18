@@ -1,11 +1,12 @@
 import Link from "next/link";
-import { BagIcon, BookmarkIcon, SearchIcon } from "../ui/icons";
+import { BookmarkIcon, SearchIcon } from "../ui/icons";
 import { Logo } from "../ui/logo";
 import type { NavLink } from "../../lib/navigation";
+import { BagLink } from "./bag-link";
 import { HeaderFrame } from "./header-frame";
 import { MobileMenu } from "./mobile-menu";
 
-type SiteHeaderProps = { shop: NavLink[]; help: NavLink[]; bagCount?: number };
+type SiteHeaderProps = { shop: NavLink[]; help: NavLink[] };
 
 // No display utility here, so callers can choose `inline-flex` or `hidden sm:inline-flex` without clashes.
 const utility = "eyebrow link-draw min-h-11 items-center whitespace-nowrap";
@@ -14,9 +15,9 @@ const icon = "relative inline-flex size-11 items-center justify-center transitio
 
 /**
  * Three-zone header: shop navigation · centred wordmark · Search, saved pieces and bag.
- * Mobile: Menu · wordmark · icons. The bag count arrives with the cart (COD-398).
+ * Mobile: Menu · wordmark · icons. The bag count is live from the browser bag.
  */
-export function SiteHeader({ shop, help, bagCount = 0 }: SiteHeaderProps) {
+export function SiteHeader({ shop, help }: SiteHeaderProps) {
   return (
     <HeaderFrame>
       <div className="mx-auto grid h-16 max-w-page grid-cols-[1fr_auto_1fr] items-center gap-6 px-5 sm:px-8 lg:h-20 lg:px-12">
@@ -58,14 +59,7 @@ export function SiteHeader({ shop, help, bagCount = 0 }: SiteHeaderProps) {
           <Link href="/saved" className={icon} aria-label="Saved pieces">
             <BookmarkIcon />
           </Link>
-          <Link href="/cart" className={icon} aria-label={`Bag, ${bagCount} ${bagCount === 1 ? "item" : "items"}`}>
-            <BagIcon />
-            {bagCount > 0 ? (
-              <span aria-hidden="true" className="absolute right-1.5 top-1.5 text-[0.625rem] leading-none tabular-nums">
-                {bagCount}
-              </span>
-            ) : null}
-          </Link>
+          <BagLink className={icon} />
         </div>
       </div>
     </HeaderFrame>
