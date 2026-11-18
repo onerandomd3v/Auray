@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { config as loadEnv } from "dotenv";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -20,6 +21,8 @@ import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
 import { createApiApplication } from "../src/main.js";
+import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-auth/admin-auth.service.js";
+import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env.local") });
 
@@ -54,6 +57,32 @@ async function waitForPostgresWaitEvent(pool: Pool, event: string, pattern: stri
   assert.fail(`timed out waiting for PostgreSQL event ${event} on ${pattern}`);
 }
 
+function runApiScript(name: string, env: NodeJS.ProcessEnv, timeout = 15_000) {
+  return spawnSync(process.execPath, [
+    "--import",
+    "tsx",
+    resolve(process.cwd(), "scripts", name),
+  ], { cwd: process.cwd(), env: { ...process.env, ...env }, encoding: "utf8", timeout });
+}
+
+function totpCode(secret: string, timeMs = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0; let value = 0; const bytes: number[] = [];
+  for (const character of secret) { value = (value << 5) | alphabet.indexOf(character); bits += 5; if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+  const counter = Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(timeMs / 30_000)));
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(counter).digest();
+  const offset = digest[digest.length - 1]! & 15;
+  return ((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).toString().padStart(6, "0");
+}
+
+function wrongTotpCode(secret: string, timeMs = Date.now()): string {
+  for (let candidate = 0; candidate < 1_000_000; candidate += 1) {
+    const code = candidate.toString().padStart(6, "0");
+    if (matchingTotpStep(secret, code, timeMs) === undefined) return code;
+  }
+  throw new Error("No invalid TOTP code exists for the test window.");
+}
+
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
   assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for database integration tests");
@@ -70,8 +99,77 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  await context.test("admin-auth migration backfills populated legacy recovery state and revokes incompatible sessions", async () => {
+    const hashFor = async (name: string) => createHash("sha256").update(await readFile(new URL(`../drizzle/${name}`, import.meta.url))).digest("hex");
+    const recoveryMigrationHash = await hashFor("0013_admin_auth_recovery_state.sql");
+    const securityMigrationHash = await hashFor("0012_admin_auth_security.sql");
+    assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
+      "the schema migration ledger contains the COD-385 recovery migration");
+    const revertRecoveryStateMigration = async () => {
+      const migrationClient = await pool.connect();
+      await migrationClient.query("begin");
+      try {
+        await migrationClient.query("drop table admin_mfa_recovery_grants");
+        await migrationClient.query("alter table admin_auth_challenges drop constraint admin_auth_challenges_purpose_check");
+        await migrationClient.query("alter table admin_auth_challenges add constraint admin_auth_challenges_purpose_check check (purpose in ('enroll','verify'))");
+        await migrationClient.query("alter table admin_users drop constraint admin_users_mfa_state_check");
+        await migrationClient.query("alter table admin_users drop column mfa_state");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash]);
+        await migrationClient.query("commit");
+      } catch (error) {
+        await migrationClient.query("rollback");
+        throw error;
+      } finally {
+        migrationClient.release();
+      }
+    };
+    await revertRecoveryStateMigration();
+    await pool.query("truncate admin_auth_challenges, admin_auth_rate_limits, admin_recovery_codes, admin_sessions, admin_users, audit_events cascade");
+    await pool.query("alter table admin_users drop constraint admin_users_single_owner_id");
+    await pool.query("insert into admin_users (id,email,password_hash) values (1,'legacy-owner@example.invalid','legacy-hash'),(2,'active-legacy@example.invalid','legacy-hash'),(3,'operator-reset@example.invalid','unknown-password-hash')");
+    await pool.query("update admin_users set totp_secret_encrypted='encrypted-key:v1',totp_enabled_at=clock_timestamp() where id=2");
+    await pool.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.bootstrap_completed','admin_user','1','{}'),(1,'admin.mfa_recovery_started','admin_auth_challenge','legacy-grant','{}'),(2,'admin.bootstrap_completed','admin_user','2','{}'),(2,'admin.mfa_enrolled','admin_user','2','{}'),(3,'admin.bootstrap_completed','admin_user','3','{}'),(null,'admin.operator_recovery','admin_user','3','{}')");
+    await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(2,$3,$4,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(3,$5,$6,1,clock_timestamp(),clock_timestamp()+interval '1 hour')", ["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64), "f".repeat(64)]);
+    await migrate(db, { migrationsFolder });
+    const migratedOwners = await pool.query<{ id: number; mfa_state: string }>("select id,mfa_state from admin_users order by id");
+    assert.deepEqual(migratedOwners.rows.map((owner) => [owner.id, owner.mfa_state]), [[1, "recovery_pending"], [2, "active"], [3, "recovery_pending"]],
+      "legacy recovery, active TOTP, and NULL-actor operator reset rows receive safe distinct states");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where admin_user_id in (1,3) and revoked_at is not null")).rows[0]!.count), 2,
+      "sessions for legacy recovery and operator-reset owners are revoked");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where admin_user_id=2 and revoked_at is null")).rows[0]!.count), 1,
+      "an active legacy owner keeps its compatible pre-0013 session");
+    await pool.query("truncate admin_sessions,admin_users,audit_events cascade");
+    await pool.query("alter table admin_users add constraint admin_users_single_owner_id check (id=1)");
+    await revertRecoveryStateMigration();
+    const legacyClient = await pool.connect();
+    await legacyClient.query("begin");
+    try {
+      await legacyClient.query("drop table admin_auth_challenges,admin_auth_rate_limits,admin_recovery_codes");
+      await legacyClient.query("alter table admin_sessions drop constraint admin_sessions_csrf_hash_format");
+      await legacyClient.query("alter table admin_sessions drop constraint admin_sessions_credential_version_positive");
+      await legacyClient.query("alter table admin_sessions drop column csrf_token_hash,drop column credential_version");
+      await legacyClient.query("alter table admin_users drop constraint admin_users_credential_version_positive");
+      await legacyClient.query("alter table admin_users drop column totp_secret_encrypted,drop column totp_enabled_at,drop column totp_last_step,drop column credential_version");
+      await legacyClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [securityMigrationHash]);
+      await legacyClient.query("commit");
+    } catch (error) {
+      await legacyClient.query("rollback");
+      throw error;
+    } finally {
+      legacyClient.release();
+    }
+    await pool.query("truncate admin_sessions,admin_users,audit_events cascade");
+    await pool.query("insert into admin_users (id,email,password_hash) values (1,'pre-auth-migration@example.invalid','legacy-password-hash')");
+    await pool.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.bootstrap_completed','admin_user','1','{}')");
+    await pool.query("insert into admin_sessions (admin_user_id,token_hash,created_at,last_activity_at,expires_at) values (1,$1,clock_timestamp(),clock_timestamp(),clock_timestamp()+interval '1 hour')", ["9".repeat(64)]);
+    await migrate(db, { migrationsFolder });
+    assert.equal((await pool.query("select mfa_state from admin_users where id=1")).rows[0]!.mfa_state, "initial_enrollment",
+      "a populated pre-0012 owner with a bootstrap record enters initial enrollment");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is not null")).rows[0]!.count), 1,
+      "0012 revokes a populated pre-auth legacy session before credentials can be used under the new auth model");
+  });
   await pool.query(`TRUNCATE TABLE
-    active_policy, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
+    active_policy, admin_auth_challenges, admin_auth_rate_limits, admin_mfa_recovery_grants, admin_recovery_codes, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
     delivery_payment_events, delivery_quotes, email_delivery_events, email_outbox,
     guest_order_tokens, order_items, orders, payment_attempts, payment_events, payment_initiation_tokens,
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
@@ -81,13 +179,612 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 29, "expected all commerce tables in public schema");
+  assert.equal(Number(tables[0]?.count), 33, "expected all commerce and admin-auth tables in public schema");
 
-  const { rows: adminRows } = await pool.query<{ id: number }>(
-    "insert into admin_users (email, password_hash) values ($1, $2) returning id",
-    ["schema-test@example.invalid", "test-hash"],
+  const ownerPassword = "correct horse battery staple phrase";
+  await pool.query(`create or replace function reject_admin_bootstrap_audit() returns trigger language plpgsql as $$ begin if new.action='admin.bootstrap_completed' then raise exception 'simulated bootstrap audit failure'; end if; return new; end; $$`);
+  await pool.query("create trigger reject_admin_bootstrap_audit before insert on audit_events for each row execute function reject_admin_bootstrap_audit()");
+  let failedBootstrap;
+  try {
+    failedBootstrap = runApiScript("bootstrap-admin.ts", {
+      DATABASE_URL: connectionString,
+      ADMIN_BOOTSTRAP_EMAIL: "schema-test@example.invalid",
+      ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
+    });
+  } finally {
+    await pool.query("drop trigger reject_admin_bootstrap_audit on audit_events");
+    await pool.query("drop function reject_admin_bootstrap_audit()");
+  }
+  assert.equal(failedBootstrap?.status, 1, "bootstrap audit failure aborts the CLI operation");
+  assert.equal(Number((await pool.query("select count(*)::int as count from admin_users where id=1")).rows[0]!.count), 0,
+    "bootstrap audit failure rolls back the owner insert");
+  const bootstrap = runApiScript("bootstrap-admin.ts", {
+    DATABASE_URL: connectionString,
+    ADMIN_BOOTSTRAP_EMAIL: "schema-test@example.invalid",
+    ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
+  });
+  assert.equal(bootstrap.status, 0, "bootstrap initializes the singleton owner against the test database");
+  const duplicateBootstrap = runApiScript("bootstrap-admin.ts", {
+    DATABASE_URL: connectionString,
+    ADMIN_BOOTSTRAP_EMAIL: "another@example.invalid",
+    ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
+  });
+  assert.equal(duplicateBootstrap.status, 1, "bootstrap refuses to replace an existing owner");
+  assert.match(duplicateBootstrap.stderr, /already initialized/);
+  const { rows: adminRows } = await pool.query<{ id: number; email: string }>(
+    "select id,email from admin_users where id=1",
   );
+  assert.equal(adminRows[0]!.email, "schema-test@example.invalid", "duplicate bootstrap leaves the existing owner intact");
   const adminId = adminRows[0]!.id;
+  await context.test("admin login requires password plus non-replayed TOTP and recovery cannot issue a session directly", async () => {
+    const encryptionKey = randomBytes(32).toString("base64url");
+    const bffKey = randomBytes(32).toString("base64url");
+    const clientId = randomBytes(32).toString("base64url");
+    const env = {
+      ADMIN_AUTH_ORIGIN: "https://admin.example.invalid",
+      ADMIN_AUTH_ENCRYPTION_KEYS: JSON.stringify({ current: encryptionKey }),
+      ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "current",
+      ADMIN_BFF_KEYS: JSON.stringify({ current: bffKey }),
+      NODE_ENV: "test",
+    } as NodeJS.ProcessEnv;
+    const auth = new AdminAuthService(pool, env);
+    await pool.query("update admin_users set password_hash=$1 where id=1", [await hashPassword(ownerPassword)]);
+    const postRequest = (csrf?: string, origin = "https://admin.example.invalid", requestClientId = clientId) => ({
+      method: "POST",
+      headers: {
+        origin,
+        "x-auray-bff-key-id": "current",
+        "x-auray-bff-key": bffKey,
+        "x-auray-client-id": requestClientId,
+        ...(csrf ? { "x-csrf-token": csrf } : {}),
+      },
+    });
+
+    await pool.query(`create or replace function reject_admin_password_verified_audit() returns trigger language plpgsql as $$ begin if new.action='admin.password_verified' then raise exception 'simulated password challenge audit failure'; end if; return new; end; $$`);
+    await pool.query("create trigger reject_admin_password_verified_audit before insert on audit_events for each row execute function reject_admin_password_verified_audit()");
+    try {
+      await assert.rejects(auth.login("schema-test@example.invalid", ownerPassword, postRequest()), /simulated password challenge audit failure/);
+    } finally {
+      await pool.query("drop trigger reject_admin_password_verified_audit on audit_events");
+      await pool.query("drop function reject_admin_password_verified_audit()");
+    }
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_auth_challenges")).rows[0]!.count), 0,
+      "challenge creation rolls back when its audit event fails");
+    await pool.query("delete from admin_auth_rate_limits");
+
+    await pool.query("delete from admin_auth_rate_limits");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await assert.rejects(auth.login("throttle@example.invalid", "incorrect password phrase", postRequest()));
+    }
+    await assert.rejects(
+      auth.login("throttle@example.invalid", "incorrect password phrase", postRequest()),
+      (error: unknown) => typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 429,
+      "the per-client database limiter blocks the sixth password attempt",
+    );
+    const rateLimitHashes = (await pool.query<{ bucket_hash: string }>("select bucket_hash from admin_auth_rate_limits")).rows.map((row) => row.bucket_hash);
+    assert.equal(rateLimitHashes.length, 2, "the account and shared-peer buckets persist separately");
+    assert.ok(rateLimitHashes.every((bucket) => bucket !== "throttle@example.invalid" && bucket !== "198.51.100.10"));
+    await pool.query("delete from admin_auth_rate_limits");
+
+    const blockedClientId = randomBytes(32).toString("base64url");
+    for (let attempt = 0; attempt < 5; attempt += 1)
+      await assert.rejects(auth.login("schema-test@example.invalid", "incorrect password phrase", postRequest(undefined, undefined, blockedClientId)));
+    await assert.rejects(
+      auth.login("schema-test@example.invalid", "incorrect password phrase", postRequest(undefined, undefined, blockedClientId)),
+      (error: unknown) => typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 429,
+      "a client cannot exceed its own password budget",
+    );
+    const independentClientId = randomBytes(32).toString("base64url");
+    const independentClientLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest(undefined, undefined, independentClientId)) as Record<string, unknown>;
+    assert.equal(independentClientLogin.nextStep, "enroll", "one client's failed attempts do not lock out another BFF-authenticated client");
+    await pool.query("delete from admin_auth_challenges");
+    await pool.query("delete from admin_auth_rate_limits");
+
+    await assert.rejects(auth.login("schema-test@example.invalid", "wrong password phrase", postRequest()));
+    const enroll = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as {
+      challengeToken: string; challengeCsrfToken: string; totpSecret: string; nextStep: string;
+    };
+    assert.equal(enroll.nextStep, "enroll");
+    assert.ok(enroll.challengeToken && enroll.challengeCsrfToken && enroll.totpSecret);
+    await assert.rejects(auth.completeChallenge(enroll.challengeToken, totpCode(enroll.totpSecret), postRequest("A".repeat(43))));
+    assert.equal(Number((await pool.query("select attempts from admin_auth_challenges where token_hash=$1", [createHash("sha256").update(enroll.challengeToken).digest("hex")])).rows[0]!.attempts), 0,
+      "a challenge-CSRF mismatch does not consume an MFA attempt");
+
+    const expiresWhileLocked = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as {
+      challengeToken: string; challengeCsrfToken: string; totpSecret: string;
+    };
+    const expiresWhileLockedHash = createHash("sha256").update(expiresWhileLocked.challengeToken).digest("hex");
+    await pool.query("update admin_auth_challenges set expires_at=clock_timestamp()+interval '1 hour' where token_hash=$1", [expiresWhileLockedHash]);
+    const lockClient = await pool.connect();
+    await lockClient.query("begin");
+    try {
+      await lockClient.query("select id from admin_users where id=1 for update");
+      const pendingAfterLock = auth.completeChallenge(expiresWhileLocked.challengeToken, totpCode(expiresWhileLocked.totpSecret), postRequest(expiresWhileLocked.challengeCsrfToken));
+      await waitForLockWaiters(pool, 1, "from admin_users", 5_000);
+      await pool.query("update admin_auth_challenges set expires_at=clock_timestamp() where token_hash=$1", [expiresWhileLockedHash]);
+      await lockClient.query("commit");
+      await assert.rejects(pendingAfterLock, /Unauthorized/, "a challenge that expires while waiting for the owner lock cannot be consumed");
+    } catch (error) {
+      await lockClient.query("rollback");
+      throw error;
+    } finally { lockClient.release(); }
+    const wrongMfaRequest = postRequest(enroll.challengeCsrfToken);
+    await assert.rejects(auth.completeChallenge(enroll.challengeToken, wrongTotpCode(enroll.totpSecret), wrongMfaRequest), (error: unknown) =>
+      typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 401);
+    assert.equal(Number((await pool.query("select attempts from admin_auth_challenges where token_hash=$1", [createHash("sha256").update(enroll.challengeToken).digest("hex")])).rows[0]!.attempts), 1,
+      "failed MFA attempts commit despite the rejected request");
+
+    const firstCode = totpCode(enroll.totpSecret);
+    assert.notEqual(matchingTotpStep(enroll.totpSecret, firstCode), undefined);
+    const enrolled = await auth.completeChallenge(enroll.challengeToken, firstCode, postRequest(enroll.challengeCsrfToken)) as {
+      sessionToken: string; csrfToken: string; recoveryCodes: string[]; idleTimeoutSeconds: number;
+    };
+    assert.equal(enrolled.idleTimeoutSeconds, 12 * 60 * 60);
+    assert.equal(enrolled.recoveryCodes.length, 10);
+    assert.equal((await pool.query<{ matches: boolean }>(
+      "select abs(extract(epoch from (expires_at-created_at))-43200)<2 as matches from admin_sessions where token_hash=$1",
+      [createHash("sha256").update(enrolled.sessionToken).digest("hex")],
+    )).rows[0]!.matches, true, "the database stores a twelve-hour initial idle expiry");
+    assert.equal((await pool.query("select count(*)::int as count from admin_recovery_codes where used_at is null")).rows[0]!.count, 10);
+
+    const readSession = { method: "GET", headers: { authorization: `Bearer ${enrolled.sessionToken}` } };
+    const principal = await auth.authenticate(readSession, false);
+    assert.equal(principal.adminId, adminId);
+    const expiresBeforeCsrfFailure = (await pool.query("select expires_at from admin_sessions where token_hash=$1", [createHash("sha256").update(enrolled.sessionToken).digest("hex")])).rows[0]!.expires_at as Date;
+    await assert.rejects(auth.authenticate({ method: "POST", headers: { authorization: `Bearer ${enrolled.sessionToken}`, origin: "https://attacker.example.invalid", "x-csrf-token": enrolled.csrfToken } }));
+    await assert.rejects(auth.authenticate({ method: "POST", headers: { authorization: `Bearer ${enrolled.sessionToken}`, origin: "https://admin.example.invalid" } }));
+    await assert.rejects(auth.authenticate({ method: "POST", headers: { authorization: `Bearer ${enrolled.sessionToken}`, origin: "https://admin.example.invalid", "x-csrf-token": "A".repeat(43) } }));
+    const expiresAfterCsrfFailure = (await pool.query("select expires_at from admin_sessions where token_hash=$1", [createHash("sha256").update(enrolled.sessionToken).digest("hex")])).rows[0]!.expires_at as Date;
+    assert.equal(expiresAfterCsrfFailure.getTime(), expiresBeforeCsrfFailure.getTime(), "failed CSRF must not refresh the session idle timeout");
+    assert.equal((await auth.authenticate({ method: "POST", headers: { authorization: `Bearer ${enrolled.sessionToken}`, origin: "https://admin.example.invalid", "x-csrf-token": enrolled.csrfToken } })).adminId, adminId);
+    const expiresAfterActivity = (await pool.query("select expires_at from admin_sessions where token_hash=$1", [createHash("sha256").update(enrolled.sessionToken).digest("hex")])).rows[0]!.expires_at as Date;
+    assert.ok(expiresAfterActivity.getTime() > expiresBeforeCsrfFailure.getTime(), "valid authenticated activity slides the idle expiry");
+
+    const secondLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string; nextStep: string };
+    assert.equal(secondLogin.nextStep, "verify");
+    await assert.rejects(auth.completeChallenge(secondLogin.challengeToken, firstCode, postRequest(secondLogin.challengeCsrfToken)), /Unauthorized/);
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 1,
+      "a replayed TOTP cannot rotate or create sessions");
+    const freshSecondLoginCode = totpCode(enroll.totpSecret, (Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1_000);
+    const secondSession = await auth.completeChallenge(secondLogin.challengeToken, freshSecondLoginCode, postRequest(secondLogin.challengeCsrfToken)) as { sessionToken: string };
+    assert.ok(secondSession.sessionToken);
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where token_hash=$1 and revoked_at is not null", [createHash("sha256").update(enrolled.sessionToken).digest("hex")])).rows[0]!.count), 1,
+      "a successful ordinary login revokes the previous session");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 1);
+
+    await pool.query("delete from admin_auth_rate_limits");
+    const attemptBoundaryLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const requestClientId = randomBytes(32).toString("base64url");
+      await assert.rejects(auth.completeChallenge(attemptBoundaryLogin.challengeToken, wrongTotpCode(enroll.totpSecret), postRequest(attemptBoundaryLogin.challengeCsrfToken, "https://admin.example.invalid", requestClientId)), /Unauthorized/);
+    }
+    await assert.rejects(auth.completeChallenge(attemptBoundaryLogin.challengeToken, wrongTotpCode(enroll.totpSecret), postRequest(attemptBoundaryLogin.challengeCsrfToken, "https://admin.example.invalid", randomBytes(32).toString("base64url"))), /Unauthorized/,
+      "the sixth MFA proof is rejected after the challenge reaches its five-attempt boundary");
+    assert.equal(Number((await pool.query("select attempts from admin_auth_challenges where token_hash=$1", [createHash("sha256").update(attemptBoundaryLogin.challengeToken).digest("hex")])).rows[0]!.attempts), 5);
+
+    const failedRecoveryLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    let invalidRecoveryCode = randomBytes(16).toString("base64url");
+    while ((await pool.query("select 1 from admin_recovery_codes where code_hash=$1", [createHash("sha256").update(invalidRecoveryCode).digest("hex")])).rowCount)
+      invalidRecoveryCode = randomBytes(16).toString("base64url");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const requestClientId = randomBytes(32).toString("base64url");
+      await assert.rejects(auth.completeRecovery(failedRecoveryLogin.challengeToken, invalidRecoveryCode, postRequest(failedRecoveryLogin.challengeCsrfToken, "https://admin.example.invalid", requestClientId)), /Unauthorized/);
+    }
+    await assert.rejects(auth.completeRecovery(failedRecoveryLogin.challengeToken, invalidRecoveryCode, postRequest(failedRecoveryLogin.challengeCsrfToken, "https://admin.example.invalid", randomBytes(32).toString("base64url"))), /Unauthorized/,
+      "the sixth recovery proof is rejected after the challenge reaches its five-attempt boundary");
+    assert.equal(Number((await pool.query("select attempts from admin_auth_challenges where token_hash=$1", [createHash("sha256").update(failedRecoveryLogin.challengeToken).digest("hex")])).rows[0]!.attempts), 5);
+
+    const recoveryLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    await pool.query("update admin_users set disabled_at=clock_timestamp() where id=1");
+    await assert.rejects(auth.completeRecovery(recoveryLogin.challengeToken, enrolled.recoveryCodes[0]!, postRequest(recoveryLogin.challengeCsrfToken)));
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes where code_hash=$1 and used_at is null", [createHash("sha256").update(enrolled.recoveryCodes[0]!).digest("hex")])).rows[0]!.count), 1,
+      "a disabled owner cannot consume a recovery code");
+    await pool.query("update admin_users set disabled_at=null where id=1");
+    const recovery = await auth.completeRecovery(recoveryLogin.challengeToken, enrolled.recoveryCodes[0]!, postRequest(recoveryLogin.challengeCsrfToken)) as {
+      recoveryGrantToken: string; recoveryGrantCsrfToken: string; nextStep: string; sessionToken?: string;
+    };
+    assert.equal(recovery.nextStep, "recovery_enroll");
+    assert.equal("sessionToken" in recovery, false, "recovery code starts restricted re-enrollment without privileged access");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes where used_at is null")).rows[0]!.count), 9,
+      "unused recovery codes remain available if the grant is lost or expires");
+    const firstGrantRequest = {
+      method: "POST",
+      headers: {
+        ...postRequest(recovery.recoveryGrantCsrfToken).headers,
+        authorization: `Recovery ${recovery.recoveryGrantToken}`,
+      },
+    };
+    await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${recovery.recoveryGrantToken}` } }, false), /Unauthorized/,
+      "a recovery grant cannot be used as a privileged session token");
+    await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${recoveryLogin.challengeToken}` } }, false), /Unauthorized/,
+      "a password challenge cannot be used as a privileged session token");
+    const rotatedEncryptionKey = randomBytes(32).toString("base64url");
+    env.ADMIN_AUTH_ENCRYPTION_KEYS = JSON.stringify({ rotated: rotatedEncryptionKey, current: encryptionKey });
+    env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID = "rotated";
+    const rotation = await auth.reencryptTotpSeeds();
+    assert.equal(rotation.ownerSeedRotated, true);
+    env.ADMIN_AUTH_ENCRYPTION_KEYS = JSON.stringify({ rotated: rotatedEncryptionKey });
+    const firstGrantEnrollment = await auth.getRecoveryEnrollment(firstGrantRequest) as { totpSecret: string; requiresPasswordSetup: boolean };
+    assert.ok(firstGrantEnrollment.totpSecret, "a live recovery grant remains usable after old-key retirement");
+    assert.equal(firstGrantEnrollment.requiresPasswordSetup, false, "code-based authenticator recovery preserves the current password");
+    await pool.query("update admin_mfa_recovery_grants set expires_at=clock_timestamp() where token_hash=$1", [createHash("sha256").update(recovery.recoveryGrantToken).digest("hex")]);
+    await assert.rejects(auth.getRecoveryEnrollment(firstGrantRequest), /Unauthorized/, "recovery grant expiry is exclusive at the database boundary");
+    await pool.query("delete from admin_auth_rate_limits");
+    const passwordDuringRecovery = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as Record<string, unknown>;
+    assert.equal(passwordDuringRecovery.nextStep, "recovery", "password alone cannot restart initial enrollment while MFA replacement is pending");
+    assert.equal("totpSecret" in passwordDuringRecovery, false, "only a recovery grant can reveal the replacement authenticator seed");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 0);
+    await pool.query("delete from admin_auth_rate_limits");
+    const recoveryChallengeA = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    const recoveryChallengeB = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    const competingRecovery = await Promise.allSettled([
+      auth.completeRecovery(recoveryChallengeA.challengeToken, enrolled.recoveryCodes[1]!, postRequest(recoveryChallengeA.challengeCsrfToken)),
+      auth.completeRecovery(recoveryChallengeB.challengeToken, enrolled.recoveryCodes[1]!, postRequest(recoveryChallengeB.challengeCsrfToken)),
+    ]);
+    assert.equal(competingRecovery.filter((entry) => entry.status === "fulfilled").length, 1, "one recovery code succeeds across independent challenges");
+    assert.equal(competingRecovery.filter((entry) => entry.status === "rejected").length, 1);
+    const replacementGrant = (competingRecovery.find((entry) => entry.status === "fulfilled") as PromiseFulfilledResult<Record<string, unknown>>).value as {
+      recoveryGrantToken: string; recoveryGrantCsrfToken: string;
+    };
+    const recoveryRequest = {
+      method: "POST",
+      headers: {
+        ...postRequest(replacementGrant.recoveryGrantCsrfToken).headers,
+        authorization: `Recovery ${replacementGrant.recoveryGrantToken}`,
+      },
+    };
+    await assert.rejects(auth.getRecoveryEnrollment({
+      method: "POST",
+      headers: { ...postRequest(recovery.recoveryGrantCsrfToken).headers, authorization: `Recovery ${recovery.recoveryGrantToken}` },
+    }), /Unauthorized/, "a superseded grant cannot reveal its seed");
+    const recoveryEnrollment = await auth.getRecoveryEnrollment(recoveryRequest) as { totpSecret: string };
+    let activeTotpSecret = recoveryEnrollment.totpSecret;
+    await pool.query(`create or replace function reject_admin_recovery_completion_audit() returns trigger language plpgsql as $$ begin if new.action='admin.mfa_recovery_completed' then raise exception 'simulated recovery audit failure'; end if; return new; end; $$`);
+    await pool.query("create trigger reject_admin_recovery_completion_audit before insert on audit_events for each row execute function reject_admin_recovery_completion_audit()");
+    try {
+      await assert.rejects(auth.completeRecoveryEnrollment(totpCode(recoveryEnrollment.totpSecret), undefined, { ...recoveryRequest, method: "POST" }), /simulated recovery audit failure/);
+    } finally {
+      await pool.query("drop trigger reject_admin_recovery_completion_audit on audit_events");
+      await pool.query("drop function reject_admin_recovery_completion_audit()");
+    }
+    assert.equal((await pool.query("select mfa_state from admin_users where id=1")).rows[0]!.mfa_state, "recovery_pending",
+      "a failed completion audit rolls back the MFA state transition");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_mfa_recovery_grants where token_hash=$1 and consumed_at is null", [createHash("sha256").update(replacementGrant.recoveryGrantToken).digest("hex")])).rows[0]!.count), 1,
+      "a failed completion audit keeps the grant reusable");
+    await assert.rejects(auth.completeRecoveryEnrollment(
+      totpCode(recoveryEnrollment.totpSecret), "unrequested password phrase",
+      { ...recoveryRequest, method: "POST" },
+    ), /Unauthorized/, "ordinary authenticator recovery cannot change the owner password");
+    const reenrolled = await auth.completeRecoveryEnrollment(
+      totpCode(recoveryEnrollment.totpSecret), undefined,
+      { ...recoveryRequest, method: "POST" },
+    ) as { sessionToken: string; csrfToken: string; recoveryCodes: string[] };
+    await assert.rejects(auth.getRecoveryEnrollment(recoveryRequest), /Unauthorized/, "a confirmed grant cannot be reused");
+    await assert.rejects(auth.completeRecoveryEnrollment(totpCode(recoveryEnrollment.totpSecret), undefined, { ...recoveryRequest, method: "POST" }), /Unauthorized/);
+
+    const processEnvKeys = ["DATABASE_URL", "ADMIN_BFF_KEYS", "ADMIN_AUTH_ENCRYPTION_KEYS", "ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID", "ADMIN_AUTH_ORIGIN"] as const;
+    const previousProcessEnv = new Map(processEnvKeys.map((key) => [key, process.env[key]]));
+    process.env.DATABASE_URL = connectionString;
+    process.env.ADMIN_BFF_KEYS = env.ADMIN_BFF_KEYS;
+    process.env.ADMIN_AUTH_ENCRYPTION_KEYS = env.ADMIN_AUTH_ENCRYPTION_KEYS;
+    process.env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID = env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID;
+    process.env.ADMIN_AUTH_ORIGIN = env.ADMIN_AUTH_ORIGIN;
+    const httpApp = await createApiApplication(AppModule);
+    let confirmedHttpTotpSecret: string | undefined;
+    try {
+      await httpApp.listen(0, "127.0.0.1");
+      const httpAddress = httpApp.getHttpServer().address() as AddressInfo;
+      const httpBase = `http://127.0.0.1:${httpAddress.port}/v1`;
+      const httpClientId = randomBytes(32).toString("base64url");
+      const bffHeaders = {
+        "x-auray-bff-key-id": "current",
+        "x-auray-bff-key": bffKey,
+        "x-auray-client-id": httpClientId,
+        origin: "https://admin.example.invalid",
+      };
+      const httpLogin = await fetch(`${httpBase}/admin/auth/login`, {
+        method: "POST",
+        headers: { ...bffHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ email: "schema-test@example.invalid", password: ownerPassword }),
+      });
+      assert.equal(httpLogin.status, 201);
+      const httpChallenge = await httpLogin.json() as { challengeToken: string; challengeCsrfToken: string; nextStep: string };
+      assert.equal(httpChallenge.nextStep, "verify");
+      assert.equal(httpLogin.headers.get("set-cookie"), null, "Nest never sets the browser session cookie");
+      const httpVerify = await fetch(`${httpBase}/admin/auth/mfa/verify`, {
+        method: "POST",
+        headers: { ...bffHeaders, "content-type": "application/json", "x-csrf-token": httpChallenge.challengeCsrfToken },
+        body: JSON.stringify({ challengeToken: httpChallenge.challengeToken, code: totpCode(recoveryEnrollment.totpSecret, (Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1_000) }),
+      });
+      assert.equal(httpVerify.status, 201);
+      const httpSession = await httpVerify.json() as { sessionToken: string; csrfToken: string };
+      const sessionHeaders = { ...bffHeaders, authorization: `Bearer ${httpSession.sessionToken}` };
+      assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: sessionHeaders })).status, 200,
+        "a completed MFA session passes the actual HTTP owner guard");
+      assert.equal((await fetch(`${httpBase}/admin/catalog/categories`, { headers: sessionHeaders })).status, 200,
+        "an owner session can read the protected catalogue route");
+      assert.equal((await fetch(`${httpBase}/admin/catalog/categories`, { headers: { ...sessionHeaders, authorization: `Bearer ${httpChallenge.challengeToken}` } })).status, 401,
+        "a password challenge is not an owner session");
+      const newCategory = { name: "HTTP contract category", slug: "http-contract-category" };
+      const categoryUrl = `${httpBase}/admin/catalog/categories`;
+      const mutation = (headers: Record<string, string>) => fetch(categoryUrl, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(newCategory),
+      });
+      assert.equal((await mutation(sessionHeaders)).status, 403, "owner mutation requires CSRF");
+      assert.equal((await mutation({ ...sessionHeaders, "x-csrf-token": "A".repeat(43) })).status, 403,
+        "owner mutation rejects a mismatched CSRF token");
+      assert.equal((await mutation({ ...sessionHeaders, origin: "https://attacker.example.invalid", "x-csrf-token": httpSession.csrfToken })).status, 403,
+        "owner mutation rejects a mismatched Origin");
+      assert.equal((await mutation({ ...sessionHeaders, "x-csrf-token": httpSession.csrfToken })).status, 201,
+        "valid BFF, owner session, Origin and CSRF authorize a catalogue write");
+      assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: { authorization: `Bearer ${httpSession.sessionToken}`, ...bffHeaders } })).status, 200);
+      assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: { authorization: `Bearer ${httpSession.sessionToken}` } })).status, 401,
+        "session credentials without the BFF transport key are rejected");
+      assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: bffHeaders })).status, 401,
+        "the BFF key without an owner session is rejected");
+      const logoutResponse = await fetch(`${httpBase}/admin/auth/logout`, {
+        method: "POST",
+        headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken },
+      });
+      assert.equal(logoutResponse.status, 201);
+      assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: sessionHeaders })).status, 401,
+        "HTTP logout revokes the session");
+
+      const recoveryLoginResponse = await fetch(`${httpBase}/admin/auth/login`, {
+        method: "POST",
+        headers: { ...bffHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ email: "schema-test@example.invalid", password: ownerPassword }),
+      });
+      const recoveryChallenge = await recoveryLoginResponse.json() as { challengeToken: string; challengeCsrfToken: string };
+      const startRecovery = await fetch(`${httpBase}/admin/auth/mfa/recovery`, {
+        method: "POST",
+        headers: { ...bffHeaders, "content-type": "application/json", "x-csrf-token": recoveryChallenge.challengeCsrfToken },
+        body: JSON.stringify({ challengeToken: recoveryChallenge.challengeToken, recoveryCode: reenrolled.recoveryCodes[0] }),
+      });
+      assert.equal(startRecovery.status, 201);
+      const httpGrant = await startRecovery.json() as { recoveryGrantToken: string; recoveryGrantCsrfToken: string };
+      const httpGrantHash = createHash("sha256").update(httpGrant.recoveryGrantToken).digest("hex");
+      const httpGrantHeaders = { ...bffHeaders, authorization: `Recovery ${httpGrant.recoveryGrantToken}` };
+      const legacyGet = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, { headers: { ...httpGrantHeaders, "x-csrf-token": httpGrant.recoveryGrantCsrfToken } });
+      assert.equal(legacyGet.status, 404, "recovery seed retrieval is not available through GET");
+      const noCsrfSeed = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, { method: "POST", headers: httpGrantHeaders });
+      assert.equal(noCsrfSeed.status, 403, "seed retrieval requires grant-bound CSRF");
+      const wrongCsrfSeed = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, {
+        method: "POST", headers: { ...httpGrantHeaders, "x-csrf-token": "A".repeat(43) },
+      });
+      assert.equal(wrongCsrfSeed.status, 401, "seed retrieval rejects a foreign grant CSRF token");
+      const missingOriginSeed = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, {
+        method: "POST",
+        headers: Object.fromEntries(Object.entries({ ...httpGrantHeaders, "x-csrf-token": httpGrant.recoveryGrantCsrfToken }).filter(([key]) => key.toLowerCase() !== "origin")),
+      });
+      assert.equal(missingOriginSeed.status, 403, "seed retrieval requires the browser Origin");
+      const wrongOriginSeed = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, {
+        method: "POST", headers: { ...httpGrantHeaders, origin: "https://attacker.example.invalid", "x-csrf-token": httpGrant.recoveryGrantCsrfToken },
+      });
+      assert.equal(wrongOriginSeed.status, 403, "seed retrieval rejects a foreign browser Origin");
+      const grantExpiryBeforeRetrieval = (await pool.query("select expires_at from admin_mfa_recovery_grants where token_hash=$1", [httpGrantHash])).rows[0]!.expires_at as Date;
+      const seedRequest = () => fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment`, {
+        method: "POST", headers: { ...httpGrantHeaders, "x-csrf-token": httpGrant.recoveryGrantCsrfToken },
+      });
+      const seedResponse = await seedRequest();
+      assert.equal(seedResponse.status, 201);
+      const seedPayload = await seedResponse.json() as { totpSecret: string; requiresPasswordSetup: boolean };
+      confirmedHttpTotpSecret = seedPayload.totpSecret;
+      activeTotpSecret = seedPayload.totpSecret;
+      assert.equal(seedPayload.requiresPasswordSetup, false, "ordinary recovery grants do not request a password change");
+      const repeatedSeedResponse = await seedRequest();
+      const repeatedSeedPayload = await repeatedSeedResponse.json() as { totpSecret: string };
+      assert.equal(repeatedSeedPayload.totpSecret, seedPayload.totpSecret,
+        "repeated valid seed retrieval returns the same pending secret without consuming the grant");
+      assert.equal(Number((await pool.query("select attempts from admin_mfa_recovery_grants where token_hash=$1", [httpGrantHash])).rows[0]!.attempts), 0);
+      const grantExpiryAfterRetrieval = (await pool.query("select expires_at from admin_mfa_recovery_grants where token_hash=$1", [httpGrantHash])).rows[0]!.expires_at as Date;
+      assert.equal(grantExpiryAfterRetrieval.getTime(), grantExpiryBeforeRetrieval.getTime(),
+        "repeated seed retrieval neither consumes nor extends the recovery grant");
+      const recoveryConfirmStep = Math.floor(Date.now() / 30_000);
+      const confirmRecovery = await fetch(`${httpBase}/admin/auth/mfa/recovery-enrollment/confirm`, {
+        method: "POST",
+        headers: { ...httpGrantHeaders, "content-type": "application/json", "x-csrf-token": httpGrant.recoveryGrantCsrfToken },
+        body: JSON.stringify({ code: totpCode(seedPayload.totpSecret, recoveryConfirmStep * 30_000 + 1_000) }),
+      });
+      assert.equal(confirmRecovery.status, 201);
+      const confirmedRecovery = await confirmRecovery.json() as { sessionToken: string; csrfToken: string };
+      const recoveryRotationStep = Math.max(recoveryConfirmStep + 1, Math.floor(Date.now() / 30_000));
+      const rotateHttpCodes = await fetch(`${httpBase}/admin/auth/mfa/recovery-codes/rotate`, {
+        method: "POST",
+        headers: { ...bffHeaders, authorization: `Bearer ${confirmedRecovery.sessionToken}`, "x-csrf-token": confirmedRecovery.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ code: totpCode(seedPayload.totpSecret, recoveryRotationStep * 30_000 + 1_000) }),
+      });
+      assert.equal(rotateHttpCodes.status, 201, "HTTP recovery-code rotation requires and accepts a session, Origin, CSRF, and fresh TOTP");
+      assert.equal((await rotateHttpCodes.json() as { recoveryCodes: string[] }).recoveryCodes.length, 10);
+    } finally {
+      await httpApp.close();
+      for (const key of processEnvKeys) {
+        const value = previousProcessEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    await assert.rejects(auth.authenticate(readSession, false), /Unauthorized/);
+    assert.equal(reenrolled.recoveryCodes.length, 10);
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes where used_at is null")).rows[0]!.count), 10);
+
+    const cliRotatedKey = randomBytes(32).toString("base64url");
+    await pool.query("delete from admin_auth_rate_limits");
+    await pool.query("delete from admin_auth_challenges");
+    const pendingKeyRotationChallenge = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_auth_challenges")).rows[0]!.count), 1);
+    const cliRotation = runApiScript("rotate-admin-auth-encryption.ts", {
+      DATABASE_URL: connectionString,
+      ADMIN_AUTH_ENCRYPTION_KEYS: JSON.stringify({ next: cliRotatedKey, rotated: rotatedEncryptionKey }),
+      ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "next",
+    });
+    assert.equal(cliRotation.status, 0, `key rotation CLI exited ${cliRotation.status}`);
+    assert.doesNotMatch(`${cliRotation.stdout}${cliRotation.stderr}`, new RegExp(`${cliRotatedKey}|${rotatedEncryptionKey}|${recoveryEnrollment.totpSecret}|${activeTotpSecret}`),
+      "the rotation CLI does not print encryption keys or the TOTP seed");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_auth_challenges")).rows[0]!.count), 0,
+      "successful key rotation revokes short-lived challenges");
+    await assert.rejects(auth.completeChallenge(
+      pendingKeyRotationChallenge.challengeToken,
+      wrongTotpCode(recoveryEnrollment.totpSecret),
+      postRequest(pendingKeyRotationChallenge.challengeCsrfToken),
+    ), /Unauthorized/, "a challenge captured before key rotation cannot be completed afterward");
+    assert.match((await pool.query("select totp_secret_encrypted from admin_users where id=1")).rows[0]!.totp_secret_encrypted, /^next\./,
+      "the active TOTP seed is re-encrypted under the CLI-selected key");
+    env.ADMIN_AUTH_ENCRYPTION_KEYS = JSON.stringify({ next: cliRotatedKey });
+    env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID = "next";
+    const postRotationCurrentStep = Math.floor(Date.now() / 30_000);
+    await pool.query("update admin_users set totp_last_step=$1 where id=1", [postRotationCurrentStep - 2]);
+    await pool.query("delete from admin_auth_rate_limits");
+    const postRotationLogin = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    const postRotationSession = await auth.completeChallenge(
+      postRotationLogin.challengeToken,
+      totpCode(confirmedHttpTotpSecret!, postRotationCurrentStep * 30_000 + 1_000),
+      postRequest(postRotationLogin.challengeCsrfToken),
+    ) as { sessionToken: string };
+    assert.ok(postRotationSession.sessionToken,
+      "TOTP login still works after successful CLI key rotation and old-key retirement");
+
+    // Exercise two concurrent MFA completions for the same TOTP step. Only one may create a session.
+    const currentStep = Math.floor(Date.now() / 30_000);
+    await pool.query("update admin_users set totp_last_step=$1 where id=1", [currentStep - 1]);
+    await pool.query("delete from admin_auth_rate_limits");
+    const concurrentA = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    const concurrentB = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    const sameStepCode = totpCode(activeTotpSecret, currentStep * 30_000 + 1_000);
+    const competingMfa = await Promise.allSettled([
+      auth.completeChallenge(concurrentA.challengeToken, sameStepCode, postRequest(concurrentA.challengeCsrfToken)),
+      auth.completeChallenge(concurrentB.challengeToken, sameStepCode, postRequest(concurrentB.challengeCsrfToken)),
+    ]);
+    assert.equal(competingMfa.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent TOTP replay can create only one session");
+    assert.equal(competingMfa.filter((entry) => entry.status === "rejected").length, 1);
+    const liveSession = competingMfa.find((entry) => entry.status === "fulfilled")!.status === "fulfilled"
+      ? (competingMfa.find((entry) => entry.status === "fulfilled") as PromiseFulfilledResult<{ sessionToken: string; csrfToken: string }>).value
+      : undefined;
+    assert.ok(liveSession);
+    const rotationCode = totpCode(activeTotpSecret, (Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1_000);
+    const rotated = await auth.rotateRecoveryCodes({
+      method: "POST",
+      headers: { authorization: `Bearer ${liveSession.sessionToken}`, origin: "https://admin.example.invalid", "x-csrf-token": liveSession.csrfToken },
+    }, rotationCode);
+    assert.equal(rotated.recoveryCodes.length, 10, "authenticated fresh TOTP permits recovery-code rotation");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes where used_at is null")).rows[0]!.count), 10);
+
+    const expiredToken = randomBytes(32).toString("base64url");
+    await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,(select credential_version from admin_users where id=1),now()-interval '2 seconds',now()-interval '1 second')", [createHash("sha256").update(expiredToken).digest("hex"), createHash("sha256").update("irrelevant-csrf").digest("hex")]);
+    await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${expiredToken}` } }, false), /Unauthorized/);
+    const boundaryToken = randomBytes(32).toString("base64url");
+    await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,(select credential_version from admin_users where id=1),now()-interval '2 seconds',clock_timestamp())", [createHash("sha256").update(boundaryToken).digest("hex"), createHash("sha256").update("boundary-csrf").digest("hex")]);
+    await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${boundaryToken}` } }, false), /Unauthorized/, "session expiry is exclusive at the exact database boundary");
+    const logoutRequest = { method: "POST", headers: { authorization: `Bearer ${liveSession.sessionToken}`, origin: "https://admin.example.invalid", "x-csrf-token": liveSession.csrfToken } };
+    await pool.query(`create or replace function reject_admin_logout_audit() returns trigger language plpgsql as $$ begin if new.action='admin.logout' then raise exception 'simulated logout audit failure'; end if; return new; end; $$`);
+    await pool.query("create trigger reject_admin_logout_audit before insert on audit_events for each row execute function reject_admin_logout_audit()");
+    try {
+      await assert.rejects(auth.logout(logoutRequest), /simulated logout audit failure/);
+    } finally {
+      await pool.query("drop trigger reject_admin_logout_audit on audit_events");
+      await pool.query("drop function reject_admin_logout_audit()");
+    }
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where token_hash=$1 and revoked_at is null", [createHash("sha256").update(liveSession.sessionToken).digest("hex")])).rows[0]!.count), 1,
+      "logout audit failure rolls the revocation back");
+    await auth.logout(logoutRequest);
+    await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${liveSession.sessionToken}` } }, false));
+    assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='admin.login_failed' and actor_admin_id is null")).rows[0]!.count), 11,
+      "failed-login audit does not assume an existing owner actor");
+    const rateBuckets = (await pool.query<{ bucket_hash: string }>("select bucket_hash from admin_auth_rate_limits")).rows.map((row) => row.bucket_hash);
+    assert.ok(rateBuckets.every((bucketHash) => bucketHash !== "schema-test@example.invalid" && bucketHash !== clientId && bucketHash !== "127.0.0.1"),
+      "persisted auth rate-limit identities do not contain the raw email, client ID, or peer address");
+
+    await pool.query("update admin_users set disabled_at=clock_timestamp() where id=1");
+    const operatorEnv = {
+      DATABASE_URL: connectionString,
+      ADMIN_OPERATOR_ID: "test-operator",
+      ADMIN_OPERATOR_VERIFICATION_ID: "verification-record-123",
+      ADMIN_AUTH_ENCRYPTION_KEYS: env.ADMIN_AUTH_ENCRYPTION_KEYS,
+      ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: env.ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID,
+    } as NodeJS.ProcessEnv;
+    const stateBeforeOperatorFailure = (await pool.query("select password_hash,credential_version,mfa_state,disabled_at from admin_users where id=1")).rows[0];
+    const recoveryCodesBeforeOperatorFailure = Number((await pool.query("select count(*)::int as count from admin_recovery_codes")).rows[0]!.count);
+    const grantsBeforeOperatorFailure = Number((await pool.query("select count(*)::int as count from admin_mfa_recovery_grants")).rows[0]!.count);
+    const pipedOperatorRun = runApiScript("operator-admin-recovery.ts", operatorEnv);
+    assert.equal(pipedOperatorRun.status, 1, "operator recovery refuses piped/non-interactive secret output");
+    assert.match(pipedOperatorRun.stderr, /interactive controlled terminal/);
+    assert.deepEqual((await pool.query("select password_hash,credential_version,mfa_state,disabled_at from admin_users where id=1")).rows[0], stateBeforeOperatorFailure,
+      "interactive-output enforcement happens before database mutation");
+    await pool.query(`create or replace function reject_operator_recovery_audit() returns trigger language plpgsql as $$ begin if new.action='admin.operator_recovery' then raise exception 'simulated operator audit failure'; end if; return new; end; $$`);
+    await pool.query("create trigger reject_operator_recovery_audit before insert on audit_events for each row execute function reject_operator_recovery_audit()");
+    try {
+      await assert.rejects(performOperatorRecovery(pool, operatorEnv), /simulated operator audit failure/);
+    } finally {
+      await pool.query("drop trigger reject_operator_recovery_audit on audit_events");
+      await pool.query("drop function reject_operator_recovery_audit()");
+    }
+    const stateAfterOperatorFailure = (await pool.query("select password_hash,credential_version,mfa_state,disabled_at from admin_users where id=1")).rows[0];
+    assert.deepEqual(stateAfterOperatorFailure, stateBeforeOperatorFailure, "operator audit failure rolls back the credential reset");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes")).rows[0]!.count), recoveryCodesBeforeOperatorFailure);
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_mfa_recovery_grants")).rows[0]!.count), grantsBeforeOperatorFailure);
+
+    const operatorCredentials = await performOperatorRecovery(pool, operatorEnv);
+    assert.deepEqual(Object.keys(operatorCredentials).sort(), ["recoveryGrantCsrf", "recoveryGrantToken"],
+      "the operator recovery harness never returns the generated password");
+    const operatorState = await pool.query<{ mfa_state: string; disabled_at: Date | null; credential_version: number }>(
+      "select mfa_state,disabled_at,credential_version from admin_users where id=1",
+    );
+    assert.equal(operatorState.rows[0]!.mfa_state, "recovery_pending");
+    assert.ok(operatorState.rows[0]!.credential_version > 1, "operator recovery invalidates all prior credential versions");
+    assert.ok(operatorState.rows[0]!.disabled_at, "operator recovery never re-enables a disabled owner");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_mfa_recovery_grants where admin_user_id=1 and consumed_at is null and revoked_at is null")).rows[0]!.count), 1,
+      "operator recovery creates an explicit expiring enrollment grant");
+    const operatorAudit = await pool.query<{ details: { operatorId: string; verificationId: string } }>(
+      "select details from audit_events where action='admin.operator_recovery' order by occurred_at desc limit 1",
+    );
+    assert.equal(operatorAudit.rows[0]!.details.operatorId, "test-operator");
+    assert.equal(operatorAudit.rows[0]!.details.verificationId, "verification-record-123");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_auth_challenges")).rows[0]!.count), 0,
+      "operator recovery invalidates existing password and MFA challenges");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 0,
+      "operator recovery revokes all existing sessions");
+    const grantToken = operatorCredentials.recoveryGrantToken;
+    const grantCsrf = operatorCredentials.recoveryGrantCsrf;
+    assert.match(grantToken, /^[A-Za-z0-9_-]{43}$/);
+    assert.match(grantCsrf, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal((await pool.query("select requires_password_setup from admin_mfa_recovery_grants where token_hash=$1", [createHash("sha256").update(grantToken).digest("hex")])).rows[0]!.requires_password_setup, true,
+      "operator grants require the owner to choose a password at confirmation");
+    const operatorGrantRequest = {
+      method: "POST",
+      headers: { ...postRequest(grantCsrf).headers, authorization: `Recovery ${grantToken}` },
+    };
+    await assert.rejects(auth.getRecoveryEnrollment(operatorGrantRequest), /Unauthorized/,
+      "the operator grant cannot be used while the owner remains disabled");
+    await pool.query("update admin_users set disabled_at=null where id=1");
+    await pool.query("delete from admin_auth_rate_limits");
+    const operatorEnrollment = await auth.getRecoveryEnrollment(operatorGrantRequest) as { totpSecret: string; requiresPasswordSetup: boolean };
+    assert.equal(operatorEnrollment.requiresPasswordSetup, true, "owner UI is told to collect a password only for the operator grant");
+    await assert.rejects(auth.completeRecoveryEnrollment(
+      totpCode(operatorEnrollment.totpSecret), undefined,
+      { ...operatorGrantRequest, method: "POST" },
+    ), /Unauthorized/, "operator recovery grant cannot activate MFA without a new owner-selected password");
+    await assert.rejects(auth.completeRecoveryEnrollment(
+      totpCode(operatorEnrollment.totpSecret), "too short",
+      { ...operatorGrantRequest, method: "POST" },
+    ), /Unauthorized/, "operator recovery rejects a weak owner-selected password");
+    assert.equal((await pool.query("select mfa_state from admin_users where id=1")).rows[0]!.mfa_state, "recovery_pending");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 0);
+    const ownerChosenPassword = "owner-selected replacement password";
+    const operatorEnrolled = await auth.completeRecoveryEnrollment(
+      totpCode(operatorEnrollment.totpSecret),
+      ownerChosenPassword,
+      { ...operatorGrantRequest, method: "POST" },
+    ) as { sessionToken: string; recoveryCodes: string[] };
+    assert.equal(operatorEnrolled.recoveryCodes.length, 10, "the operator grant is restricted until TOTP confirmation");
+    assert.equal((await pool.query("select mfa_state from admin_users where id=1")).rows[0]!.mfa_state, "active");
+    assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is null")).rows[0]!.count), 1);
+    await assert.rejects(auth.login("schema-test@example.invalid", ownerPassword, postRequest()), /Unauthorized/,
+      "the previous owner password is invalid after full operator recovery");
+    const ownerSelectedLogin = await auth.login("schema-test@example.invalid", ownerChosenPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+    assert.ok(ownerSelectedLogin.challengeToken, "only the owner-selected password can start login after operator recovery");
+  });
   const policyService = new PolicyService(db);
   const approvedPolicyContent = await readFile(new URL("../../../docs/business-policy.md", import.meta.url), "utf8");
   const initialActivations = await Promise.all([
@@ -381,7 +1078,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const address=api.getHttpServer().address() as AddressInfo;
     const base=`http://127.0.0.1:${address.port}`;
     const policyResponse = await fetch(`${base}/v1/policies/current`);
-    assert.equal(policyResponse.status, 200, "active published policy is publicly readable without an admin session");
+    assert.equal(policyResponse.status, 200, `active published policy is publicly readable without an admin session: ${await policyResponse.clone().text()}`);
     const policyPayload = await policyResponse.json() as { data: Record<string, unknown> };
     assert.deepEqual(Object.keys(policyPayload.data).sort(), ["content", "publishedAt", "version", "versionId"]);
     assert.equal(policyPayload.data.version, 1);

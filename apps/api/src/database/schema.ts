@@ -28,11 +28,16 @@ export const adminUsers = pgTable(
     id: smallint("id").primaryKey().default(1),
     email: varchar("email", { length: 320 }).notNull().unique(),
     passwordHash: text("password_hash").notNull(),
+    totpSecretEncrypted: text("totp_secret_encrypted"),
+    totpEnabledAt: timestamp("totp_enabled_at", { withTimezone: true }),
+    totpLastStep: bigint("totp_last_step", { mode: "bigint" }),
+    mfaState: varchar("mfa_state", { length: 24 }).notNull().default("initial_enrollment"),
+    credentialVersion: integer("credential_version").notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
   },
-  (table) => [check("admin_users_single_owner_id", sql`${table.id} = 1`)],
+  (table) => [check("admin_users_single_owner_id", sql`${table.id} = 1`), check("admin_users_credential_version_positive", sql`${table.credentialVersion} > 0`), check("admin_users_mfa_state_check", sql`${table.mfaState} in ('initial_enrollment', 'active', 'recovery_pending')`)],
 );
 
 export const productCategories = pgTable(
@@ -528,6 +533,8 @@ export const adminSessions = pgTable(
     id: id(),
     adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "restrict" }),
     tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    credentialVersion: integer("credential_version").notNull(),
     createdAt: createdAt(),
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -537,7 +544,87 @@ export const adminSessions = pgTable(
     check("admin_sessions_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
     check("admin_sessions_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
     index("admin_sessions_user_expiry_idx").on(table.adminUserId, table.expiresAt),
+    check("admin_sessions_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_sessions_credential_version_positive", sql`${table.credentialVersion} > 0`),
     index("admin_sessions_active_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
+  ],
+);
+
+export const adminRecoveryCodes = pgTable(
+  "admin_recovery_codes",
+  {
+    id: id(),
+    adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "cascade" }),
+    codeHash: text("code_hash").notNull(),
+    createdAt: createdAt(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (table) => [uniqueIndex("admin_recovery_codes_code_hash_uq").on(table.codeHash), index("admin_recovery_codes_owner_active_idx").on(table.adminUserId, table.usedAt)],
+);
+
+export const adminAuthChallenges = pgTable(
+  "admin_auth_challenges",
+  {
+    id: id(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    credentialVersion: integer("credential_version").notNull(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    purpose: varchar("purpose", { length: 16 }).notNull(),
+    pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted"),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("admin_auth_challenges_purpose_check", sql`${table.purpose} in ('enroll', 'verify', 'recovery')`),
+    check("admin_auth_challenges_attempts_check", sql`${table.attempts} >= 0 and ${table.attempts} <= 5`),
+    check("admin_auth_challenges_token_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_challenges_credential_version_positive", sql`${table.credentialVersion} > 0`),
+    check("admin_auth_challenges_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_challenges_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    index("admin_auth_challenges_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export const adminMfaRecoveryGrants = pgTable(
+  "admin_mfa_recovery_grants",
+  {
+    id: id(),
+    adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted").notNull(),
+    requiresPasswordSetup: boolean("requires_password_setup").notNull().default(false),
+    credentialVersion: integer("credential_version").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("admin_mfa_recovery_grants_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_mfa_recovery_grants_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_mfa_recovery_grants_credential_version_positive", sql`${table.credentialVersion} > 0`),
+    check("admin_mfa_recovery_grants_attempts_check", sql`${table.attempts} >= 0 and ${table.attempts} <= 5`),
+    check("admin_mfa_recovery_grants_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    index("admin_mfa_recovery_grants_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export const adminAuthRateLimits = pgTable(
+  "admin_auth_rate_limits",
+  {
+    bucketHash: varchar("bucket_hash", { length: 64 }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    attemptCount: integer("attempt_count").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.bucketHash, table.windowStartedAt], name: "admin_auth_rate_limits_pk" }),
+    check("admin_auth_rate_limits_hash_format", sql`${table.bucketHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_auth_rate_limits_count_positive", sql`${table.attemptCount} > 0`),
+    index("admin_auth_rate_limits_window_idx").on(table.windowStartedAt),
   ],
 );
 

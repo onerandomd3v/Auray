@@ -7,6 +7,7 @@ import { AdminCatalogueController } from "../src/catalogue/catalogue.controller.
 import { CatalogueService } from "../src/catalogue/catalogue.service.js";
 import { CatalogueOwnerGuard, CATALOGUE_OWNER_AUTHORIZER } from "../src/catalogue/owner-auth.js";
 import { createApiApplication } from "../src/main.js";
+import { AdminBffGuard } from "../src/admin-auth/admin-bff.guard.js";
 
 const writeCalls: string[] = [];
 
@@ -21,6 +22,7 @@ const writeCalls: string[] = [];
       },
     },
     CatalogueOwnerGuard,
+    AdminBffGuard,
     { provide: CATALOGUE_OWNER_AUTHORIZER, useValue: { authorize: async () => ({ ownerId: 1 }) } },
   ],
 })
@@ -33,6 +35,9 @@ test("malformed public catalogue list parameters are rejected before database ac
 });
 
 test("admin DTO constraints and unknown-field rejection run with explicit expected types", async (context) => {
+  const oldBffKeys = process.env.ADMIN_BFF_KEYS;
+  process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: Buffer.alloc(32, 4).toString("base64url") });
+  context.after(() => { if (oldBffKeys === undefined) delete process.env.ADMIN_BFF_KEYS; else process.env.ADMIN_BFF_KEYS = oldBffKeys; });
   writeCalls.length = 0;
   const app = await createApiApplication(CatalogueDtoValidationTestModule);
   await app.listen(0, "127.0.0.1");
@@ -42,7 +47,7 @@ test("admin DTO constraints and unknown-field rejection run with explicit expect
 
   const malformedStatus = await fetch(`${base}/admin/catalog/products/00000000-0000-4000-8000-000000000001/status`, {
     method: "PATCH",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-auray-bff-key-id": "current", "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS!).current },
     body: JSON.stringify({ status: 7 }),
   });
   assert.equal(malformedStatus.status, 422);
@@ -50,7 +55,7 @@ test("admin DTO constraints and unknown-field rejection run with explicit expect
 
   const unknownField = await fetch(`${base}/admin/catalog/categories`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-auray-bff-key-id": "current", "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS!).current },
     body: JSON.stringify({ name: "Valid name", slug: "valid-name", unexpected: true }),
   });
   assert.equal(unknownField.status, 422);
@@ -59,6 +64,9 @@ test("admin DTO constraints and unknown-field rejection run with explicit expect
 });
 
 test("AppModule keeps health routes and denies every catalogue management path by default", async (context) => {
+  const oldBffKeys = process.env.ADMIN_BFF_KEYS;
+  delete process.env.ADMIN_BFF_KEYS;
+  context.after(() => { if (oldBffKeys === undefined) delete process.env.ADMIN_BFF_KEYS; else process.env.ADMIN_BFF_KEYS = oldBffKeys; });
   const app = await createApiApplication(AppModule);
   await app.listen(0, "127.0.0.1");
   context.after(async () => app.close());
@@ -73,6 +81,8 @@ test("AppModule keeps health routes and denies every catalogue management path b
   assert.equal(malformed.status, 400);
 
   const protectedPaths = [
+    ["GET", "/v1/admin/auth/session"],
+    ["POST", "/v1/admin/auth/login"],
     ["GET", "/v1/admin/catalog/categories"],
     ["POST", "/v1/admin/catalog/categories"],
     ["GET", "/v1/admin/catalog/categories/00000000-0000-4000-8000-000000000000"],
