@@ -15,6 +15,7 @@ import { validPaidAmount } from "./payment.service.js";
 import type { Pool, PoolClient } from "pg";
 
 const REFUND_LEASE_SECONDS = 60;
+const BachsRefundIdempotencyWindowMs = 24 * 60 * 60 * 1000;
 const ACTIVE_REFUND_STATUSES = ["requested", "pending", "ambiguous", "succeeded"] as const;
 
 interface CreateRefundInput {
@@ -44,6 +45,9 @@ interface RefundRecord {
   requestStatus: RefundStatus;
   requestHash: string;
   providerScopeHash: string;
+  providerMerchantId: string | null;
+  providerEnvironment: string | null;
+  providerFeeBearer: string | null;
   reason: string | null;
   attemptId: string;
   providerReference: string;
@@ -76,7 +80,6 @@ export class RefundService {
       throw new BadRequestException({ code: "REFUND_REASON_INVALID" });
     }
     const requestHash = sha256(JSON.stringify({ paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null }));
-    const providerScopeHash = this.currentProviderScope();
     const intent = await this.transaction(async (client) => {
       await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [input.idempotencyKey]);
       const prior = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
@@ -107,15 +110,17 @@ export class RefundService {
       )).rows[0];
       if (existingActive) throw new ConflictException({ code: "REFUND_ALREADY_EXISTS" });
 
+      const providerScopeHash = this.currentProviderScope();
+      const providerEnvironment = this.currentProviderEnvironment();
       const requestId = randomUUID();
       const attemptId = randomUUID();
       const providerReference = `AUR-REF-${requestId}`;
       const providerIdempotencyKey = `auray-refund-${requestId}`;
       const requestedAmount = koboToDecimal(amountKobo);
       await client.query(
-        `insert into refund_requests (id,payment_attempt_id,idempotency_key,request_hash,provider_scope_hash,amount_kobo,currency,status,requested_by,reason)
-         values ($1,$2,$3,$4,$5,$6,'NGN','requested',$7,$8)`,
-        [requestId, payment.id, input.idempotencyKey, requestHash, providerScopeHash, amountKobo.toString(), input.adminId, input.reason ?? null],
+        `insert into refund_requests (id,payment_attempt_id,idempotency_key,request_hash,provider_scope_hash,provider_environment,amount_kobo,currency,status,requested_by,reason)
+         values ($1,$2,$3,$4,$5,$6,$7,'NGN','requested',$8,$9)`,
+        [requestId, payment.id, input.idempotencyKey, requestHash, providerScopeHash, providerEnvironment, amountKobo.toString(), input.adminId, input.reason ?? null],
       );
       await client.query(
         `insert into refund_attempts (id,refund_request_id,provider,provider_reference,provider_idempotency_key,provider_charge_id,
@@ -133,7 +138,7 @@ export class RefundService {
       );
       const created = await this.findRequest(client, requestId, true);
       if (!created) throw new InternalServerErrorException();
-      return { ...created, requestHash, providerScopeHash, requestStatus: "requested" as const, attemptStatus: "requested" as const,
+      return { ...created, requestHash, providerScopeHash, providerEnvironment, requestStatus: "requested" as const, attemptStatus: "requested" as const,
         dispatchedAt: null, leaseToken: null, leaseValid: false };
     });
 
@@ -164,7 +169,7 @@ export class RefundService {
       failureCode: row.failureCode };
   }
 
-  async reconcile(requestId: string, adminId: number | null): Promise<void> {
+  async reconcile(requestId: string, adminId: number | null): Promise<boolean> {
     if (!UUID_PATTERN.test(requestId)) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
     const token = randomUUID();
     const claim = await this.transaction(async (client) => {
@@ -179,15 +184,46 @@ export class RefundService {
       if ((claim.rowCount ?? 0) !== 1) return null;
       return { kind: "reconcile" as const, intent: { ...row, leaseToken: token, leaseValid: true } };
     });
-    if (!claim) return;
+    if (!claim) return false;
     if (claim.kind === "dispatch") {
       await this.dispatch(claim.row, adminId);
-      return;
+      return false;
     }
     const intent = claim.intent;
-    if (intent.providerScopeHash !== this.currentProviderScope()) {
-      await this.finishAmbiguous(intent, "refund_provider_scope_changed", adminId);
-      return;
+    if (intent.providerEnvironment !== this.currentProviderEnvironment()) {
+      await this.finishAmbiguous(intent, "refund_provider_environment_changed", adminId);
+      return false;
+    }
+    if (intent.providerMerchantId) {
+      try {
+        const identity = await this.gateway.getMerchantIdentity();
+        if (identity.id !== intent.providerMerchantId) {
+          await this.finishAmbiguous(intent, "refund_provider_merchant_changed", adminId);
+          return false;
+        }
+      } catch (error) {
+        await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "refund_provider_identity_inquiry_failed", adminId);
+        return false;
+      }
+    } else {
+      try {
+        const identity = await this.gateway.getMerchantIdentity();
+        if (!identity.id) { await this.finishAmbiguous(intent, "refund_provider_merchant_identity_unavailable", adminId); return false; }
+        const payment = await this.gateway.getPayment(intent.chargeId);
+        const checkout = await this.gateway.getCheckoutSession(intent.sessionId);
+        if (!providerEvidenceMatches(intent, payment, checkout)) {
+          await this.finishAmbiguous(intent, "refund_provider_merchant_evidence_mismatch", adminId);
+          return false;
+        }
+        await this.transaction(async (client) => {
+          const current = await this.findRequest(client, intent.requestId, true);
+          if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || current.providerEnvironment !== intent.providerEnvironment) return;
+          await client.query("update refund_requests set provider_merchant_id=$2 where id=$1 and provider_merchant_id is null", [intent.requestId, identity.id]);
+        });
+      } catch (error) {
+        await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "refund_provider_identity_inquiry_failed", adminId);
+        return false;
+      }
     }
 
     let result: RefundResult | null = null;
@@ -199,17 +235,54 @@ export class RefundService {
           : null;
     } catch (error) {
       await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "provider_inquiry_failed", adminId);
-      return;
+      return true;
     }
     if (!result) {
+      if (!intent.providerRefundId && intent.dispatchedAt && Date.now() - intent.dispatchedAt.getTime() < BachsRefundIdempotencyWindowMs) {
+        await this.recoverDispatchWithProviderIdempotency(intent, adminId);
+        return true;
+      }
       await this.finishAmbiguous(intent, "refund_lookup_inconclusive", adminId);
-      return;
+      return true;
     }
     if (!refundIdentityMatches(intent, result)) {
       await this.finishAmbiguous(intent, "provider_refund_mismatch", adminId, result);
-      return;
+      return true;
     }
     await this.applyProviderResult(intent, result, adminId);
+    return true;
+  }
+
+  private async recoverDispatchWithProviderIdempotency(intent: RefundRecord, adminId: number | null): Promise<void> {
+    await this.transaction(async (client) => {
+      const current = await this.findRequest(client, intent.requestId, true);
+      if (!current || current.leaseToken !== intent.leaseToken || !current.leaseValid || !current.dispatchedAt || current.providerRefundId) return;
+      await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.idempotent_dispatch_recovery_started", "pending", {
+        provider: "bachs", providerIdempotencyKey: current.providerIdempotencyKey, dispatchMarkedAt: current.dispatchedAt.toISOString(),
+      });
+      await client.query(
+        `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
+         values ($1,'refund.idempotent_dispatch_recovery_started','refund_request',$2,$3::jsonb)`,
+        [adminId, current.requestId, JSON.stringify({ providerIdempotencyKey: current.providerIdempotencyKey })],
+      );
+    });
+    let accepted: RefundResult;
+    try {
+      accepted = await this.gateway.initiateRefund({ chargeId: intent.chargeId, amountKobo: BigInt(intent.requestAmountKobo), currency: "NGN",
+        idempotencyKey: intent.providerIdempotencyKey, reference: intent.providerReference, reason: intent.reason ?? undefined, method: intent.paymentMethod });
+    } catch (error) {
+      if (error instanceof ProviderError && error.code === "INSUFFICIENT_BALANCE") {
+        await this.failAfterDefiniteRejection(intent, "bachs_insufficient_balance", adminId);
+      } else {
+        await this.finishAmbiguous(intent, error instanceof ProviderError ? error.kind : "provider_recovery_write_ambiguous", adminId);
+      }
+      return;
+    }
+    if (!refundIdentityMatches(intent, accepted)) {
+      await this.finishAmbiguous(intent, "provider_refund_recovery_mismatch", adminId, accepted);
+      return;
+    }
+    await this.applyProviderResult(intent, accepted, adminId);
   }
 
   async receiveWebhook(rawBody: Buffer, signature: string | undefined, timestamp: string | undefined): Promise<{ received: true }> {
@@ -220,13 +293,24 @@ export class RefundService {
     if (!event || !event.eventId || !event.type.startsWith("refund.")) throw new BadRequestException({ code: "WEBHOOK_PAYLOAD_INVALID" });
     const bodyHash = sha256(rawBody);
     const eventRow = await this.transaction(async (client) => {
-      const match = (await client.query<{ requestId: string; attemptId: string; status: RefundStatus; dispatchedAt: Date | null }>(
-        `select rr.id as "requestId",ra.id as "attemptId",rr.status,ra.dispatched_at as "dispatchedAt" from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id
-         where ra.provider='bachs' and (($1::text is not null and ra.provider_refund_id=$1) or ($2::text is not null and ra.provider_reference=$2)
-           or ($3::varchar is not null and ra.provider_charge_id=$3))
-         order by rr.requested_at desc limit 1`,
-        [event.providerRefundId ?? null, event.reference ?? null, event.chargeId ?? null],
-      )).rows[0];
+      type WebhookMatch = { requestId: string; attemptId: string; status: RefundStatus; dispatchedAt: Date | null; providerRefundId: string | null; reference: string | null; chargeId: string | null };
+      const selectMatch = `select rr.id as "requestId",ra.id as "attemptId",rr.status,ra.dispatched_at as "dispatchedAt",
+          ra.provider_refund_id as "providerRefundId",ra.provider_reference as reference,ra.provider_charge_id as "chargeId"
+        from refund_attempts ra join refund_requests rr on rr.id=ra.refund_request_id where ra.provider='bachs'`;
+      const queryMatch = (sql: string, params: unknown[]) => client.query<WebhookMatch>(sql, params);
+      let candidates: WebhookMatch[] = [];
+      if (event.providerRefundId) candidates = (await queryMatch(`${selectMatch} and ra.provider_refund_id=$1`, [event.providerRefundId])).rows;
+      if (candidates.length === 0 && event.reference) {
+        candidates = (await queryMatch(`${selectMatch} and ra.provider_reference=$1 and ($2::varchar is null or ra.provider_charge_id=$2)
+          and ($3::text is null or ra.provider_refund_id is null or ra.provider_refund_id=$3)`,
+        [event.reference, event.chargeId ?? null, event.providerRefundId ?? null])).rows;
+      }
+      if (candidates.length === 0 && !event.providerRefundId && !event.reference && event.chargeId) {
+        candidates = (await queryMatch(`${selectMatch} and ra.provider_charge_id=$1 limit 2`, [event.chargeId])).rows;
+      }
+      const candidate = candidates.length === 1 ? candidates[0] : undefined;
+      const match = candidate && (!event.providerRefundId || !candidate.providerRefundId || candidate.providerRefundId === event.providerRefundId) &&
+        (!event.reference || candidate.reference === event.reference) && (!event.chargeId || candidate.chargeId === event.chargeId) ? candidate : undefined;
       const attempt = match ? await this.findRequest(client, match.requestId, true) : null;
       const insertedEvent = await client.query<{ id: number; processingStatus: string; attemptedAt: Date | null }>(
         `insert into provider_webhook_events (provider,provider_event_id,event_type,payload_sha256,signature_verified_at,
@@ -247,11 +331,17 @@ export class RefundService {
             feeAmount: event.feeAmount ?? null, feeBearer: event.feeBearer ?? null })],
       );
       await client.query("update provider_webhook_events set processing_status='processing',processing_attempted_at=clock_timestamp() where id=$1", [webhook?.id]);
-      return { requestId: match.requestId, status: match.status, eventId: event.eventId, dispatched: match.dispatchedAt !== null };
+      return { requestId: match.requestId, status: attempt.requestStatus, eventId: event.eventId, dispatched: attempt.dispatchedAt !== null };
     });
     if (eventRow) {
-      if (eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status)) await this.reconcile(eventRow.requestId, null);
-      await this.poolOrThrow().query("update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+      const inquiryRan = eventRow.dispatched && !["succeeded", "failed", "cancelled"].includes(eventRow.status)
+        ? await this.reconcile(eventRow.requestId, null)
+        : eventRow.dispatched;
+      if (inquiryRan) {
+        await this.poolOrThrow().query("update provider_webhook_events set processing_status='processed',processed_at=clock_timestamp(),failure_code=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+      } else {
+        await this.poolOrThrow().query("update provider_webhook_events set processing_status='received',processing_attempted_at=null where provider='bachs' and provider_event_id=$1 and processing_status='processing'", [eventRow.eventId]);
+      }
     }
     return { received: true };
   }
@@ -274,11 +364,46 @@ export class RefundService {
       return;
     }
 
+    let dispatchIntent: RefundRecord = claimed;
+    try {
+      if (dispatchIntent.providerEnvironment !== this.currentProviderEnvironment()) {
+        await this.failUnsent(dispatchIntent, "refund_provider_environment_changed", adminId);
+        return;
+      }
+      const identity = await this.gateway.getMerchantIdentity();
+      if (dispatchIntent.providerMerchantId && dispatchIntent.providerMerchantId !== identity.id) {
+        await this.failUnsent(dispatchIntent, "refund_provider_merchant_changed", adminId);
+        return;
+      }
+      const bound = await this.transaction(async (client) => {
+        const current = await this.findRequest(client, dispatchIntent.requestId, true);
+        if (!current || current.leaseToken !== token || !current.leaseValid || current.dispatchedAt || current.requestStatus !== "requested" ||
+            current.providerEnvironment !== this.currentProviderEnvironment() || (current.providerMerchantId && current.providerMerchantId !== identity.id)) return null;
+        if (!current.providerMerchantId) {
+          await client.query("update refund_requests set provider_merchant_id=$2,updated_at=clock_timestamp() where id=$1 and provider_merchant_id is null", [current.requestId, identity.id]);
+          await this.appendRefundEvent(client, current.requestId, current.attemptId, "refund.provider_merchant_bound", "requested", {
+            merchantId: identity.id, environment: current.providerEnvironment,
+          });
+        }
+        return { ...current, providerMerchantId: identity.id };
+      });
+      if (!bound) return;
+      dispatchIntent = bound;
+    } catch (error) {
+      const reason = error instanceof ProviderError ? error.kind : "provider_identity_inquiry_failed";
+      if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
+        await this.failUnsent(dispatchIntent, reason, adminId);
+      } else {
+        await this.retryPreflight(dispatchIntent, reason, adminId);
+      }
+      return;
+    }
+
     let providerPayment;
     let providerCheckout;
     try {
-      providerPayment = await this.gateway.getPayment(claimed.chargeId);
-      providerCheckout = await this.gateway.getCheckoutSession(claimed.sessionId);
+      providerPayment = await this.gateway.getPayment(dispatchIntent.chargeId);
+      providerCheckout = await this.gateway.getCheckoutSession(dispatchIntent.sessionId);
     } catch (error) {
       const reason = error instanceof ProviderError ? error.kind : "provider_payment_inquiry_failed";
       if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
@@ -297,10 +422,10 @@ export class RefundService {
       const current = await this.findRequest(client, claimed.requestId, true);
       if (!current || current.requestStatus !== "requested" || current.leaseToken !== token || !current.leaseValid || current.providerScopeHash !== this.currentProviderScope()) return false;
       const update = await client.query(
-        `update refund_attempts set dispatched_at=clock_timestamp(),status='pending',provider_amount=$2,
+        `update refund_attempts set dispatched_at=clock_timestamp(),status='pending',provider_amount=$2,provider_fee_bearer=$5,
            reconcile_lease_until=clock_timestamp()+($4::int*interval '1 second')
          where id=$1 and status='requested' and dispatched_at is null and reconcile_lease_token=$3 and reconcile_lease_until>clock_timestamp() returning id`,
-        [current.attemptId, current.requestedAmount, token, REFUND_LEASE_SECONDS],
+        [current.attemptId, current.requestedAmount, token, REFUND_LEASE_SECONDS, process.env.BACHS_REFUND_FEE_BEARER],
       );
       if ((update.rowCount ?? 0) !== 1) return false;
       await client.query("update refund_requests set status='pending',updated_at=clock_timestamp() where id=$1", [current.requestId]);
@@ -316,9 +441,9 @@ export class RefundService {
 
     let accepted: RefundResult;
     try {
-      accepted = await this.gateway.initiateRefund({ chargeId: claimed.chargeId, amountKobo: BigInt(claimed.requestAmountKobo),
-        currency: "NGN", idempotencyKey: claimed.providerIdempotencyKey, reference: claimed.providerReference,
-        reason: claimed.reason ?? undefined, method: claimed.paymentMethod });
+      accepted = await this.gateway.initiateRefund({ chargeId: dispatchIntent.chargeId, amountKobo: BigInt(dispatchIntent.requestAmountKobo),
+        currency: "NGN", idempotencyKey: dispatchIntent.providerIdempotencyKey, reference: dispatchIntent.providerReference,
+        reason: dispatchIntent.reason ?? undefined, method: dispatchIntent.paymentMethod });
     } catch (error) {
       if (error instanceof ProviderError && ["permission", "validation", "terminal", "configuration"].includes(error.kind)) {
         await this.failAfterDefiniteRejection(claimed, error.code === "INSUFFICIENT_BALANCE" ? "bachs_insufficient_balance" : error.kind, adminId);
@@ -334,10 +459,13 @@ export class RefundService {
       const responseIdentityMatches = refundIdentityMatches(current, accepted);
       await client.query(
         `update refund_attempts set provider_refund_id=coalesce(nullif($2,''),provider_refund_id),
-           provider_amount=coalesce($3,provider_amount),refunded_amount=coalesce($4,refunded_amount),provider_fee_amount=coalesce($5,provider_fee_amount),
-           provider_fee_bearer=coalesce($6,provider_fee_bearer),failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
+           provider_amount=case when $8 then coalesce($3,provider_amount) else provider_amount end,
+           refunded_amount=case when $8 then coalesce($4,refunded_amount) else refunded_amount end,
+           provider_fee_amount=case when $8 then coalesce($5,provider_fee_amount) else provider_fee_amount end,
+           provider_fee_bearer=case when $8 then coalesce($6,provider_fee_bearer) else provider_fee_bearer end,
+           failure_code=null,reconcile_lease_token=null,reconcile_lease_until=null
          where id=$1 and reconcile_lease_token=$7`,
-        [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", accepted.requestedAmount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token],
+        [current.attemptId, responseIdentityMatches ? accepted.providerRefundId : "", accepted.requestedAmount, accepted.refundedAmount, accepted.feeAmount, accepted.feeBearer, token, responseIdentityMatches],
       );
       if (!responseIdentityMatches) await this.appendRefundEvent(client, current.requestId, current.attemptId, "provider.refund_acknowledgment_mismatch", "pending", {
         providerRefundId: accepted.providerRefundId || null, chargeId: accepted.chargeId ?? null, reference: accepted.reference ?? null,
@@ -354,15 +482,19 @@ export class RefundService {
     const refunded = parseNgnDecimal(result.refundedAmount);
     const fee = parseNgnDecimal(result.feeAmount);
     const feeBearer = result.feeBearer;
-    const successAmountMatches = feeBearer === process.env.BACHS_REFUND_FEE_BEARER && feeBearer === "org"
+    const failedHasNoPayout = result.refundedAmountPresent === undefined
+      ? result.refundedAmount == null || refunded === 0n
+      : result.refundedAmountPresent ? result.refundedAmount != null && refunded === 0n : true;
+    const expectedFeeBearer = intent.providerFeeBearer;
+    const successAmountMatches = feeBearer === expectedFeeBearer && feeBearer === "org"
       ? refunded === BigInt(intent.requestAmountKobo)
-      : feeBearer === process.env.BACHS_REFUND_FEE_BEARER && feeBearer === "customer" && fee !== null && fee <= BigInt(intent.requestAmountKobo)
+      : feeBearer === expectedFeeBearer && feeBearer === "customer" && fee !== null && fee <= BigInt(intent.requestAmountKobo)
         ? refunded === BigInt(intent.requestAmountKobo) - fee
         : false;
     let next: RefundStatus;
     let failureCode: string | null = null;
     if (result.status === "succeeded" && requested === BigInt(intent.requestAmountKobo) && successAmountMatches) next = "succeeded";
-    else if (result.status === "failed" && (result.refundedAmount == null || (refunded === 0n && result.refundedAmount !== null)) && requested === BigInt(intent.requestAmountKobo)) next = "failed";
+    else if (result.status === "failed" && failedHasNoPayout && requested === BigInt(intent.requestAmountKobo)) next = "failed";
     else if (result.status === "pending" && requested === BigInt(intent.requestAmountKobo)) next = "pending";
     else { next = "ambiguous"; failureCode = "provider_refund_amount_or_status_mismatch"; }
     await this.transaction(async (client) => {
@@ -492,9 +624,10 @@ export class RefundService {
               pa.provider_amount_paid as "collectedAmount",pa.provider_payment_method as "paymentMethod",
               coalesce(pa.provider_is_refundable,false) as "paymentRefundable",pa.confirmed_at as "paymentConfirmedAt",
               rr.amount_kobo::text as "requestAmountKobo",rr.status as "requestStatus",rr.request_hash as "requestHash",
-              rr.provider_scope_hash as "providerScopeHash",rr.reason,ra.id as "attemptId",ra.provider_reference as "providerReference",
+              rr.provider_scope_hash as "providerScopeHash",rr.provider_merchant_id as "providerMerchantId",
+              rr.provider_environment as "providerEnvironment",rr.reason,ra.id as "attemptId",ra.provider_reference as "providerReference",
               ra.provider_idempotency_key as "providerIdempotencyKey",ra.provider_refund_id as "providerRefundId",
-              ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.dispatched_at as "dispatchedAt",
+              ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.provider_fee_bearer as "providerFeeBearer",ra.dispatched_at as "dispatchedAt",
               ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
        from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id
         join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra" : ""}`,
@@ -524,13 +657,16 @@ export class RefundService {
     const key = process.env.BACHS_API_KEY;
     const feeBearer = process.env.BACHS_REFUND_FEE_BEARER;
     if (!key || (feeBearer !== "org" && feeBearer !== "customer")) throw new ServiceUnavailableException({ code: "REFUND_PROVIDER_UNAVAILABLE" });
-    const environment = process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox";
+    const environment = this.currentProviderEnvironment();
     return sha256(`bachs:${environment}:${key}:${feeBearer}`);
+  }
+
+  private currentProviderEnvironment(): "sandbox" | "production" {
+    return process.env.BACHS_ENVIRONMENT === "production" ? "production" : "sandbox";
   }
 
   private assertSameIntent(prior: RefundRecord, requestHash: string): RefundRecord {
     if (prior.requestHash !== requestHash) throw new ConflictException({ code: "IDEMPOTENCY_KEY_REUSED" });
-    if (prior.providerScopeHash !== this.currentProviderScope()) throw new ConflictException({ code: "REFUND_PROVIDER_SCOPE_CHANGED" });
     return prior;
   }
 }
@@ -568,7 +704,7 @@ function providerEvidenceMatches(intent: RefundRecord, payment: { paymentId: str
 
 function refundIdentityMatches(intent: RefundRecord, result: RefundResult): boolean {
   return result.providerRefundId.length > 0 && result.chargeId === intent.chargeId && result.reference === intent.providerReference &&
-    result.currency === "NGN";
+    (result.currency === "NGN" || (result.currency === undefined && intent.paymentCurrency === "NGN"));
 }
 
 function parsePositiveKobo(input: string): bigint {

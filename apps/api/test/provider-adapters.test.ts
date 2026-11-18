@@ -157,14 +157,30 @@ test("Bachs retries only IDEMPOTENCY_IN_PROGRESS conflicts", async () => {
   const insufficientBalance = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => response({ error_code: "INSUFFICIENT_BALANCE" }, 422));
   await assert.rejects(() => insufficientBalance.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "refund-insufficient", reference: "refund-1" }),
     (error: unknown) => error instanceof ProviderError && error.kind === "terminal" && error.code === "INSUFFICIENT_BALANCE");
+  const badRequestBalance = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => response({ error_code: "INSUFFICIENT_BALANCE" }, 400));
+  await assert.rejects(() => badRequestBalance.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "refund-insufficient-400", reference: "refund-1" }),
+    (error: unknown) => error instanceof ProviderError && error.kind === "terminal" && error.code === "INSUFFICIENT_BALANCE");
 });
 
 test("Bachs blocks NGN bank transfer refunds and requires credentials", async () => {
-  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" });
-  await assert.rejects(() => gateway.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1", method: "bank_transfer" }), ProviderError);
+  let requests = 0;
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => { requests += 1; return response({}); });
+  await assert.rejects(() => gateway.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1", method: "bank_transfer" }),
+    (error: unknown) => error instanceof ProviderError && error.kind === "validation");
+  assert.equal(requests, 0, "unsupported bank-transfer refunds are rejected before contacting Bachs");
   const forbidden = new BachsPaymentGateway({ apiKey: "sandbox-key", refundFeeBearer: "org" }, async () => response({ detail: "credential secret not for output" }, 403));
   await assert.rejects(() => forbidden.initiateRefund({ chargeId: "ch_1", currency: "NGN", idempotencyKey: "r1", reference: "r1" }), (e: unknown) => e instanceof ProviderError && e.kind === "permission" && !e.message.includes("credential"));
   await assert.rejects(() => new BachsPaymentGateway({}).getPaymentStatus("chk_1"), (e: unknown) => e instanceof ProviderError && e.kind === "configuration");
+});
+
+test("Bachs merchant inquiry returns a stable account identity", async () => {
+  const calls: string[] = [];
+  const gateway = new BachsPaymentGateway({ apiKey: "sandbox-key" }, async (input) => {
+    calls.push(String(input));
+    return response({ account: { id: "acct_sandbox_example" } });
+  });
+  assert.deepEqual(await gateway.getMerchantIdentity(), { id: "acct_sandbox_example" });
+  assert.deepEqual(calls, ["https://sandbox-api.bachs.io/v1/accounts/me"]);
 });
 
 test("Bachs refund requests carry stable idempotency and retain provider identity and fee evidence", async () => {
@@ -188,6 +204,7 @@ test("Bachs refund requests carry stable idempotency and retain provider identit
   assert.equal(created.reference, "AUR-REF-123");
   assert.equal(created.requestedAmount, "100.00");
   assert.equal(created.refundedAmount, "0.00");
+  assert.equal(created.refundedAmountPresent, true);
   assert.equal(created.currency, undefined, "the adapter does not invent a provider-reported currency");
   assert.equal(created.feeAmount, "1.00");
   assert.equal(created.feeBearer, "org");

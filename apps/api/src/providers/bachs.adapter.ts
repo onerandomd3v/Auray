@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
+import { ProviderError, type BachsCheckoutRecord, type BachsMerchantIdentity, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
 export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; refundFeeBearer?: "org" | "customer"; }
 type JsonRecord = Record<string, unknown>;
@@ -13,6 +13,14 @@ export class BachsPaymentGateway implements PaymentGateway {
   private readonly baseUrl: string;
   constructor(private readonly config: BachsConfig, private readonly request: typeof fetch = fetch) {
     this.baseUrl = config.environment === "production" ? "https://api.bachs.io" : "https://sandbox-api.bachs.io";
+  }
+
+  async getMerchantIdentity(): Promise<BachsMerchantIdentity> {
+    const response = await this.call("/v1/accounts/me", { method: "GET" });
+    const account = record(response.account) ?? response;
+    const id = string(account.id) ?? string(account.account_id) ?? string(account.organization_id);
+    if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new ProviderError("Bachs", "terminal", false);
+    return { id };
   }
 
   async initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout> {
@@ -149,14 +157,14 @@ export class BachsPaymentGateway implements PaymentGateway {
       if (!response.ok) {
         if (allowNotFound && response.status === 404) { await response.body?.cancel(); return null; }
         let errorCode: string | undefined;
-        if (response.status === 409 || response.status === 422) {
+        if ([400, 409, 422].includes(response.status)) {
           try { const body = record(await response.json()); const error = record(body?.error); errorCode = safeProviderCode(string(body?.error_code) ?? string(error?.code)); } catch { /* A malformed provider error remains classified by status. */ }
         }
         if (response.status === 409) {
           const inProgress = errorCode === "IDEMPOTENCY_IN_PROGRESS";
           throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress, errorCode);
         }
-        if (response.status === 422 && errorCode === "INSUFFICIENT_BALANCE") throw new ProviderError("Bachs", "terminal", false, errorCode);
+        if ((response.status === 400 || response.status === 422) && errorCode === "INSUFFICIENT_BALANCE") throw new ProviderError("Bachs", "terminal", false, errorCode);
         const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : writeOutcomeUnknown ? "ambiguous" : retryable ? "retryable" : "terminal", retryable);
@@ -175,6 +183,7 @@ function refundResult(value: JsonRecord): RefundResult {
     providerRefundId: string(value.refund_id) ?? "",
     status: status === "success" || status === "paid" ? "succeeded" : status === "failed" ? "failed" : status === "processing" || status === "created" ? "pending" : "unknown",
     chargeId: string(value.charge_id), reference: string(value.reference), requestedAmount, refundedAmount,
+    refundedAmountPresent: Object.prototype.hasOwnProperty.call(value, "refunded_amount"),
     amount: refundedAmount ?? requestedAmount ?? null, currency: string(value.currency),
     feeAmount: string(value.refund_fee_amount), feeBearer: string(value.fee_bearer),
   };

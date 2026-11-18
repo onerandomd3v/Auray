@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Controller, Get, Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
@@ -268,7 +268,7 @@ test("admin authentication routes require the BFF key and a session; auth respon
   assert.equal(unauthenticatedRefund.headers.get("cache-control"), "no-store");
 
   process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: randomBytes(32).toString("base64url") });
-  const unauthenticatedRefundRead = await fetch(`${base}/v1/admin/refunds/${randomBytes(16).toString("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-4$3-a$4-$5")}`, {
+  const unauthenticatedRefundRead = await fetch(`${base}/v1/admin/refunds/${randomUUID()}`, {
     headers: {
       "x-auray-bff-key-id": "current",
       "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,

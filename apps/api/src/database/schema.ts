@@ -474,6 +474,8 @@ export const refundRequests = pgTable(
     idempotencyKey: varchar("idempotency_key", { length: 160 }).notNull().unique(),
     requestHash: varchar("request_hash", { length: 64 }),
     providerScopeHash: varchar("provider_scope_hash", { length: 64 }),
+    providerMerchantId: varchar("provider_merchant_id", { length: 128 }),
+    providerEnvironment: varchar("provider_environment", { length: 16 }),
     amountKobo: amount("amount_kobo"),
     currency: varchar("currency", { length: 3 }).notNull().default("NGN"),
     status: varchar("status", { length: 24 }).notNull().default("requested"),
@@ -488,6 +490,8 @@ export const refundRequests = pgTable(
     check("refund_requests_status_check", sql`${table.status} in ('requested', 'pending', 'ambiguous', 'succeeded', 'failed', 'cancelled')`),
     check("refund_requests_hash_format", sql`${table.requestHash} is null or ${table.requestHash} ~ '^[0-9a-f]{64}$'`),
     check("refund_requests_scope_hash_format", sql`${table.providerScopeHash} is null or ${table.providerScopeHash} ~ '^[0-9a-f]{64}$'`),
+    check("refund_requests_provider_merchant_id_format", sql`${table.providerMerchantId} is null or ${table.providerMerchantId} ~ '^[A-Za-z0-9_-]{1,128}$'`),
+    check("refund_requests_provider_environment_check", sql`${table.providerEnvironment} is null or ${table.providerEnvironment} in ('sandbox','production')`),
     index("refund_requests_payment_status_idx").on(table.paymentAttemptId, table.status),
     uniqueIndex("refund_requests_one_active_per_payment_uq").on(table.paymentAttemptId)
       .where(sql`${table.status} in ('requested', 'pending', 'ambiguous', 'succeeded')`),

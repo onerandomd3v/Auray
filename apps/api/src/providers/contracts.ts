@@ -49,6 +49,7 @@ export interface BachsPaymentRecord {
   feePaidBy?: string | null;
 }
 export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
+export interface BachsMerchantIdentity { id: string; }
 export interface RefundResult {
   providerRefundId: string;
   status: "pending" | "succeeded" | "failed" | "unknown";
@@ -56,6 +57,7 @@ export interface RefundResult {
   reference?: string;
   requestedAmount?: string | null;
   refundedAmount?: string | null;
+  refundedAmountPresent?: boolean;
   amount: string | null;
   currency?: string;
   feeAmount?: string | null;
@@ -75,6 +77,7 @@ export interface NormalizedRefundEvent {
   feeBearer?: string;
 }
 export interface PaymentGateway {
+  getMerchantIdentity(): Promise<BachsMerchantIdentity>;
   initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout>;
   getCheckoutSession(providerSessionId: string): Promise<BachsCheckoutRecord>;
   getPayment(providerPaymentId: string): Promise<BachsPaymentRecord>;
