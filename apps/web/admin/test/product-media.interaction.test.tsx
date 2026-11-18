@@ -187,6 +187,27 @@ test("a list request started before upload cannot replace the uploaded image", a
   await testing.screen.findByRole("img", { name: "New linen shirt" });
 });
 
+test("an obsolete list failure after upload does not replace gallery success with a load error", async () => {
+  const initialRead = deferred<ProductMedia[]>();
+  const saved = media({ id: "uploaded-before-read-failure", url: "https://example.test/success.webp", altText: "Saved garment" });
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return initialRead.promise; },
+    async uploadProductMedia() { return saved; },
+  };
+  renderMedia(adapter);
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "Saved garment" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Upload image" }));
+  await testing.screen.findByText("Image uploaded.");
+  await testing.act(async () => {
+    initialRead.reject(new Error("Obsolete media read failure"));
+    await initialRead.promise.catch(() => undefined);
+  });
+  assert.ok(testing.screen.getByRole("img", { name: "Saved garment" }));
+  assert.equal(testing.screen.queryByText("Product images could not be loaded"), null);
+});
+
 test("alt text typed during a pending save remains as a draft after the submitted value saves", async () => {
   const pending = deferred<ProductMedia>();
   const item = media({ id: "alt-pending", altText: "Original shirt" });

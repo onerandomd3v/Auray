@@ -73,7 +73,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       if (currentRequest !== requestId.current || startingMutationVersion !== mutationVersion.current) return;
       setMedia([...result].sort((a, b) => a.position - b.position));
     } catch (error) {
-      if (currentRequest === requestId.current) setLoadError(mediaMessage(error));
+      if (currentRequest === requestId.current && startingMutationVersion === mutationVersion.current) setLoadError(mediaMessage(error));
     } finally {
       if (currentRequest === requestId.current) setLoading(false);
     }
