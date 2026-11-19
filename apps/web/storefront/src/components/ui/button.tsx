@@ -15,7 +15,7 @@ const variants: Record<ButtonVariant, string> = {
     "bg-action bg-linear-to-b from-white/14 to-black/6 text-action-text shadow-lacquer hover:bg-action-hover active:bg-action-active disabled:bg-surface-sunken disabled:bg-none disabled:text-text-subtle disabled:shadow-none",
   secondary:
     "border border-text/70 text-text hover:border-text hover:bg-text hover:text-text-inverse disabled:border-border disabled:bg-transparent disabled:text-text-subtle",
-  link: "link-draw rounded-none text-text active:scale-100 disabled:text-text-subtle",
+  link: "link-draw min-h-6 rounded-none text-text active:scale-100 disabled:text-text-subtle",
   danger: "bg-danger text-text-inverse shadow-lacquer hover:bg-[#7f1619] disabled:bg-surface-sunken disabled:text-text-subtle disabled:shadow-none",
   inverse: "bg-ivory text-wine shadow-[inset_0_1px_0_rgb(255_255_255),0_14px_30px_-16px_rgb(0_0_0/0.55)] hover:bg-surface-raised focus-visible:outline-ivory disabled:opacity-50",
   "inverse-outline":
