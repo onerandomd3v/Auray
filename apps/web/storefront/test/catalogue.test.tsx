@@ -95,7 +95,7 @@ test("variant picker starts by asking for a size and marks sold-out sizes", () =
   const html = renderToStaticMarkup(<VariantPicker product={p} />);
   assert.match(html, /<legend[^>]*>Size · Olive<\/legend>/);
   assert.match(html, /id="size-M"[^>]*disabled=""/);
-  assert.match(html, /role="status"[^>]*>Select a size\.</);
+  assert.match(html, /role="status"[^>]*><span>Select a size\.<\/span>/);
   assert.match(html, />Select a size<\/button>/);
   assert.match(html, /From.*₦10,000/);
   assert.doesNotMatch(html, /id="size-S"[^>]*checked=""/);
