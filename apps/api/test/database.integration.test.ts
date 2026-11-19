@@ -1250,7 +1250,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "insert into orders (checkout_attempt_id, order_reference, customer_name, customer_email, customer_phone, delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at) values ($1, 'TEST-ORDER-1', 'Test buyer', 'buyer@example.invalid', '+2340000000000', '{}'::jsonb, 2500, $2, 'test policy', now()) returning id",
     [checkoutRows[0]!.id, policyId],
   );
-  await pool.query("insert into admin_users(id,email,password_hash) values(1,'fulfilment-owner@example.test','test-hash')");
   const fulfilment = new FulfilmentService(pool);
   await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
