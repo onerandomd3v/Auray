@@ -1254,6 +1254,22 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
     "unpaid orders cannot enter fulfilment");
+  await pool.query(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+    values($1,'fulfilment-authoritative-payment','bachs','succeeded',2500,'25.00','25.00','NGN','decimal_ngn','verified-reference','verified-session',clock_timestamp())`, [orderRows[0]!.id]);
+  await pool.query("update orders set order_status='on_hold' where id=$1", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "ORDER_PAYMENT_NOT_VERIFIED",
+    "a succeeded attempt cannot bypass the on_hold order safeguard");
+  await pool.query("update orders set order_status='cancelled' where id=$1", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "ORDER_PAYMENT_NOT_VERIFIED",
+    "a succeeded attempt cannot bypass the cancelled order safeguard");
+  await pool.query("update orders set order_status='paid' where id=$1", [orderRows[0]!.id]);
+  await pool.query("update payment_attempts set status='disputed' where order_id=$1 and provider='bachs'", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "ORDER_PAYMENT_NOT_VERIFIED",
+    "disputed Bachs attempts cannot authorize fulfilment");
+  await pool.query("update payment_attempts set status='succeeded' where order_id=$1 and provider='bachs'", [orderRows[0]!.id]);
   const firstQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 125000, notes: "Courier" }, 1);
   const secondQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 150000 }, 1);
   assert.equal((await pool.query("select status from delivery_quotes where id=$1", [firstQuote.id])).rows[0]!.status, "superseded");
@@ -1264,9 +1280,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(duplicatePayment.unchanged, true);
   assert.equal(Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count), eventCountBeforeDuplicate,
     "replaying a manual delivery observation does not duplicate its append-only event");
-  await pool.query(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
-    values($1,'fulfilment-authoritative-payment','bachs','succeeded',2500,'25.00','25.00','NGN','decimal_ngn','verified-reference','verified-session',clock_timestamp())`, [orderRows[0]!.id]);
-  await pool.query("update orders set order_status='paid' where id=$1", [orderRows[0]!.id]);
   const transitions = await Promise.all([
     fulfilment.transition("TEST-ORDER-1", "processing", 1),
     fulfilment.transition("TEST-ORDER-1", "processing", 1),
