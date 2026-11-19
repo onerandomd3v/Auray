@@ -9,13 +9,21 @@ import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { DataTable } from "../components/data-table";
 import { TextareaField } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
-import { isPolicyConflict, policyApiErrorMessage } from "./errors";
+import { createPolicyOperationGuard, type PolicyOperationKind, type PolicyOperationLease } from "./operation-guard";
+import { isPolicyConflict, policyApiErrorMessage, PolicyError } from "./errors";
 import { PolicyMarkdownPreview } from "./policy-markdown-preview";
 import { usePolicyAdapter } from "./use-policy-adapter";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "./types";
 
 const maximumPolicyLength = 100_000;
 type ShellComponent = ComponentType<{ children: ReactNode }>;
+type PublicationReview = Readonly<{
+  draftRevision: number;
+  draftContent: string;
+  activeVersionId: string;
+  activeVersion: number;
+}>;
+type QueuedWorkspaceRefresh = Readonly<{ adapter: PolicyAdapter; replaceEditor: boolean }>;
 
 export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminShell, isMock: providedMock }: {
   adapter?: PolicyAdapter;
@@ -29,6 +37,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [draftContent, setDraftContent] = useState("");
+  const draftContentRef = useRef("");
   const [current, setCurrent] = useState<PublishedPolicy | null>(null);
   const [savedPreview, setSavedPreview] = useState<PolicyDraft | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
@@ -37,12 +46,12 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   const [saveError, setSaveError] = useState<unknown>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [activeOperation, setActiveOperation] = useState<PolicyOperationKind | null>(null);
   const [draftNeedsReload, setDraftNeedsReload] = useState(false);
   const [conflictError, setConflictError] = useState<unknown>(null);
   const [confirmReloadOpen, setConfirmReloadOpen] = useState(false);
   const [publishDialogOpen, setPublishDialogOpen] = useState(false);
-  const [publishing, setPublishing] = useState(false);
+  const [publicationReview, setPublicationReview] = useState<PublicationReview | null>(null);
   const [publishError, setPublishError] = useState<unknown>(null);
   const [publishedSuccess, setPublishedSuccess] = useState<number | null>(null);
   const [postPublishRefreshError, setPostPublishRefreshError] = useState(false);
@@ -57,74 +66,147 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   const workspaceSequence = useRef(0);
   const historySequence = useRef(0);
   const detailSequence = useRef(0);
-  const saveLock = useRef(false);
-  const publishLock = useRef(false);
+  const operationGuard = useRef<ReturnType<typeof createPolicyOperationGuard> | null>(null);
+  operationGuard.current ??= createPolicyOperationGuard();
+  const activeOperationRef = useRef<{ lease: PolicyOperationLease; adapter: PolicyAdapter | null; promise?: Promise<void> } | null>(null);
+  const adapterRef = useRef(adapter);
+  adapterRef.current = adapter;
+  const queuedWorkspaceRefresh = useRef<QueuedWorkspaceRefresh | null>(null);
+  const loadWorkspaceRef = useRef<(replaceEditor?: boolean) => Promise<void>>(() => Promise.resolve());
 
-  const loadWorkspace = useCallback(async (replaceEditor = true) => {
-    if (!adapter) return;
-    const requestId = ++workspaceSequence.current;
+  function beginOperation(kind: PolicyOperationKind, requestAdapter: PolicyAdapter | null = adapter): PolicyOperationLease | null {
+    const lease = operationGuard.current?.begin(kind) ?? null;
+    if (!lease) return null;
+    activeOperationRef.current = { lease, adapter: requestAdapter };
+    setActiveOperation(kind);
+    return lease;
+  }
+
+  function finishOperation(lease: PolicyOperationLease) {
+    const active = activeOperationRef.current;
+    if (active?.lease.id !== lease.id || !operationGuard.current?.finish(lease)) return;
+    activeOperationRef.current = null;
+    setActiveOperation(null);
+    const queued = queuedWorkspaceRefresh.current;
+    queuedWorkspaceRefresh.current = null;
+    if (queued && adapterRef.current === queued.adapter) {
+      queueMicrotask(() => {
+        if (adapterRef.current === queued.adapter) void loadWorkspaceRef.current(queued.replaceEditor);
+      });
+    }
+  }
+
+  const readWorkspace = useCallback(async (
+    requestAdapter: PolicyAdapter,
+    replaceEditor: boolean,
+    requestId: number,
+    afterPublish = false,
+  ) => {
+    const isCurrentRequest = () => requestId === workspaceSequence.current && adapterRef.current === requestAdapter;
     historySequence.current += 1;
+    setHistoryLoading(false);
+    setHistoryError(null);
+    detailSequence.current += 1;
+    setSelectedVersionLoading(false);
     setWorkspaceLoading(true);
     setWorkspaceError(null);
     setConflictError(null);
-    setHistoryError(null);
     try {
       const [nextDraft, nextCurrent, nextHistory] = await Promise.all([
-        adapter.getDraft(),
-        adapter.getCurrent(),
-        adapter.listHistory(),
+        requestAdapter.getDraft(),
+        requestAdapter.getCurrent(),
+        requestAdapter.listHistory(),
       ]);
-      const nextPreview = nextDraft ? await adapter.getDraftPreview() : null;
-      if (requestId !== workspaceSequence.current) return;
+      const nextPreview = nextDraft ? await requestAdapter.getDraftPreview() : null;
+      if (nextDraft && nextPreview && (nextPreview.revision !== nextDraft.revision || nextPreview.content !== nextDraft.content)) {
+        throw new PolicyError("The saved draft preview no longer matches the draft revision.", "POLICY_PREVIEW_STALE", 409);
+      }
+      if (!isCurrentRequest()) return;
       setDraft(nextDraft);
       setSavedPreview(nextPreview);
-      if (replaceEditor) setDraftContent(nextDraft?.content ?? "");
+      if (replaceEditor) {
+        const content = nextDraft?.content ?? "";
+        draftContentRef.current = content;
+        setDraftContent(content);
+      }
       setCurrent(nextCurrent);
       setHistory([...nextHistory]);
       setHistoryHasMore(nextHistory.length >= 50);
       setDraftNeedsReload(false);
-      setPostPublishRefreshError(false);
-      setPublishedSuccess(null);
+      if (!afterPublish) {
+        setPostPublishRefreshError(false);
+        setPublishedSuccess(null);
+      }
     } catch (error) {
-      if (requestId !== workspaceSequence.current) return;
-      setWorkspaceError(error);
+      if (!isCurrentRequest()) return;
+      if (afterPublish) setPostPublishRefreshError(true);
+      else setWorkspaceError(error);
     } finally {
-      if (requestId === workspaceSequence.current) setWorkspaceLoading(false);
+      if (isCurrentRequest()) setWorkspaceLoading(false);
     }
-  }, [adapter]);
+  }, []);
+
+  const loadWorkspace = useCallback((replaceEditor = true): Promise<void> => {
+    if (!adapter) return Promise.resolve();
+    const active = activeOperationRef.current;
+    if (active) {
+      if (active.lease.kind === "refresh" && active.adapter === adapter && active.promise) return active.promise;
+      queuedWorkspaceRefresh.current = { adapter, replaceEditor };
+      if (active.lease.kind === "refresh" && active.adapter !== adapter) {
+        workspaceSequence.current += 1;
+        setWorkspaceLoading(true);
+      }
+      return active.promise ?? Promise.resolve();
+    }
+
+    const lease = beginOperation("refresh", adapter);
+    if (!lease) return Promise.resolve();
+    const requestId = ++workspaceSequence.current;
+    const promise = readWorkspace(adapter, replaceEditor, requestId).finally(() => finishOperation(lease));
+    const current = activeOperationRef.current;
+    if (current?.lease.id === lease.id) current.promise = promise;
+    return promise;
+  }, [adapter, readWorkspace]);
+  loadWorkspaceRef.current = loadWorkspace;
 
   useEffect(() => {
     if (adapter) void loadWorkspace(true);
-    return () => { workspaceSequence.current += 1; historySequence.current += 1; detailSequence.current += 1; };
   }, [adapter, loadWorkspace, workspaceAttempt]);
 
+  const saving = activeOperation === "save";
+  const publishing = activeOperation === "publish";
+  const operationBusy = activeOperation !== null;
   const dirty = draftContent !== (draft?.content ?? "");
   const sameAsCurrent = Boolean(current && draft && draft.content === current.content);
 
   async function saveDraft(event?: Pick<FormEvent<HTMLFormElement>, "preventDefault">) {
     event?.preventDefault();
-    if (!adapter || saveLock.current || saving || draftNeedsReload) return;
-    const invalid = validatePolicyContent(draftContent);
+    if (!adapter || operationBusy || draftNeedsReload || publishDialogOpen) return;
+    const submittedContent = draftContentRef.current;
+    const invalid = validatePolicyContent(submittedContent);
     setValidationError(invalid);
     if (invalid) return;
-    saveLock.current = true;
-    setSaving(true);
+    const lease = beginOperation("save", adapter);
+    if (!lease) return;
+    const expectedRevision = draft?.revision ?? null;
     setSaveError(null);
     setSaveSuccess(false);
     setConflictError(null);
     try {
-      const saved = await adapter.saveDraft(draftContent, draft?.revision ?? null);
+      const saved = await adapter.saveDraft(submittedContent, expectedRevision);
       setDraft(saved);
       setSavedPreview(saved);
-      setDraftContent(saved.content);
+      if (draftContentRef.current === submittedContent) {
+        draftContentRef.current = saved.content;
+        setDraftContent(saved.content);
+      }
       setSaveSuccess(true);
       setDraftNeedsReload(false);
     } catch (error) {
       setSaveError(error);
       if (isPolicyConflict(error)) setConflictError(error);
     } finally {
-      saveLock.current = false;
-      setSaving(false);
+      finishOperation(lease);
     }
   }
 
@@ -168,48 +250,65 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     }
   }
 
+  function reviewPublication() {
+    if (!adapter || operationBusy || !draft || !current || dirty || draftContentRef.current !== draft.content || draftNeedsReload) return;
+    setPublicationReview({
+      draftRevision: draft.revision,
+      draftContent: draft.content,
+      activeVersionId: current.versionId,
+      activeVersion: current.version,
+    });
+    setPublishError(null);
+    setPublishDialogOpen(true);
+  }
+
+  function closePublicationReview() {
+    if (publishing) return;
+    setPublishDialogOpen(false);
+    setPublicationReview(null);
+    setPublishError(null);
+  }
+
   async function publishDraft() {
-    if (!adapter || publishLock.current || publishing || !draft || !current || dirty || draftNeedsReload) return;
-    publishLock.current = true;
-    setPublishing(true);
+    const reviewed = publicationReview;
+    if (!adapter || !reviewed || operationBusy || !draft || !current || draftNeedsReload) return;
+    if (draft.revision !== reviewed.draftRevision || draft.content !== reviewed.draftContent ||
+        draftContentRef.current !== reviewed.draftContent || current.versionId !== reviewed.activeVersionId || dirty) {
+      const staleReview = new PolicyError("The policy changed after this publication was reviewed.", "POLICY_REVIEW_STALE", 409);
+      setPublishError(staleReview);
+      setConflictError(staleReview);
+      return;
+    }
+    const lease = beginOperation("publish", adapter);
+    if (!lease) return;
+    const requestId = ++workspaceSequence.current;
+    historySequence.current += 1;
+    setHistoryLoading(false);
+    setHistoryError(null);
+    detailSequence.current += 1;
+    setSelectedVersionLoading(false);
     setPublishError(null);
     setConflictError(null);
     try {
       const published = await adapter.publish({
-        expectedRevision: draft.revision,
-        expectedActiveVersionId: current.versionId,
+        expectedRevision: reviewed.draftRevision,
+        expectedActiveVersionId: reviewed.activeVersionId,
         confirm: true,
       });
       setCurrent(published);
       setHistory((rows) => rows.some((row) => row.versionId === published.versionId) ? rows : [published, ...rows]);
       setPublishedSuccess(published.version);
       setPublishDialogOpen(false);
+      setPublicationReview(null);
       setPublishError(null);
       setDraftNeedsReload(true);
       setPostPublishRefreshError(false);
-      try {
-        const [freshDraft, freshCurrent, freshHistory] = await Promise.all([
-          adapter.getDraft(),
-          adapter.getCurrent(),
-          adapter.listHistory(),
-        ]);
-        const freshPreview = freshDraft ? await adapter.getDraftPreview() : null;
-        setDraft(freshDraft);
-        setDraftContent(freshDraft?.content ?? "");
-        setSavedPreview(freshPreview);
-        setCurrent(freshCurrent);
-        setHistory([...freshHistory]);
-        setHistoryHasMore(freshHistory.length >= 50);
-        setDraftNeedsReload(false);
-      } catch {
-        setPostPublishRefreshError(true);
-      }
+      await readWorkspace(adapter, true, requestId, true);
     } catch (error) {
       setPublishError(error);
       if (isPolicyConflict(error)) setConflictError(error);
     } finally {
-      publishLock.current = false;
-      setPublishing(false);
+      finishOperation(lease);
     }
   }
 
@@ -223,7 +322,10 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   }
 
   function changeDraftContent(value: string) {
-    setDraftContent(value.slice(0, maximumPolicyLength + 1));
+    if (operationGuard.current?.current() || publishDialogOpen) return;
+    const content = value.slice(0, maximumPolicyLength + 1);
+    draftContentRef.current = content;
+    setDraftContent(content);
     setValidationError(null);
     setSaveError(null);
     setSaveSuccess(false);
@@ -239,19 +341,19 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     {!providedAdapter && integration.isLoading && <LoadingSkeleton label="Connecting policy management" />}
     {providedAdapter && workspaceLoading && <LoadingSkeleton label="Loading policy management" />}
     {adapter && workspaceLoading && !providedAdapter && <LoadingSkeleton label="Loading policy management" />}
-    {adapter && !workspaceLoading && workspaceError !== null && <Alert title="Policy data could not be loaded" action={<Button variant="quiet" onClick={retryWorkspace}>Try again</Button>}>
+    {adapter && !workspaceLoading && workspaceError !== null && <Alert title="Policy data could not be loaded" action={<Button variant="quiet" disabled={operationBusy} onClick={retryWorkspace}>Try again</Button>}>
       {policyApiErrorMessage(workspaceError, "load")}
     </Alert>}
 
     {adapter && !workspaceLoading && workspaceError === null && <>
-      {conflictError !== null && <Alert title="Policy changed in another session" action={<Button variant="quiet" onClick={reloadAfterConflict}>Load latest data</Button>}>
+      {conflictError !== null && <Alert title="Policy changed in another session" action={<Button variant="quiet" disabled={operationBusy} onClick={reloadAfterConflict}>Load latest data</Button>}>
         {policyApiErrorMessage(conflictError, "save")}
         {dirty && <p className="mb-0 mt-2">Your unsaved text is preserved. Loading the latest draft will replace it.</p>}
       </Alert>}
       {publishedSuccess !== null && <Alert tone="success" title={`Version ${publishedSuccess} published`}>
         This version is now active for future checkouts. Existing orders keep the version they accepted.
       </Alert>}
-      {postPublishRefreshError && <Alert title="Published, but the workspace needs refreshing" action={<Button variant="quiet" onClick={retryWorkspace}>Reload policy data</Button>}>
+      {postPublishRefreshError && <Alert title="Published, but the workspace needs refreshing" action={<Button variant="quiet" disabled={operationBusy} onClick={retryWorkspace}>Reload policy data</Button>}>
         Version {publishedSuccess ?? "published"} is active. The draft and history could not be refreshed, so editing and publishing are paused until the latest data loads.
       </Alert>}
 
@@ -273,7 +375,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
               error={validationError ?? undefined}
               value={draftContent}
               onChange={(event) => changeDraftContent(event.target.value)}
-              disabled={saving || draftNeedsReload}
+              disabled={operationBusy || publishDialogOpen || draftNeedsReload}
               rows={18}
               maxLength={maximumPolicyLength + 1}
               spellCheck
@@ -281,15 +383,15 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             <p className="mt-1 text-right text-caption text-text-muted" aria-live="polite">{draftContent.length.toLocaleString()} / {maximumPolicyLength.toLocaleString()} characters</p>
             {!draft && <p className="mt-2 text-caption text-text-muted">The current published version is not copied into a new draft. Start with the complete policy text you want to save.</p>}
             <div className="mt-4 flex flex-wrap items-center gap-3 max-sm:flex-col max-sm:items-stretch">
-              <Button type="submit" disabled={saving || !dirty || draftNeedsReload} aria-busy={saving}>
+              <Button type="submit" disabled={operationBusy || publishDialogOpen || !dirty || draftNeedsReload} aria-busy={saving}>
                 {saving ? "Saving…" : draft ? "Save draft" : "Create draft"}
               </Button>
-              <Button variant="secondary" disabled={!dirty || saving || draftNeedsReload} onClick={() => { setDraftContent(draft?.content ?? ""); setValidationError(null); setSaveError(null); setConflictError(null); }}>
+              <Button variant="secondary" disabled={!dirty || operationBusy || publishDialogOpen || draftNeedsReload} onClick={() => { const content = draft?.content ?? ""; draftContentRef.current = content; setDraftContent(content); setValidationError(null); setSaveError(null); setConflictError(null); }}>
                 Discard edits
               </Button>
             </div>
           </form>
-          {saveError !== null && <Alert title="Draft could not be saved" action={<Button variant="quiet" disabled={saving} onClick={() => { setSaveError(null); void saveDraft(); }}>Try saving again</Button>}>
+          {saveError !== null && <Alert title="Draft could not be saved" action={<Button variant="quiet" disabled={operationBusy || publishDialogOpen} onClick={() => { setSaveError(null); void saveDraft(); }}>Try saving again</Button>}>
             {policyApiErrorMessage(saveError, "save")}
           </Alert>}
           {saveSuccess && <Alert tone="success" title="Draft saved">Revision {draft?.revision} is saved and ready to preview.</Alert>}
@@ -309,7 +411,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             {dirty && <p className="text-caption text-warning">Save your edits before publishing.</p>}
             {sameAsCurrent && <p className="text-caption text-text-muted">The saved draft matches the active version, so there is nothing new to publish.</p>}
             {draftNeedsReload && <p className="text-caption text-warning">Reload the updated draft revision before making further changes.</p>}
-            <Button disabled={!draft || !current || dirty || saving || publishing || draftNeedsReload || sameAsCurrent} onClick={() => { setPublishError(null); setPublishDialogOpen(true); }}>
+            <Button disabled={!draft || !current || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>
               Review publication
             </Button>
           </section>
@@ -346,10 +448,10 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             <td data-label="Policy" className="flex justify-end py-1.5 md:table-cell md:px-3 md:py-3 md:text-right"><Button variant="quiet" className="min-h-11 px-2" aria-label={`View published version ${version.version}`} onClick={() => void showVersion(version.versionId)}>View read-only version</Button></td>
           </tr>)}</tbody>
         </DataTable>}
-        {historyError !== null && <Alert title="Published history could not be loaded" action={<Button variant="quiet" disabled={historyLoading} onClick={() => void loadMoreHistory(true)}>Try again</Button>}>
+        {historyError !== null && <Alert title="Published history could not be loaded" action={<Button variant="quiet" disabled={historyLoading || operationBusy} onClick={() => void loadMoreHistory(true)}>Try again</Button>}>
           {policyApiErrorMessage(historyError, "history")}
         </Alert>}
-        {historyHasMore && <div className="flex justify-center py-5"><Button variant="secondary" disabled={historyLoading || historyError !== null} aria-busy={historyLoading} onClick={() => void loadMoreHistory()}>{historyLoading ? "Loading older versions…" : "Load older versions"}</Button></div>}
+        {historyHasMore && <div className="flex justify-center py-5"><Button variant="secondary" disabled={historyLoading || historyError !== null || operationBusy} aria-busy={historyLoading} onClick={() => void loadMoreHistory()}>{historyLoading ? "Loading older versions…" : "Load older versions"}</Button></div>}
         {selectedVersionLoading && <LoadingSkeleton label="Loading published policy version" />}
         {selectedVersionError !== null && <Alert title="Published version could not be opened" action={<Button variant="quiet" onClick={() => { if (selectedVersionId) void showVersion(selectedVersionId); }}>Try again</Button>}>
           {policyApiErrorMessage(selectedVersionError, "history")}
@@ -367,18 +469,18 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     <ConfirmationDialog
       open={publishDialogOpen}
       title="Publish this policy version?"
-      description="This saved draft becomes the active Business Policy for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."
+      description="This exact saved draft becomes the active Business Policy for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."
       confirmLabel="Publish version"
       cancelLabel="Continue editing"
       pending={publishing}
-      onCancel={() => { setPublishDialogOpen(false); setPublishError(null); }}
+      onCancel={closePublicationReview}
       onConfirm={() => void publishDraft()}
     >
       {publishError !== null && <div className="mt-4"><Alert title={isPolicyConflict(publishError) ? "Policy changed before publication" : "Publication failed"}>
         {policyApiErrorMessage(publishError, "publish")}
       </Alert></div>}
-      {draft && current && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing draft revision {draft.revision} against active version {current.version}. The server will verify both preconditions again.</p>}
-      {draft && <div className="mt-4 max-h-52 overflow-y-auto border border-border bg-surface-raised p-4" aria-label="Policy text to publish"><PolicyMarkdownPreview content={draft.content} /></div>}
+      {publicationReview && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing reviewed draft revision {publicationReview.draftRevision} against active version {publicationReview.activeVersion}. The server will verify both preconditions again.</p>}
+      {publicationReview && <div className="mt-4 max-h-52 overflow-y-auto border border-border bg-surface-raised p-4" aria-label="Policy text to publish"><PolicyMarkdownPreview content={publicationReview.draftContent} /></div>}
     </ConfirmationDialog>
 
     <ConfirmationDialog
