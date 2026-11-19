@@ -385,7 +385,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(JSON.stringify(allPages).includes("Private street 1"), false, "the owner list excludes delivery addresses");
       assert.equal(JSON.stringify(allPages).includes(`provider-ref-${suffix}`), false, "the owner list excludes provider references");
 
-      for (const [label, expected] of [["pending", "pending"], ["paid", "paid"], ["partial", "partially_refunded"], ["refunded", "refunded"], ["refund-pending", "refund_pending"]] as const) {
+      for (const expected of ["pending", "paid", "partially_refunded", "refunded", "refund_pending"] as const) {
         const statusPage = await service.list({ q: referencePrefix, productPaymentStatus: expected, page: 1, pageSize: 10 });
         assert.equal(statusPage.total, expected === "paid" ? 2 : 1);
         assert.ok(statusPage.data.every((order) => order.productPaymentStatus === expected));
