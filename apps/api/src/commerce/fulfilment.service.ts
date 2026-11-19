@@ -56,14 +56,24 @@ export class FulfilmentService {
       fulfilment_status as "fulfilmentStatus",product_total_kobo::text as "productTotalKobo",to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt"
       from orders where order_reference=$1`, [reference]);
     const row = order.rows[0]; if (!row) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
-    const [payment, quote, event] = await Promise.all([
+    const [payment, delivery] = await Promise.all([
       this.db().query(`select status from payment_attempts where order_id=$1 and provider='bachs' order by created_at desc,id desc limit 1`, [row.id]),
-      this.db().query(`select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt" from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1`, [row.id]),
-      this.db().query(`select status,quote_id as "quoteId",notes,recorded_by as "recordedBy",recorded_at as "recordedAt" from delivery_payment_events where order_id=$1 order by recorded_at desc,id desc limit 1`, [row.id]),
+      this.db().query<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }>(`with latest_quote as (
+          select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"
+          from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1
+        ), active_quote as (
+          select id from delivery_quotes where order_id=$1 and status in ('quoted','accepted') order by quoted_at desc,id desc limit 1
+        ), latest_event as (
+          select dpe.id,dpe.status,dpe.quote_id as "quoteId",dpe.notes,dpe.recorded_by as "recordedBy",dpe.recorded_at as "recordedAt"
+          from delivery_payment_events dpe where dpe.order_id=$1 and (
+            dpe.quote_id=(select id from active_quote)
+            or (dpe.quote_id is null and not exists(select 1 from delivery_quotes q where q.order_id=$1))
+          ) order by dpe.recorded_at desc,dpe.id desc limit 1
+        ) select (select row_to_json(q) from latest_quote q) as quote, (select row_to_json(e) from latest_event e) as event`, [row.id]),
     ]);
     return { orderReference: row.orderReference, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
       productPaymentStatus: payment.rows[0]?.status ?? "created", productTotal: { amountKobo: Number(row.productTotalKobo), currency: "NGN" },
-      latestDeliveryQuote: quote.rows[0] ?? null, latestDeliveryPayment: event.rows[0] ?? null, version: row.updatedAt };
+      latestDeliveryQuote: delivery.rows[0]?.quote ?? null, latestDeliveryPayment: delivery.rows[0]?.event ?? null, version: row.updatedAt };
   }
   async history(reference: string) {
     const result = await this.db().query(`select id,actor_admin_id as "actorAdminId",action,entity_type as "entityType",details,occurred_at as "occurredAt"
@@ -134,12 +144,14 @@ export class FulfilmentService {
     return this.transaction(async client => {
       const order = await this.lockOrder(client, reference);
       const quoteId = input.quoteId?.toLowerCase() ?? null;
+      const quoteHistory = await client.query<{ exists: boolean }>("select exists(select 1 from delivery_quotes where order_id=$1) as exists", [order.id]);
+      if (!quoteId && quoteHistory.rows[0]?.exists) throw new ConflictException({ code: "DELIVERY_PAYMENT_QUOTE_REQUIRED" });
       if (quoteId) {
         const quote = await client.query<{ id: string; status: string }>("select id,status from delivery_quotes where id=$1 and order_id=$2 for share", [quoteId, order.id]);
         if (!quote.rows[0]) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_ORDER_MISMATCH" });
         if (["paid","refunded"].includes(input.status) && quote.rows[0].status !== "accepted") throw new ConflictException({ code: "DELIVERY_QUOTE_NOT_ACCEPTED" });
       }
-      const prior = await client.query<{ id: string; status: DeliveryPaymentStatus; quoteId: string | null }>("select id,status,quote_id as \"quoteId\" from delivery_payment_events where order_id=$1 order by recorded_at desc,id desc limit 1 for update", [order.id]);
+      const prior = await client.query<{ id: string; status: DeliveryPaymentStatus; quoteId: string | null }>("select id,status,quote_id as \"quoteId\" from delivery_payment_events where order_id=$1 and quote_id is not distinct from $2::uuid order by recorded_at desc,id desc limit 1 for update", [order.id, quoteId]);
       const previous = prior.rows[0];
       if (previous?.status === input.status && previous.quoteId === quoteId) return { id: previous.id, status: input.status, unchanged: true };
       if (!isDeliveryPaymentTransition(previous?.status ?? null, input.status)) throw new ConflictException({ code: "DELIVERY_PAYMENT_TRANSITION_INVALID", currentStatus: previous?.status ?? null });

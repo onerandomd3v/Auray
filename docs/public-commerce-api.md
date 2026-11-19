@@ -39,7 +39,7 @@ If Bachs payment initiation is unavailable, the result must not claim success or
 - `orderStatus`: `pending_payment | paid | on_hold | cancelled | completed` (order lifecycle; `completed` is not a substitute for fulfilment).
 - `productPayment.status`: `created | pending | succeeded | failed | cancelled | disputed | underpaid | on_hold`. Only an authoritative verified Bachs confirmation with matching reference, exact provider-side amount and currency can produce `succeeded`; browser return never does. The API may normalize provider-specific outcomes, but does not expose provider metadata.
 - `fulfilmentStatus`: `unfulfilled | processing | dispatched | delivered | returned`.
-- `deliveryPayment`: nullable; when present, `status` is `unpaid | paid | waived | refunded`. This is manually recorded by staff for offline delivery payment. No public route collects or initiates it.
+- `deliveryPayment`: nullable; when present, `status` is `unpaid | paid | waived | refunded`. This is manually recorded by staff for offline delivery payment. It reflects only the current quoted/accepted quote's events; older quote records do not carry forward. An unlinked event is exposed only before any quote history exists. No public route collects or initiates it.
 
 These fields are intentionally independent. A delivery quote or delivery-payment status never changes product payment, and product payment does not imply dispatch/delivery.
 

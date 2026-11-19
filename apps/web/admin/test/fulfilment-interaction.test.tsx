@@ -131,7 +131,7 @@ test("delivery quote amount is validated as NGN and confirmation protects creati
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
-test("accepted quote can be linked to a manually recorded delivery payment without product-payment writes", async () => {
+test("accepted current quote scopes manually recorded delivery payment without product-payment writes", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = provideCsrfCookie();
   let currentQuote = { ...quote, status: "quoted" };
@@ -160,10 +160,9 @@ test("accepted quote can be linked to a manually recorded delivery payment witho
     assert.equal(parentRefreshes, 1, "accepting a quote refreshes the parent order summary");
 
     testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
-    testing.fireEvent.change(testing.screen.getByLabelText("Accepted quote"), { target: { value: quoteId } });
     testing.fireEvent.change(testing.screen.getByLabelText("Notes (optional)", { selector: "input" }), { target: { value: "Cash received" } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
-    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Accepted quote 00000000-0000-4000-8000-000000000001 for ₦2,500\.00 will receive a manual Paid observation/);
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Current quote 00000000-0000-4000-8000-000000000001 for ₦2,500\.00 will receive a manual Paid observation/);
     const confirm = testing.screen.getByRole("button", { name: "Record status" });
     testing.fireEvent.click(confirm);
     testing.fireEvent.click(confirm);
@@ -172,6 +171,37 @@ test("accepted quote can be linked to a manually recorded delivery payment witho
     assert.equal(writes.filter((entry) => entry.method === "POST").length, 1);
     assert.equal(writes.find((entry) => entry.method === "POST")?.body?.quoteId, quoteId);
     assert.equal(writes.some((entry) => entry.url.includes("payment-attempt") || entry.url.endsWith("/payment")), false);
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("unlinked delivery payment is available only before quote history exists", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let latestPayment: Record<string, unknown> | null = null;
+  const writes: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if ((init.method ?? "GET") === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      writes.push(body);
+      latestPayment = { id: "payment-unlinked", status: body.status, quoteId: null, recordedAt: "2026-11-19T10:03:00.000Z" };
+      return response(latestPayment);
+    }
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryPayment: latestPayment });
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByLabelText("Record status");
+    testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /unlinked pre-quote delivery payment record/);
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record status" }));
+    await testing.waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(writes[0]?.quoteId, null);
+    await testing.screen.findByText("Latest recorded status: Paid");
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
@@ -304,10 +334,11 @@ test("a refresh cannot overlap an in-flight mutation", async () => {
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
-test("stale selected quote IDs are cleared when a refresh changes accepted quotes", async () => {
+test("a replacement quote starts its own payment history after refresh", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = provideCsrfCookie();
   const accepted = { ...quote, status: "accepted" as const };
+  const replacement = { ...quote, id: "00000000-0000-4000-8000-000000000002", status: "quoted" as const };
   let refresh = false;
   const writes: Array<Record<string, unknown>> = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -315,7 +346,7 @@ test("stale selected quote IDs are cleared when a refresh changes accepted quote
     const method = (init.method ?? "GET").toUpperCase();
     if (method === "POST") { writes.push(JSON.parse(String(init.body)) as Record<string, unknown>); return response({ id: "payment-1" }); }
     if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryPayment: null });
-    if (url.endsWith("/delivery-quotes")) return response(refresh ? [{ ...accepted, status: "superseded" }] : [accepted]);
+    if (url.endsWith("/delivery-quotes")) return response(refresh ? [replacement, { ...accepted, status: "superseded" }] : [accepted]);
     if (url.endsWith("/fulfilment/history")) return response([]);
     throw new Error(`Unexpected request ${method} ${url}`);
   };
@@ -323,15 +354,15 @@ test("stale selected quote IDs are cleared when a refresh changes accepted quote
     testing.render(<FulfilmentPanel order={order()} />);
     await testing.screen.findByLabelText("Record status");
     testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
-    await testing.screen.findByLabelText("Accepted quote");
-    testing.fireEvent.change(testing.screen.getByLabelText("Accepted quote"), { target: { value: quoteId } });
     refresh = true;
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Refresh" }));
-    await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Accepted quote") as HTMLSelectElement).value, ""));
+    await testing.screen.findByText("Latest recorded status: Unpaid");
+    assert.deepEqual(Array.from((testing.screen.getByLabelText("Record status") as HTMLSelectElement).options).map((option) => option.value), ["unpaid", "waived"], "a quoted replacement cannot be recorded paid before acceptance");
+    testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "unpaid" } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record status" }));
     await testing.waitFor(() => assert.equal(writes.length, 1));
-    assert.equal(writes[0]?.quoteId, null, "the superseded quote ID is not submitted");
+    assert.equal(writes[0]?.quoteId, replacement.id, "the replacement quote ID scopes the event");
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
@@ -349,7 +380,7 @@ test("replacement quotes do not inherit a delivery payment recorded against a su
   try {
     testing.render(<FulfilmentPanel order={order()} />);
     await testing.screen.findByText("Latest recorded status: Unpaid");
-    assert.ok(testing.screen.getByText(/previous payment record belongs to a different quote/i));
+    assert.ok(testing.screen.getByText(/previous payment record is outside the current quote/i));
     assert.ok(testing.screen.getByRole("button", { name: "Record delivery status" }));
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
