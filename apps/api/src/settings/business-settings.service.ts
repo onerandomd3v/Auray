@@ -35,7 +35,7 @@ function cleanText(value: unknown, maximumLength: number, fieldCode: string, emp
   if (typeof value !== "string") return invalid(fieldCode);
   const normalized = value.trim();
   if (!normalized && emptyAsNull) return null;
-  if (!normalized || normalized.length > maximumLength || /\p{Cc}/u.test(normalized)) return invalid(fieldCode);
+  if (!normalized || Array.from(normalized).length > maximumLength || /\p{Cc}/u.test(normalized)) return invalid(fieldCode);
   return normalized;
 }
 
@@ -45,7 +45,10 @@ function normalizeInput(input: BusinessSettingsInput): Omit<BusinessSettingsInpu
 
   const businessName = cleanText(input.businessName, 200, "BUSINESS_NAME_INVALID", false)!;
   const supportEmailText = cleanText(input.supportEmail, 320, "SUPPORT_EMAIL_INVALID", true);
-  const supportEmail = supportEmailText?.toLowerCase() ?? null;
+  const emailSeparator = supportEmailText?.lastIndexOf("@") ?? -1;
+  const supportEmail = supportEmailText && emailSeparator > 0
+    ? supportEmailText.slice(0, emailSeparator) + "@" + supportEmailText.slice(emailSeparator + 1).toLowerCase()
+    : supportEmailText;
   if (supportEmail && !isEmail(supportEmail, { allow_display_name: false, require_tld: true })) return invalid("SUPPORT_EMAIL_INVALID");
 
   const supportPhone = cleanText(input.supportPhone, 16, "SUPPORT_PHONE_INVALID", true);
@@ -112,7 +115,7 @@ export class BusinessSettingsService {
     const row = (await this.queryRows(this.db(), sql`
       select business_name as "businessName", support_email as "supportEmail", support_phone as "supportPhone",
         whatsapp_url as "whatsappUrl", support_address as "businessAddress"
-      from store_settings where id=1
+      from store_settings where id=1 and length(btrim(business_name)) > 0
     `))[0];
     if (!row) return null;
     return {

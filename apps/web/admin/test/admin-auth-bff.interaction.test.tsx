@@ -138,6 +138,50 @@ test("business settings BFF rejects unsupported owner fields before forwarding",
   assert.equal(calls, 0);
 });
 
+test("business settings BFF preserves only safe conflict and field validation metadata", async () => {
+  const csrf = token();
+  const cookies = adminCookieNames.session + "=" + token() + "; " + adminCookieNames.csrf + "=" + csrf;
+  const input = {
+    expectedVersion: 1,
+    businessName: "Auray Atelier",
+    supportEmail: null,
+    supportPhone: null,
+    whatsappUrl: null,
+    businessAddress: null,
+  };
+  for (const currentVersion of [2, null]) {
+    const result = await businessSettingsRoute(
+      request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+      {
+        ...dependencies,
+        fetcher: async () => response({ code: "BUSINESS_SETTINGS_VERSION_CONFLICT", currentVersion, secret: "must not escape" }, 409),
+      },
+    );
+    const conflictBody = await result.json() as { error: Record<string, unknown> };
+    assert.equal(result.status, 409);
+    assert.equal(conflictBody.error.code, "BUSINESS_SETTINGS_VERSION_CONFLICT");
+    assert.equal(conflictBody.error.currentVersion, currentVersion);
+    assert.equal("secret" in conflictBody.error, false);
+  }
+  const invalid = await businessSettingsRoute(
+    request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+    {
+      ...dependencies,
+      fetcher: async () => response({
+        code: "VALIDATION_FAILED",
+        fieldErrors: [
+          { path: "supportPhone", code: "INVALID_VALUE", message: "private detail" },
+          { path: "authorization", code: "SECRET", message: "private detail" },
+        ],
+      }, 422),
+    },
+  );
+  const body = await invalid.json() as { error: Record<string, unknown> };
+  assert.equal(invalid.status, 422);
+  assert.deepEqual(body.error.fieldErrors, [{ path: "supportPhone", code: "INVALID_VALUE", message: "Invalid value." }]);
+  assert.doesNotMatch(JSON.stringify(body), /private detail|authorization|SECRET/);
+});
+
 test("owner BFF forwards multipart image bodies without exposing API credentials to the browser", async () => {
   const csrf = token(); const form = new FormData(); form.set("file", new File([new Uint8Array([1,2,3])], "sample.png", { type: "image/png" })); form.set("altText", "Test garment");
   const req = new Request("https://admin.example.test/api/admin/catalog/products/example/media", { method: "POST", headers: { origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, cookie: `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, "x-csrf-token": csrf, "x-auray-client-address": "203.0.113.12", "x-auray-client-address-signature": createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${"203.0.113.12"}`).digest("base64url") }, body: form });

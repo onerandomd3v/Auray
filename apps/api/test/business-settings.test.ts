@@ -40,3 +40,11 @@ test("business settings accept clearing optional contact fields and a safe Whats
   await assert.rejects(service.update(input, actor), (error: unknown) =>
     (error as { getStatus?: () => number }).getStatus?.() === 503);
 });
+
+test("business name limits count Unicode code points", async () => {
+  const service = new BusinessSettingsService(undefined);
+  await assert.rejects(service.update({ ...valid, businessName: "🧵".repeat(200) }, actor), (error: unknown) =>
+    (error as { getStatus?: () => number }).getStatus?.() === 503);
+  await assert.rejects(service.update({ ...valid, businessName: "🧵".repeat(201) }, actor), (error: unknown) =>
+    (error as { getStatus?: () => number }).getStatus?.() === 422);
+});

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Header, Inject, Put, Req, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { Transform } from "class-transformer";
 import { IsEmail, IsInt, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from "class-validator";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
@@ -10,23 +11,28 @@ class UpdateBusinessSettingsDto implements BusinessSettingsInput {
   @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER)
   expectedVersion!: number | null;
 
-  @IsString() @MinLength(1) @MaxLength(200) @Matches(/^[^\p{Cc}]*$/u)
+  @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
+  @IsString() @MinLength(1) @Matches(/^[^\p{Cc}]*$/u)
   businessName!: string;
 
   @ValidateIf((_body, value) => value !== null && value !== "")
+  @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
   @IsString() @IsEmail({ allow_display_name: false, require_tld: true }) @MaxLength(320)
   supportEmail!: string | null;
 
   @ValidateIf((_body, value) => value !== null && value !== "")
+  @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
   @IsString() @Matches(/^\+[1-9]\d{7,14}$/) @MaxLength(16)
   supportPhone!: string | null;
 
   @ValidateIf((_body, value) => value !== null && value !== "")
+  @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
   @IsString() @MaxLength(2048)
   whatsappUrl!: string | null;
 
   @ValidateIf((_body, value) => value !== null && value !== "")
-  @IsString() @MaxLength(500) @Matches(/^[^\p{Cc}]*$/u)
+  @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
+  @IsString() @Matches(/^[^\p{Cc}]*$/u)
   businessAddress!: string | null;
 }
 

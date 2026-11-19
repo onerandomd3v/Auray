@@ -13,7 +13,7 @@ The admin browser uses the same-origin BFF routes below. The BFF forwards to the
 
 The upstream API routes are `/v1/admin/settings/business`. They require the existing single-owner session and BFF transport authorization. Mutations also require the configured admin `Origin` and the session CSRF token. The API independently verifies the active owner session on every request.
 
-`PUT` requires the complete editable record and rejects unknown or missing properties:
+`PUT` requires the complete editable record. For a valid JSON object, the BFF rejects unknown or missing properties and wrong-type values with `400` and `error.code: "BUSINESS_SETTINGS_INPUT_INVALID"`. Malformed JSON, an empty body, or a non-object JSON value returns `400` with `error.code: "REQUEST_INVALID"`. Valid string values are trimmed before API format validation:
 
 ```json
 {
@@ -43,7 +43,7 @@ Use `expectedVersion: null` only to initialize an empty store. For later updates
 }
 ```
 
-An update with a stale version returns `409` with `code: "BUSINESS_SETTINGS_VERSION_CONFLICT"` and `currentVersion` (or `null` if the record is absent). Validation errors return `422` with a stable field error code. Values are trimmed; empty optional contacts are stored as `null`. The business name is required and limited to 200 characters. Email is limited to 320 characters and validated as an address with a domain. Phone uses E.164 format. WhatsApp accepts only HTTPS `wa.me/<international-number>` or `api.whatsapp.com/send?phone=<international-number>` links without extra query parameters. Address text is optional and limited to 500 characters. Control characters are rejected.
+An update with a stale version returns `409` with `error.code: "BUSINESS_SETTINGS_VERSION_CONFLICT"` and `error.currentVersion` (or `null` if the record is absent). Validation errors return `422`; class-validator failures include safe `error.fieldErrors` entries with a field path and code. Values are trimmed before validation; empty optional contacts are stored as `null`. The business name is required and limited to 200 Unicode code points. Email is limited to 320 characters and validated as an address with a domain; normalization preserves the local part's case and lowercases the domain. Phone uses E.164 format. WhatsApp accepts only HTTPS `wa.me/<international-number>` or `api.whatsapp.com/send?phone=<international-number>` links without extra query parameters. Address text is optional and limited to 500 Unicode code points. Control characters are rejected.
 
 ## Public storefront contract
 
@@ -62,6 +62,8 @@ An update with a stale version returns `409` with `code: "BUSINESS_SETTINGS_VERS
 ```
 
 Responses use `Cache-Control: public, max-age=0, s-maxage=60, stale-while-revalidate=60`. The public projection omits owner version metadata, internal admin IDs, audit details, authentication data, provider configuration, and legacy `supportHours` storage.
+
+If a legacy database row has a blank business name, the migration preserves it without seeding a replacement. The public endpoint treats that row as uninitialized until the owner saves a valid business name; the owner read keeps the row available for correction.
 
 For COD-388, map `businessName` to the existing storefront `StoreInfo.storeName`, `whatsappUrl` to `StoreInfo.whatsapp`, and the same-named email and phone properties directly. `businessAddress` can be used where the storefront contract supports it. Support hours are not currently part of the approved API contract, so the storefront should not depend on them from this endpoint.
 

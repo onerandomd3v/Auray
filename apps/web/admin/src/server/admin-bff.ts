@@ -25,6 +25,20 @@ const allowedRoutes = [
   /^\/v1\/admin\/settings\/business$/i,
   /^\/v1\/policies\/current$/,
 ];
+const businessSettingsFields = new Set(["expectedVersion", "businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"]);
+
+function safeBusinessSettingsFieldErrors(value: unknown): Array<{ path: string; code: string; message: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 16).flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const candidate = entry as Record<string, unknown>;
+    if (typeof candidate.path !== "string" || !businessSettingsFields.has(candidate.path)) return [];
+    const code = typeof candidate.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate.code)
+      ? candidate.code
+      : "INVALID_VALUE";
+    return [{ path: candidate.path, code, message: "Invalid value." }];
+  });
+}
 
 export function isAllowedAdminApiPath(path: string): boolean {
   const [pathname, query, ...extra] = path.split("?");
@@ -270,7 +284,18 @@ export async function callAdminApi(
     422: "Review the entered information and try again.",
     429: "Too many requests. Wait a moment and try again.",
   };
-  return { status: upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, payload: { error: { code: candidateCode, message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable." } } };
+  const error: Record<string, unknown> = {
+    code: candidateCode,
+    message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable.",
+  };
+  if (path === "/v1/admin/settings/business" && candidateCode === "BUSINESS_SETTINGS_VERSION_CONFLICT" &&
+      (errorRecord.currentVersion === null || Number.isSafeInteger(errorRecord.currentVersion) && Number(errorRecord.currentVersion) >= 1))
+    error.currentVersion = errorRecord.currentVersion;
+  if (path === "/v1/admin/settings/business" && upstream.status === 422 && candidateCode === "VALIDATION_FAILED") {
+    const fieldErrors = safeBusinessSettingsFieldErrors(errorRecord.fieldErrors);
+    if (fieldErrors.length > 0) error.fieldErrors = fieldErrors;
+  }
+  return { status: upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, payload: { error } };
 }
 
 export function isAdminApiResult(value: AdminApiResult | Response): value is AdminApiResult {
