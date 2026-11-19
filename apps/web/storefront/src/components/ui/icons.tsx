@@ -43,3 +43,31 @@ export function SearchIcon(props: SVGProps<SVGSVGElement>) {
     </Icon>
   );
 }
+
+/** Two hairlines, the quiet fashion-site menu mark. */
+export function MenuIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="M3.5 9h17M3.5 15h17" />
+    </Icon>
+  );
+}
+
+export function CloseIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="m5.5 5.5 13 13m0-13-13 13" />
+    </Icon>
+  );
+}
+
+/** Two sliders, for "Filters". */
+export function FiltersIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <Icon {...props}>
+      <path d="M3.5 8h17M3.5 16h17" />
+      <circle cx="9" cy="8" r="2" fill="var(--color-surface)" />
+      <circle cx="15" cy="16" r="2" fill="var(--color-surface)" />
+    </Icon>
+  );
+}

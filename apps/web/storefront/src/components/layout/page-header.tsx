@@ -14,12 +14,12 @@ type PageHeaderProps = {
 export function PageHeader({ eyebrow, title, description, align = "center", children }: PageHeaderProps) {
   if (align === "editorial") {
     return (
-      <div className="flex flex-col gap-6 pb-10 pt-14 sm:pt-20 lg:flex-row lg:items-end lg:justify-between lg:gap-16 lg:pb-14">
-        <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3 pb-6 pt-8 sm:gap-6 sm:pb-10 sm:pt-20 lg:flex-row lg:items-end lg:justify-between lg:gap-16 lg:pb-14">
+        <div className="flex flex-col gap-2 sm:gap-5">
           {eyebrow ? <p className="index text-text-muted">{eyebrow}</p> : null}
-          <h1 className="font-display text-display-lg text-text md:text-display-xl">{title}</h1>
+          <h1 className="font-display text-display-md text-text sm:text-display-lg md:text-display-xl">{title}</h1>
         </div>
-        {description ? <div className="max-w-sm text-body text-text-muted lg:pb-2">{description}</div> : null}
+        {description ? <div className="max-w-sm text-small text-text-muted sm:text-body lg:pb-2">{description}</div> : null}
         {children}
       </div>
     );

@@ -14,16 +14,21 @@ const utility = "eyebrow link-draw min-h-11 items-center whitespace-nowrap";
 const icon = "relative inline-flex size-11 items-center justify-center transition-opacity duration-300 hover:opacity-60";
 
 /**
- * Three-zone header: shop navigation · centred wordmark · Search, saved pieces and bag.
- * Mobile: Menu · wordmark · icons. The bag count is live from the browser bag.
+ * Three-zone header with the wordmark optically centred: the two side zones are equal columns
+ * (minmax(0,1fr)), so the wordmark sits in the true centre whatever each side holds.
+ * Desktop: shop navigation · wordmark · Search, saved pieces, bag.
+ * Mobile: menu and search icons · wordmark · saved and bag icons (two 44px targets on each side).
  */
 export function SiteHeader({ shop, help }: SiteHeaderProps) {
   return (
     <HeaderFrame>
-      <div className="mx-auto grid h-16 max-w-page grid-cols-[1fr_auto_1fr] items-center gap-6 px-5 sm:px-8 lg:h-20 lg:px-12">
+      <div className="mx-auto grid h-16 max-w-page grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 sm:px-6 lg:h-20 lg:gap-6 lg:px-12">
         <div className="flex items-center">
-          <div className="lg:hidden">
+          <div className="flex items-center lg:hidden">
             <MobileMenu shop={shop} help={help} />
+            <Link href="/shop#search" className={icon} aria-label="Search">
+              <SearchIcon />
+            </Link>
           </div>
           <nav aria-label="Main" className="hidden lg:block">
             <ul className="flex items-center gap-7">
@@ -49,12 +54,9 @@ export function SiteHeader({ shop, help }: SiteHeaderProps) {
             <Logo variant="wordmark" width={136} label="auray" />
           </span>
         </Link>
-        <div className="flex items-center justify-end gap-2 sm:gap-4">
+        <div className="flex items-center justify-end lg:gap-4">
           <Link href="/shop#search" className={`${utility} mr-3 hidden lg:inline-flex`}>
             Search
-          </Link>
-          <Link href="/shop#search" className={`${icon} lg:hidden`} aria-label="Search">
-            <SearchIcon />
           </Link>
           <Link href="/saved" className={icon} aria-label="Saved pieces">
             <BookmarkIcon />
