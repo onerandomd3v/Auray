@@ -1,11 +1,7 @@
 import { AdminHttpError, adminFetch as fetchAdmin, apiData } from "../client/admin-fetch";
 import { CatalogueError } from "./errors";
 import type { CatalogueAdapter } from "./adapter";
-import type { Category, CategoryInput, Product, ProductInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
-
-function unavailableMedia(): never {
-  throw new CatalogueError("Product media is unavailable until a secure owner media API is connected.", "ADMIN_INTEGRATION_UNAVAILABLE", 503);
-}
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
 
 async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
   try { return await fetchAdmin<T>(path, init); }
@@ -36,8 +32,8 @@ export const apiCatalogueAdapter: CatalogueAdapter = {
   async listVariants(productId: string) { return apiData<Variant[]>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/variants`)); },
   async createVariant(productId: string, input: VariantInput) { return apiData<Variant>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/variants`, { method: "POST", body: JSON.stringify(input) })); },
   async updateVariant(id: string, input: Partial<VariantInput> & { isActive?: boolean; onHand?: number }) { return apiData<Variant>(await adminFetch(`/api/admin/catalog/variants/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) })); },
-  async listProductMedia() { return unavailableMedia(); },
-  async uploadProductMedia() { return unavailableMedia(); },
-  async updateProductMedia() { return unavailableMedia(); },
-  async deleteProductMedia() { return unavailableMedia(); },
+  async listProductMedia(productId: string) { return apiData<ProductMedia[]>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/media`)); },
+  async uploadProductMedia(productId: string, file: File, altText: string) { const body = new FormData(); body.set("file", file, file.name); body.set("altText", altText); return apiData<ProductMedia>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/media`, { method: "POST", body })); },
+  async updateProductMedia(id: string, input: ProductMediaInput) { return apiData<ProductMedia>(await adminFetch(`/api/admin/catalog/media/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) })); },
+  async deleteProductMedia(id: string) { await adminFetch(`/api/admin/catalog/media/${encodeURIComponent(id)}`, { method: "DELETE" }); },
 };

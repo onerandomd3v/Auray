@@ -87,9 +87,10 @@ export const productMedia = pgTable(
     contentType: varchar("content_type", { length: 120 }).notNull(),
     byteSize: bigint("byte_size", { mode: "number" }).notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
+    storageState: varchar("storage_state", { length: 16 }).notNull().default("ready"),
     createdAt: createdAt(),
   },
-  (table) => [check("product_media_byte_size_positive", sql`${table.byteSize} > 0`), index("product_media_product_idx").on(table.productId, table.sortOrder)],
+  (table) => [check("product_media_byte_size_positive", sql`${table.byteSize} > 0`), check("product_media_storage_state_check", sql`${table.storageState} in ('uploading', 'ready', 'deleting')`), index("product_media_product_idx").on(table.productId, table.sortOrder)],
 );
 
 export const productVariants = pgTable(

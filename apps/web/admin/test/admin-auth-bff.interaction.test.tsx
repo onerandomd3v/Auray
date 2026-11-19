@@ -70,6 +70,8 @@ function createCookieJar() {
 test("admin BFF allows only the fixed auth, catalogue, and policy routes", async () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/media/00000000-0000-4000-8000-000000000002"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/policies/history?beforeVersion=8"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?url=https://attacker.test"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), false);
@@ -80,6 +82,21 @@ test("admin BFF allows only the fixed auth, catalogue, and policy routes", async
   assert.ok(result instanceof Response);
   assert.equal(result.status, 404);
   assert.equal(calls, 0);
+});
+
+test("owner BFF forwards multipart image bodies without exposing API credentials to the browser", async () => {
+  const csrf = token(); const form = new FormData(); form.set("file", new File([new Uint8Array([1,2,3])], "sample.png", { type: "image/png" })); form.set("altText", "Test garment");
+  const req = new Request("https://admin.example.test/api/admin/catalog/products/example/media", { method: "POST", headers: { origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, cookie: `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, "x-csrf-token": csrf, "x-auray-client-address": "203.0.113.12", "x-auray-client-address-signature": createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${"203.0.113.12"}`).digest("base64url") }, body: form });
+  let upstreamHeaders: Headers | undefined; let upstreamBody: unknown;
+  const result = await callAdminApi(req, "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media", "POST", "session", form, {
+    ...dependencies,
+    fetcher: async (_input, init) => { upstreamHeaders = new Headers(init?.headers); upstreamBody = init?.body; return response({ data: { id: "media" } }); },
+  });
+  assert.ok(!(result instanceof Response));
+  assert.equal(upstreamBody instanceof FormData, true);
+  assert.equal(upstreamHeaders?.has("content-type"), false);
+  assert.equal(upstreamHeaders?.has("x-auray-bff-key"), true);
+  assert.equal(upstreamHeaders?.has("authorization"), true);
 });
 
 test("production BFF fails closed until the private API network is verified", async () => {

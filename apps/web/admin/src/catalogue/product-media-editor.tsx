@@ -300,7 +300,9 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
         const altDirty = altText !== item.altText;
         const busy = savingAltId !== null || uploadingId !== null || moving || deleting;
         return <article key={item.id} className="min-w-0 border border-border p-3">
-          <Image className="aspect-[4/5] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={1000} height={1250} unoptimized />
+          {item.storageState === "uploading" || item.storageState === "deleting"
+            ? <div className="grid aspect-[4/5] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload is incomplete. Remove this item to retry safely." : "Image removal is pending. Use Remove image to retry."}</div>
+            : <Image className="aspect-[4/5] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={1000} height={1250} unoptimized />}
           <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
           <input
             id={`media-alt-${item.id}`}
