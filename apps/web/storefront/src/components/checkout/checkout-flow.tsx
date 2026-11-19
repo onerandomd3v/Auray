@@ -10,6 +10,7 @@ import { useBag, useHydrated } from "../../lib/cart/store";
 import { Alert } from "../ui/alert";
 import { ArrowDisc, Button, ButtonLink } from "../ui/button";
 import { cx } from "../ui/cx";
+import { Price } from "../ui/price";
 import { EmptyState } from "../ui/empty-state";
 import { DetailsForm } from "./details-form";
 import { OrderSummary } from "./order-summary";
@@ -208,6 +209,22 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   return (
     <div className="grid gap-12 lg:grid-cols-12 lg:gap-16">
       <div className="flex flex-col gap-8 lg:col-span-7">
+        {/* Phones: the order summary folds away at the top, with the total always visible. */}
+        <details className="group border-y border-border lg:hidden">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-4 py-3 text-small text-text [&::-webkit-details-marker]:hidden">
+            <span className="flex items-center gap-2">
+              <span className="group-open:hidden">Show order summary</span>
+              <span className="hidden group-open:inline">Hide order summary</span>
+              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3 transition-transform duration-300 group-open:rotate-180" fill="none">
+                <path d="m3 6 5 5 5-5" stroke="currentColor" />
+              </svg>
+            </span>
+            <span className="text-body-lg">{bagView?.productTotalKobo != null ? <Price amountKobo={bagView.productTotalKobo} /> : null}</span>
+          </summary>
+          <div className="pb-4">
+            <OrderSummary bag={bagView} pending={bagPending} />
+          </div>
+        </details>
         <ol className="flex gap-6 text-caption text-text-muted" aria-label="Checkout steps">
           {steps.map((s, i) => (
             <li key={s.id} aria-current={step === s.id ? "step" : undefined} className={cx("flex items-center gap-2", step === s.id && "text-text")}>
@@ -293,7 +310,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         )}
       </div>
 
-      <aside className="lg:col-span-5">
+      <aside className="hidden lg:col-span-5 lg:block">
         <div className="lg:sticky lg:top-28">
           <OrderSummary bag={bagView} pending={bagPending} />
         </div>

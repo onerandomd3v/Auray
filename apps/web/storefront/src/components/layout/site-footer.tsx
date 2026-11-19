@@ -22,9 +22,10 @@ export function SiteFooter({ shop, help, store }: SiteFooterProps) {
 
   return (
     <footer className="bg-surface-brand text-ivory print:hidden">
-      <div className="mx-auto max-w-page px-5 pt-20 sm:px-8 lg:px-12 lg:pt-28">
-        <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
-          <div className="flex max-w-sm flex-col gap-4">
+      <div className="mx-auto max-w-page px-5 pt-14 sm:px-8 sm:pt-20 lg:px-12 lg:pt-28">
+        {/* Phones: the statement full width, Shop and Help side by side, Contact full width. */}
+        <div className="grid grid-cols-2 gap-x-6 gap-y-10 sm:gap-12 lg:grid-cols-[2fr_1fr_1fr_1fr]">
+          <div className="col-span-2 flex max-w-sm flex-col gap-4 lg:col-span-1">
             <p className="font-display text-title">Timeless. Versatile. You</p>
             <p className="text-small text-ivory/90">
               Website prices cover products only. Delivery is arranged after purchase, quoted and paid separately.
@@ -54,7 +55,7 @@ export function SiteFooter({ shop, help, store }: SiteFooterProps) {
               ))}
             </ul>
           </nav>
-          <div>
+          <div className="col-span-2 lg:col-span-1">
             <h2 className={heading}>Contact</h2>
             <ul className="mt-5 flex flex-col gap-3">
               {contacts.map((c) => (

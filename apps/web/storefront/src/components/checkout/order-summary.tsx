@@ -1,11 +1,14 @@
 import Image from "next/image";
 import Link from "next/link";
+import { useId } from "react";
 import type { BagView } from "../../lib/cart/refresh";
 import { Price } from "../ui/price";
 import { Skeleton } from "../ui/skeleton";
 
 /** Compact, server-priced summary beside the checkout steps. Shows only lines that can be ordered. */
 export function OrderSummary({ bag, pending }: { bag: BagView | null; pending: boolean }) {
+  // Rendered twice on checkout (phone fold-out and desktop sidebar), so the heading id must be unique.
+  const titleId = useId();
   if (!bag) {
     return (
       <div aria-busy="true" className="flex flex-col gap-4 bg-surface-sunken/70 p-6 sm:p-8">
@@ -18,9 +21,9 @@ export function OrderSummary({ bag, pending }: { bag: BagView | null; pending: b
   }
   const items = bag.items.filter((i) => i.status === "available");
   return (
-    <section aria-labelledby="summary-title" className="flex flex-col gap-6 bg-surface-sunken/70 p-6 sm:p-8">
+    <section aria-labelledby={titleId} className="flex flex-col gap-6 bg-surface-sunken/70 p-6 sm:p-8">
       <div className="flex items-baseline justify-between gap-4">
-        <h2 id="summary-title" className="font-display text-title text-text">
+        <h2 id={titleId} className="font-display text-title text-text">
           Your order
         </h2>
         <Link href="/cart" className="link-static inline-flex min-h-6 items-center text-caption text-text">

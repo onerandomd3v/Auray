@@ -18,7 +18,7 @@ export function ProductGallery({ images, name }: { images: ProductImage[]; name:
         {ordered.map((image, i) => (
           <li
             key={`${image.url}-${i}`}
-            className={`relative aspect-[3/4] shrink-0 snap-start bg-surface-sunken lg:w-full ${several ? "w-[88%]" : "w-full"}`}
+            className={`relative h-[58svh] shrink-0 snap-start bg-surface-sunken sm:h-auto sm:aspect-[3/4] lg:w-full ${several ? "w-[88%]" : "w-full"}`}
           >
             <Image src={image.url} alt={image.altText} fill priority={i === 0} sizes="(min-width: 1024px) 58vw, 100vw" className="object-cover" />
           </li>

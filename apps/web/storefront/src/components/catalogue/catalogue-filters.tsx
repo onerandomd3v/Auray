@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useState, useTransition, type ChangeEvent } from "react";
 import { catalogueHref, SORT_OPTIONS, type CatalogueQuery } from "../../lib/catalogue/query";
 import { cx } from "../ui/cx";
-import { SearchIcon } from "../ui/icons";
+import { CloseIcon, FiltersIcon, SearchIcon } from "../ui/icons";
 
 type Facets = { sizes: string[]; colours: Array<{ value: string; swatch?: string }> };
 type Props = { basePath: string; query: CatalogueQuery; facets: Facets };
@@ -48,7 +48,7 @@ export function CatalogueFilters({ basePath, query, facets }: Props) {
               type="search"
               defaultValue={query.q}
               maxLength={120}
-              placeholder="Search the collection"
+              placeholder="Search"
               autoComplete="off"
               className="h-11 w-full rounded-pill border border-border-strong/70 bg-surface-raised/80 pl-5 pr-12 text-body-lg text-text placeholder:text-text-subtle transition-colors duration-300 hover:border-text focus-visible:border-text focus-visible:outline-none lg:text-small"
             />
@@ -68,9 +68,15 @@ export function CatalogueFilters({ basePath, query, facets }: Props) {
             aria-expanded={open}
             aria-controls={panelId}
             onClick={() => setOpen((o) => !o)}
-            className="inline-flex h-11 shrink-0 items-center rounded-pill border border-border-strong/70 px-5 text-small text-text transition-colors duration-300 hover:border-text aria-expanded:bg-text aria-expanded:text-text-inverse lg:hidden"
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-pill border border-border-strong/70 px-4 text-small text-text transition-colors duration-300 hover:border-text aria-expanded:bg-text aria-expanded:text-text-inverse lg:hidden"
           >
-            {open ? "Hide filters" : "Filter and sort"}
+            {open ? <CloseIcon width={16} height={16} /> : <FiltersIcon width={16} height={16} />}
+            {open ? "Close" : "Filters"}
+            {!open && (query.size || query.color || query.inStock) ? (
+              <span className="flex size-5 items-center justify-center rounded-pill bg-text text-[0.625rem] text-text-inverse">
+                {[query.size, query.color, query.inStock].filter(Boolean).length}
+              </span>
+            ) : null}
           </button>
         </div>
 

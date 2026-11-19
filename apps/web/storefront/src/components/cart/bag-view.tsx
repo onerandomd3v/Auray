@@ -28,6 +28,19 @@ export function BagView() {
   const [pending, startTransition] = useTransition();
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
+  // Phones: a sticky checkout bar shows only while the summary (with its own button) is still below the screen.
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const [summaryInView, setSummaryInView] = useState(false);
+  useEffect(() => {
+    const el = summaryRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setSummaryInView(entry.intersectionRatio >= 0.2 || entry.boundingClientRect.top < 0),
+      { threshold: [0, 0.2, 1] },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   useEffect(() => {
     if (!hydrated || lines.length === 0) return;
@@ -108,7 +121,7 @@ export function BagView() {
       </section>
 
       <aside aria-labelledby="summary-title" className="lg:col-span-4">
-        <div className="flex flex-col gap-6 bg-surface-sunken/70 p-6 sm:p-8 lg:sticky lg:top-28">
+        <div ref={summaryRef} className="flex flex-col gap-6 bg-surface-sunken/70 p-6 sm:p-8 lg:sticky lg:top-28">
           <h2 id="summary-title" className="font-display text-title text-text">
             Summary
           </h2>
@@ -142,6 +155,30 @@ export function BagView() {
           <p className="text-caption text-text-muted">Prices and stock are confirmed again when you place your order.</p>
         </div>
       </aside>
+
+      {/* Phones only: total and checkout always within reach while scrolling the bag. */}
+      <div
+        aria-hidden={summaryInView || undefined}
+        className={cx(
+          "fixed inset-x-0 bottom-0 z-30 flex items-center justify-between gap-4 border-t border-border bg-surface px-5 pt-3 shadow-[0_-12px_32px_-24px_rgb(102_0_51/0.45)] transition-transform duration-500 ease-soft [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] lg:hidden",
+          summaryInView && "pointer-events-none translate-y-full",
+        )}
+      >
+        <div className="flex flex-col">
+          <span className="text-caption text-text-muted">Total to pay now</span>
+          <span className="text-body-lg text-text">{bag.productTotalKobo !== null ? <Price amountKobo={bag.productTotalKobo} /> : "Not available"}</span>
+        </div>
+        {blocked ? (
+          <Button disabled tabIndex={summaryInView ? -1 : undefined}>
+            Checkout
+          </Button>
+        ) : (
+          <ButtonLink href="/checkout" tabIndex={summaryInView ? -1 : undefined}>
+            Checkout
+          </ButtonLink>
+        )}
+      </div>
+      <div aria-hidden="true" className="h-16 lg:hidden" />
     </div>
   );
 }

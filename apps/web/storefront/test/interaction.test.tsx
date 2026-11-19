@@ -64,7 +64,10 @@ test("the bag reprices from the server, blocks checkout for sold-out lines and l
   await settle(50);
   assert.equal(testing.screen.queryByRole("link", { name: "Tailored Black Blazer" }), null);
   assert.equal(testing.screen.getByRole("link", { name: /Continue to checkout/ }).getAttribute("href"), "/checkout");
-  assert.match(testing.screen.getByText("Total to pay now").parentElement?.textContent ?? "", /₦240,000/);
+  const total = testing.screen.getAllByText("Total to pay now").find((el) => el.tagName === "DT");
+  assert.match(total?.parentElement?.textContent ?? "", /₦240,000/);
+  // Phones also get a sticky bar with the same server total and a Checkout link.
+  assert.equal(testing.screen.getByRole("link", { name: "Checkout" }).getAttribute("href"), "/checkout");
 });
 
 test("checkout: errors are summarised and focused, the review shows the details and the policy starts unchecked", async () => {
