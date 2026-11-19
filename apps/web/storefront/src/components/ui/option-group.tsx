@@ -14,7 +14,7 @@ type OptionGroupProps = {
 
 /**
  * Size / colour selector on native radios (arrow keys move between options).
- * Sizes render as quiet text that underlines when selected; colours as swatches with a ring.
+ * Sizes render as outline pills that fill when selected; colours as swatches with a ring.
  * Unavailable options stay visible, struck through and announced as sold out.
  */
 export function OptionGroup({ name, legend, options, defaultValue, required, disabledLabel = "sold out", className }: OptionGroupProps) {
@@ -22,7 +22,7 @@ export function OptionGroup({ name, legend, options, defaultValue, required, dis
   return (
     <fieldset className={cx("flex flex-col", className)}>
       <legend className="mb-4 text-caption text-text-muted">{legend}</legend>
-      <div className={cx("flex flex-wrap", swatches ? "gap-4" : "gap-x-2 gap-y-1")}>
+      <div className={cx("flex flex-wrap", swatches ? "gap-4" : "gap-2")}>
         {options.map((option) => {
           const id = `${name}-${option.value}`.replace(/[^a-zA-Z0-9_-]/g, "-");
           return (
@@ -53,7 +53,7 @@ export function OptionGroup({ name, legend, options, defaultValue, required, dis
               ) : (
                 <label
                   htmlFor={id}
-                  className="flex h-11 min-w-11 cursor-pointer items-center justify-center px-2 text-small text-text-muted transition-colors duration-300 hover:text-text peer-checked:text-text peer-checked:underline peer-checked:decoration-1 peer-checked:underline-offset-[6px] peer-focus-visible:outline peer-focus-visible:outline-1 peer-focus-visible:outline-focus peer-disabled:cursor-not-allowed peer-disabled:text-text-subtle peer-disabled:line-through"
+                  className="flex h-11 min-w-14 cursor-pointer items-center justify-center rounded-pill border border-border px-4 text-small text-text-muted transition-[background-color,border-color,color] duration-300 ease-soft hover:border-text hover:text-text peer-checked:border-text peer-checked:bg-text peer-checked:text-text-inverse peer-focus-visible:outline peer-focus-visible:outline-1 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-focus peer-disabled:cursor-not-allowed peer-disabled:border-dashed peer-disabled:text-text-subtle peer-disabled:line-through peer-disabled:hover:border-border"
                 >
                   {option.label}
                   {option.disabled ? <span className="sr-only">, {disabledLabel}</span> : null}

@@ -1,0 +1,77 @@
+import type { GuestDetails } from "../api/types";
+
+/** Form field names for the guest details step. */
+export type DetailsField = "name" | "email" | "phone" | "line1" | "line2" | "city" | "state" | "postalCode" | "country";
+export type DetailsErrors = Partial<Record<DetailsField | "policy", string>>;
+export type DetailsDraft = Record<DetailsField, string>;
+
+export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
+
+/** Contract limits (docs/public-commerce.openapi.json → GuestDetails, DeliveryAddress). */
+export const DETAILS_LIMITS: Record<DetailsField, number> = {
+  name: 240,
+  email: 320,
+  phone: 40,
+  line1: 240,
+  line2: 240,
+  city: 120,
+  state: 120,
+  postalCode: 24,
+  country: 2,
+};
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const COUNTRY = /^[A-Z]{2}$/;
+
+/**
+ * Validates and normalises the guest details. Runs in the browser for instant feedback and again on the
+ * server before anything reaches the API, which validates a third time. Unknown keys are ignored.
+ */
+export function validateDetails(input: unknown): { details: GuestDetails | null; errors: DetailsErrors } {
+  const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const v = (field: DetailsField) => (typeof raw[field] === "string" ? (raw[field] as string).replace(/\s+/g, " ").trim() : "");
+  const errors: DetailsErrors = {};
+  const draft = Object.fromEntries((Object.keys(DETAILS_LIMITS) as DetailsField[]).map((f) => [f, v(f)])) as DetailsDraft;
+  draft.email = draft.email.toLowerCase();
+  draft.country = draft.country.toUpperCase();
+
+  if (!draft.name) errors.name = "Enter your full name.";
+  if (!draft.email) errors.email = "Enter your email address.";
+  else if (!EMAIL.test(draft.email)) errors.email = "Enter an email address like name@example.com.";
+  const digits = draft.phone.replace(/\D/g, "");
+  if (!draft.phone) errors.phone = "Enter a phone number we can reach you on.";
+  else if (digits.length < 5 || /[^\d\s+()-]/.test(draft.phone)) errors.phone = "Enter a valid phone number, for example 0803 123 4567.";
+  if (!draft.line1) errors.line1 = "Enter your street address.";
+  if (!draft.city) errors.city = "Enter your town or city.";
+  if (!draft.state) errors.state = "Enter your state or region.";
+  if (!COUNTRY.test(draft.country)) errors.country = "Choose a country.";
+
+  for (const [field, max] of Object.entries(DETAILS_LIMITS) as Array<[DetailsField, number]>) {
+    if (draft[field].length > max && !errors[field]) errors[field] = `Use ${max} characters or fewer.`;
+  }
+
+  if (Object.keys(errors).length) return { details: null, errors };
+  return {
+    details: {
+      name: draft.name,
+      email: draft.email,
+      phone: draft.phone,
+      deliveryAddress: {
+        line1: draft.line1,
+        line2: draft.line2 || null,
+        city: draft.city,
+        state: draft.state,
+        postalCode: draft.postalCode || null,
+        country: draft.country,
+      },
+    },
+    errors,
+  };
+}
+
+/** Maps an API field-error path (for example `customer.deliveryAddress.line1`) to a form field. */
+export function fieldForPath(path: string): DetailsField | "policy" | null {
+  if (path === "policyAccepted" || path === "acceptedPolicyVersionId") return "policy";
+  const last = path.split(".").pop() ?? "";
+  return last in DETAILS_LIMITS ? (last as DetailsField) : null;
+}
