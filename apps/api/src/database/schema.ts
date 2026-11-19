@@ -684,6 +684,7 @@ export const emailOutbox = pgTable(
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     providerMessageId: varchar("provider_message_id", { length: 200 }),
     deliveryStatus: varchar("delivery_status", { length: 24 }).notNull().default("queued"),
+    senderEmail: varchar("sender_email", { length: 320 }),
     lastErrorCode: varchar("last_error_code", { length: 80 }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

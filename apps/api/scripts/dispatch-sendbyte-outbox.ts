@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
 
-loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../.env.local") });
+loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
 
 export async function dispatchSendByteOutbox(): Promise<void> {
   if (!process.env.DATABASE_URL || !process.env.SENDBYTE_API_KEY) throw new Error("DATABASE_URL and SENDBYTE_API_KEY are required.");

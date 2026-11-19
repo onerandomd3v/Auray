@@ -112,6 +112,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const refundDispatchFeeMigrationHash = await hashFor("0018_secret_silvermane.sql");
     const refundWebhookClaimMigrationHash = await hashFor("0019_refund_webhook_claim_token.sql");
     const sendByteDeliveryTrackingMigrationHash = await hashFor("0020_sendbyte_delivery_tracking.sql");
+    const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
       await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
       await migrationClient.query("drop function if exists auray_enqueue_order_email()");
@@ -119,13 +120,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       await migrationClient.query("alter table refund_attempts drop constraint if exists refund_attempts_dispatch_fee_bearer_check, drop column if exists dispatch_fee_bearer");
       await migrationClient.query("drop index if exists refund_attempts_one_active_per_charge_uq");
       await migrationClient.query("drop index if exists email_outbox_provider_message_idx");
+      await migrationClient.query("alter table email_outbox drop column if exists sender_email");
       await migrationClient.query("alter table email_outbox drop constraint if exists email_outbox_delivery_status_check, drop column if exists provider_message_id, drop column if exists delivery_status");
       await migrationClient.query("drop index if exists refund_attempts_provider_refund_id_uq, refund_attempts_one_attempt_per_request_uq, refund_attempts_reconcile_idx, refund_events_provider_event_uq, refund_requests_one_active_per_payment_uq");
       await migrationClient.query("alter table refund_attempts drop column provider_idempotency_key, drop column provider_refund_id, drop column provider_charge_id, drop column requested_amount, drop column refunded_amount, drop column provider_fee_amount, drop column provider_fee_bearer, drop column dispatched_at, drop column reconcile_lease_token, drop column reconcile_lease_until, drop column failure_code");
       await migrationClient.query("alter table refund_events drop column provider_event_id, drop column payload_sha256, drop column signature_verified_at");
       await migrationClient.query("alter table refund_requests drop constraint if exists refund_requests_provider_merchant_id_format, drop constraint if exists refund_requests_provider_environment_check, drop column if exists provider_merchant_id, drop column if exists provider_environment");
       await migrationClient.query("alter table refund_requests drop column request_hash, drop column provider_scope_hash");
-      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash, refundMerchantIdentityMigrationHash, refundDispatchFeeMigrationHash, refundWebhookClaimMigrationHash, sendByteDeliveryTrackingMigrationHash]]);
+      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash, refundMerchantIdentityMigrationHash, refundDispatchFeeMigrationHash, refundWebhookClaimMigrationHash, sendByteDeliveryTrackingMigrationHash, sendByteSenderSnapshotMigrationHash]]);
     };
     assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
       "the schema migration ledger contains the COD-385 recovery migration");

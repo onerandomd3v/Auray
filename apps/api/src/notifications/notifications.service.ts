@@ -19,46 +19,46 @@ export class NotificationsService {
     const requeued = retryFailed
       ? (await pool.query("update email_outbox set status='pending',available_at=clock_timestamp(),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where status='failed'")).rowCount ?? 0
       : 0;
-    const claimed = await pool.query<{ id: string; key: string; type: string; recipient: string; payload: Record<string, unknown>; attempt: number }>(
+    const claimed = await pool.query<{ id: string; key: string; type: string; recipient: string; senderEmail: string | null; payload: Record<string, unknown>; attempt: number }>(
       `with candidates as (
          select id from email_outbox where available_at <= clock_timestamp()
            and (status='pending' or (status='processing' and claimed_until < clock_timestamp()))
          order by available_at,created_at for update skip locked limit $1
-       ) update email_outbox e set status='processing',claimed_until=clock_timestamp()+($2::int * interval '1 second'),
+       ) update email_outbox e set status='processing',sender_email=coalesce(e.sender_email,$3),claimed_until=clock_timestamp()+($2::int * interval '1 second'),
          attempt_count=e.attempt_count+1,updated_at=clock_timestamp()
          from candidates c where e.id=c.id
-         returning e.id,e.idempotency_key as key,e.event_type as type,e.recipient,e.payload,e.attempt_count as attempt`, [count, LEASE_SECONDS]);
+         returning e.id,e.idempotency_key as key,e.event_type as type,e.recipient,e.sender_email as "senderEmail",e.payload,e.attempt_count as attempt`, [count, LEASE_SECONDS, process.env.SENDBYTE_FROM ?? null]);
     let sent = 0; let retried = 0; let failed = 0;
     for (const row of claimed.rows) {
       try {
-        if (!process.env.SENDBYTE_FROM) throw new ProviderError("SendByte", "configuration", false);
+        if (!row.senderEmail) throw new ProviderError("SendByte", "configuration", false);
         const data = row.payload;
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";
         const result = await this.sender.sendTransactional({
-          to: row.recipient, from: process.env.SENDBYTE_FROM,
+          to: row.recipient, from: row.senderEmail,
           subject: `${label} · ${reference}`,
           html: `<p>${label} for order <strong>${escapeHtml(reference)}</strong>${typeof data.orderStatus === "string" ? `: ${escapeHtml(data.orderStatus.replaceAll("_", " "))}` : ""}.</p>${amount ? `<p>Product total: ${escapeHtml(amount)}</p>` : ""}`,
           idempotencyKey: row.key,
         });
-        await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
+        const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
           claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
-          where id=$1 and status='processing'`, [row.id, result.providerMessageId]);
-        sent++;
+          where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
+        if (completed.rowCount) sent++;
       } catch (error) {
         if (error instanceof ProviderError && !error.retryable) {
           const code = error.code ?? error.kind;
-          await pool.query(`update email_outbox set status='failed',claimed_until=null,last_error_code=$2,updated_at=clock_timestamp()
-            where id=$1 and status='processing'`, [row.id, code.slice(0, 80)]);
-          failed++;
+          const markedFailed = await pool.query(`update email_outbox set status='failed',claimed_until=null,last_error_code=$2,updated_at=clock_timestamp()
+            where id=$1 and status='processing' and attempt_count=$3`, [row.id, code.slice(0, 80), row.attempt]);
+          if (markedFailed.rowCount) failed++;
           continue;
         }
         const backoffSeconds = Math.min(3600, 15 * (2 ** Math.min(row.attempt - 1, 8)));
         const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code.slice(0, 80) : "provider_unavailable";
-        await pool.query(`update email_outbox set status='pending',claimed_until=null,available_at=clock_timestamp()+($2::int * interval '1 second'),
-          last_error_code=$3,updated_at=clock_timestamp() where id=$1 and status='processing'`, [row.id, backoffSeconds, code]);
-        retried++;
+        const released = await pool.query(`update email_outbox set status='pending',claimed_until=null,available_at=clock_timestamp()+($2::int * interval '1 second'),
+          last_error_code=$3,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$4`, [row.id, backoffSeconds, code, row.attempt]);
+        if (released.rowCount) retried++;
       }
     }
     return { sent, retried, failed, requeued };
