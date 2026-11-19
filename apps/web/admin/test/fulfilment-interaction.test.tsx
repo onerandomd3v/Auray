@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FulfilmentPanel } from "../src/orders/fulfilment-panel";
+import { OrderDetailPage } from "../src/orders/order-detail-page";
 import type { OrderRecord } from "../src/orders/types";
-import { testing } from "./interaction-test-setup";
+import { BareShell, deferred, testing } from "./interaction-test-setup";
 
 const reference = "AUR-ABC123";
 const quoteId = "00000000-0000-4000-8000-000000000001";
@@ -43,6 +44,7 @@ test("fulfilment transition confirms, submits expected version, and reloads auth
     testing.render(<FulfilmentPanel order={order()} />);
     await testing.screen.findByText("Unfulfilled");
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Order AUR-ABC123 will move to Processing/);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
     await testing.screen.findByText("The owner record was updated.");
     assert.equal(calls.filter((call) => call.method === "PATCH").length, 1);
@@ -120,6 +122,7 @@ test("delivery quote amount is validated as NGN and confirmation protects creati
     assert.equal(writes.length, 0);
     testing.fireEvent.change(testing.screen.getByLabelText("Amount (NGN)"), { target: { value: "125.50" } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create delivery quote" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /₦125\.50.*NGN delivery quote for order AUR-ABC123/);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create quote" }));
     await testing.screen.findByText("The owner record was updated.");
     await testing.waitFor(() => assert.equal(writes.length, 1));
@@ -133,6 +136,7 @@ test("accepted quote can be linked to a manually recorded delivery payment witho
   const restoreCookie = provideCsrfCookie();
   let currentQuote = { ...quote, status: "quoted" };
   let latestPaymentStatus = "none";
+  let parentRefreshes = 0;
   const writes: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input); const method = (init.method ?? "GET").toUpperCase();
@@ -146,23 +150,206 @@ test("accepted quote can be linked to a manually recorded delivery payment witho
     throw new Error(`Unexpected request ${method} ${url}`);
   };
   try {
-    testing.render(<FulfilmentPanel order={order()} />);
+    testing.render(<FulfilmentPanel order={order()} onMutationSuccess={() => { parentRefreshes += 1; }} />);
     await testing.screen.findByRole("button", { name: "Accept" });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Accept" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Quote 00000000-0000-4000-8000-000000000001 for ₦2,500\.00 will change from Quoted to Accepted on order AUR-ABC123/);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
     await testing.waitFor(() => assert.equal(currentQuote.status, "accepted"));
     await testing.screen.findByText("The owner record was updated.");
+    assert.equal(parentRefreshes, 1, "accepting a quote refreshes the parent order summary");
 
     testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
     testing.fireEvent.change(testing.screen.getByLabelText("Accepted quote"), { target: { value: quoteId } });
     testing.fireEvent.change(testing.screen.getByLabelText("Notes (optional)", { selector: "input" }), { target: { value: "Cash received" } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Accepted quote 00000000-0000-4000-8000-000000000001 for ₦2,500\.00 will receive a manual Paid observation/);
     const confirm = testing.screen.getByRole("button", { name: "Record status" });
     testing.fireEvent.click(confirm);
     testing.fireEvent.click(confirm);
     await testing.waitFor(() => assert.equal(latestPaymentStatus, "paid"));
+    await testing.waitFor(() => assert.equal(parentRefreshes, 2, "recording delivery payment refreshes the parent order summary"));
     assert.equal(writes.filter((entry) => entry.method === "POST").length, 1);
     assert.equal(writes.find((entry) => entry.method === "POST")?.body?.quoteId, quoteId);
     assert.equal(writes.some((entry) => entry.url.includes("payment-attempt") || entry.url.endsWith("/payment")), false);
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("successful fulfilment mutation refreshes the parent order status badges", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let status: OrderRecord["fulfilmentStatus"] = "unfulfilled";
+  let detailReads = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url.endsWith(`/api/admin/orders/${reference}`)) {
+      detailReads += 1;
+      return response(order({ fulfilmentStatus: status }));
+    }
+    if (method === "PATCH") { status = "processing"; return response({ ...initialFulfilment, fulfilmentStatus: status }); }
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, fulfilmentStatus: status });
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<OrderDetailPage reference={reference} Shell={BareShell} />);
+    await testing.screen.findByRole("button", { name: "Mark processing" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.waitFor(() => assert.match(testing.screen.getByRole("region", { name: "Order states" }).textContent ?? "", /FulfilmentProcessing/));
+    assert.ok(detailReads >= 2, "the order detail adapter is re-read after the fulfilment write");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("refund-blocked outbound transition reloads authoritative state and leaves the valid return transition available", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let state = { ...initialFulfilment, fulfilmentStatus: "unfulfilled" as OrderRecord["fulfilmentStatus"] };
+  let reads = 0;
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (init.method === "PATCH") {
+      writes += 1;
+      const body = JSON.parse(String(init.body)) as { status?: string };
+      if (body.status === "returned") { state = { ...state, fulfilmentStatus: "returned", version: "2026-11-19T10:03:00.000Z" }; return response(state); }
+      return new Response(JSON.stringify({ error: { code: "ORDER_REFUND_BLOCKS_FULFILMENT" } }), { status: 409 });
+    }
+    if (url.endsWith("/fulfilment")) { reads += 1; return response(state); }
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByRole("button", { name: "Mark processing" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.screen.findByText(/active product refund prevents this fulfilment step/i);
+    assert.equal(reads, 2, "the API's conflict causes a refresh of authoritative fulfilment state");
+    assert.equal(writes, 1);
+
+    state = { ...state, fulfilmentStatus: "delivered", version: "2026-11-19T10:02:00.000Z" };
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Refresh" }));
+    await testing.screen.findByRole("button", { name: "Mark returned" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark returned" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.screen.findByText("The owner record was updated.");
+    assert.equal(writes, 2, "the valid delivered-to-returned action is still sent to the backend");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("refreshes disable confirmation and invalidate a mutation when the authoritative record changes", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const refreshed = deferred<Response>();
+  let reads = 0;
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (init.method && init.method !== "GET") writes += 1;
+    if (url.endsWith("/fulfilment")) {
+      reads += 1;
+      if (reads === 1) return response(initialFulfilment);
+      return refreshed.promise;
+    }
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByRole("button", { name: "Mark processing" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Refresh" }));
+    const confirm = testing.screen.getByRole("button", { name: "Working…" }) as HTMLButtonElement;
+    assert.equal(confirm.disabled, true, "confirmation is disabled during the serialized refresh");
+    refreshed.resolve(response({ ...initialFulfilment, fulfilmentStatus: "processing", version: "2026-11-19T10:01:00.000Z" }));
+    await testing.screen.findByText(/records changed/i);
+    assert.equal(testing.screen.queryByRole("dialog"), null, "changed records close the stale confirmation");
+    assert.equal(writes, 0, "a stale confirmation cannot write");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("a refresh cannot overlap an in-flight mutation", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const save = deferred<Response>();
+  let fulfilmentReads = 0;
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (init.method === "PATCH") { writes += 1; return save.promise; }
+    if (url.endsWith("/fulfilment")) { fulfilmentReads += 1; return response(initialFulfilment); }
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByRole("button", { name: "Mark processing" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.screen.findByRole("button", { name: "Working…" });
+    const refresh = testing.screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
+    assert.equal(refresh.disabled, true);
+    testing.fireEvent.click(refresh);
+    assert.equal(fulfilmentReads, 1, "no refresh starts while the mutation owns the operation lock");
+    save.resolve(response({ ...initialFulfilment, fulfilmentStatus: "processing", version: "2026-11-19T10:01:00.000Z" }));
+    await testing.screen.findByText("The owner record was updated.");
+    assert.equal(writes, 1);
+    assert.equal(fulfilmentReads, 2, "the serialized post-write refresh runs after the mutation");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("stale selected quote IDs are cleared when a refresh changes accepted quotes", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const accepted = { ...quote, status: "accepted" as const };
+  let refresh = false;
+  const writes: Array<Record<string, unknown>> = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST") { writes.push(JSON.parse(String(init.body)) as Record<string, unknown>); return response({ id: "payment-1" }); }
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryPayment: null });
+    if (url.endsWith("/delivery-quotes")) return response(refresh ? [{ ...accepted, status: "superseded" }] : [accepted]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByLabelText("Record status");
+    testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
+    await testing.screen.findByLabelText("Accepted quote");
+    testing.fireEvent.change(testing.screen.getByLabelText("Accepted quote"), { target: { value: quoteId } });
+    refresh = true;
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Refresh" }));
+    await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Accepted quote") as HTMLSelectElement).value, ""));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record status" }));
+    await testing.waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(writes[0]?.quoteId, null, "the superseded quote ID is not submitted");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("replacement quotes do not inherit a delivery payment recorded against a superseded quote", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const replacement = { ...quote, id: "00000000-0000-4000-8000-000000000002", amountKobo: "350000", status: "quoted" as const };
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryQuote: quote, latestDeliveryPayment: { id: "payment-old", status: "paid", quoteId, recordedAt: "2026-11-19T10:01:00.000Z" } });
+    if (url.endsWith("/delivery-quotes")) return response([replacement, { ...quote, status: "superseded" }]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("Latest recorded status: Unpaid");
+    assert.ok(testing.screen.getByText(/previous payment record belongs to a different quote/i));
+    assert.ok(testing.screen.getByRole("button", { name: "Record delivery status" }));
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });

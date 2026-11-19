@@ -19,10 +19,11 @@ type ManualDeliveryStatus = "unpaid" | "paid" | "waived" | "refunded";
 type PaymentEvent = Readonly<{ id: string; status: ManualDeliveryStatus; quoteId?: string | null; notes?: string | null; recordedAt: string }>;
 type AuditEvent = Readonly<{ id: string; action: string; details: Record<string, unknown>; occurredAt: string }>;
 type PanelData = { fulfilment: FulfilmentData; quotes: Quote[]; history: AuditEvent[] };
-type Mutation = { kind: "fulfilment"; status: "processing" | "dispatched" | "delivered" | "returned" }
+type MutationIntent = { kind: "fulfilment"; status: "processing" | "dispatched" | "delivered" | "returned" }
   | { kind: "quote"; amountKobo: number; notes: string }
   | { kind: "quote-status"; quoteId: string; status: "accepted" | "declined" | "superseded" }
   | { kind: "payment"; status: ManualDeliveryStatus; quoteId: string; notes: string };
+type Mutation = MutationIntent & { sourceRevision: string };
 type NextFulfilmentStatus = Extract<Mutation, { kind: "fulfilment" }>["status"];
 
 const nextFulfilment: Partial<Record<OrderRecord["fulfilmentStatus"], NextFulfilmentStatus>> = {
@@ -30,7 +31,7 @@ const nextFulfilment: Partial<Record<OrderRecord["fulfilmentStatus"], NextFulfil
 };
 const paymentNext: Record<string, readonly ManualDeliveryStatus[]> = { none: ["unpaid", "paid", "waived"], unpaid: ["paid", "waived"], paid: ["refunded"], waived: [], refunded: [] };
 
-export function FulfilmentPanel({ order }: { order: OrderRecord }) {
+export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderRecord; onMutationSuccess?: () => Promise<void> | void }) {
   const [data, setData] = useState<PanelData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -44,42 +45,104 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
   const [pending, setPending] = useState(false);
   const lock = useRef(false);
   const sequence = useRef(0);
+  const loadingRef = useRef(false);
+  const loadFlight = useRef<Promise<void> | null>(null);
+  const dataRef = useRef<PanelData | null>(null);
+  const mutationRef = useRef<Mutation | null>(null);
   const base = `/api/admin/orders/${encodeURIComponent(order.orderReference)}`;
 
-  const load = useCallback(async () => {
+  const setCurrentData = useCallback((value: PanelData) => {
+    dataRef.current = value;
+    const currentMutation = mutationRef.current;
+    if (currentMutation && currentMutation.sourceRevision !== revision(value)) {
+      mutationRef.current = null;
+      setMutation(null);
+      setNotice("The order or delivery records changed. Review the latest details before confirming another update.");
+    }
+    setData(value);
+  }, []);
+
+  const load = useCallback(async (afterMutation = false): Promise<void> => {
+    if (lock.current && !afterMutation) return;
+    if (loadFlight.current) return loadFlight.current;
     const request = ++sequence.current;
+    loadingRef.current = true;
     setLoading(true); setError("");
-    try {
-      const [fulfilmentPayload, quotesPayload, historyPayload] = await Promise.all([
-        adminFetch<unknown>(`${base}/fulfilment`), adminFetch<unknown>(`${base}/delivery-quotes`), adminFetch<unknown>(`${base}/fulfilment/history`),
-      ]);
-      const value = {
-        fulfilment: apiData<FulfilmentData>(fulfilmentPayload),
-        quotes: apiData<Quote[]>(quotesPayload),
-        history: apiData<AuditEvent[]>(historyPayload),
-      };
-      if (request === sequence.current) setData(value);
-    } catch (reason) {
-      if (request === sequence.current) { setData(null); setError(readError(reason).message); }
-    } finally { if (request === sequence.current) setLoading(false); }
-  }, [base]);
+    const flight = (async () => {
+      try {
+        const [fulfilmentPayload, quotesPayload, historyPayload] = await Promise.all([
+          adminFetch<unknown>(`${base}/fulfilment`), adminFetch<unknown>(`${base}/delivery-quotes`), adminFetch<unknown>(`${base}/fulfilment/history`),
+        ]);
+        const value = {
+          fulfilment: apiData<FulfilmentData>(fulfilmentPayload),
+          quotes: apiData<Quote[]>(quotesPayload),
+          history: apiData<AuditEvent[]>(historyPayload),
+        };
+        if (request === sequence.current) setCurrentData(value);
+      } catch (reason) {
+        if (request === sequence.current) {
+          dataRef.current = null;
+          mutationRef.current = null;
+          setMutation(null);
+          setData(null);
+          setError(readError(reason).message);
+        }
+      } finally {
+        if (request === sequence.current) { loadingRef.current = false; setLoading(false); }
+      }
+    })();
+    loadFlight.current = flight;
+    try { await flight; } finally { if (loadFlight.current === flight) loadFlight.current = null; }
+  }, [base, setCurrentData]);
 
   useEffect(() => { void load(); return () => { sequence.current += 1; lock.current = false; }; }, [load]);
 
   const verified = data?.fulfilment.orderStatus === "paid" && data.fulfilment.productPaymentStatus === "succeeded";
   const next = data ? nextFulfilment[data.fulfilment.fulfilmentStatus] : undefined;
-  const latestPayment = data?.fulfilment.latestDeliveryPayment?.status ?? "none";
-  const paymentChoices = paymentNext[latestPayment] ?? [];
+  const activeQuote = data?.quotes.find((quote) => quote.status === "quoted" || quote.status === "accepted") ?? null;
+  const latestPaymentEvent = data?.fulfilment.latestDeliveryPayment ?? null;
+  const latestPayment = activeQuote && latestPaymentEvent && (latestPaymentEvent.quoteId == null || latestPaymentEvent.quoteId === activeQuote.id)
+    ? latestPaymentEvent : null;
+  const paymentChoices = paymentNext[latestPayment?.status ?? "none"] ?? [];
   const selectedPaymentStatus = paymentChoices.includes(paymentStatus) ? paymentStatus : paymentChoices[0] ?? "unpaid";
   const acceptedQuotes = data?.quotes.filter((quote) => quote.status === "accepted") ?? [];
+  const acceptedQuoteIds = new Set(acceptedQuotes.map((quote) => quote.id));
+  const acceptedQuoteKey = acceptedQuotes.map((quote) => quote.id).join("|");
+  const paymentChoiceKey = paymentChoices.join("|");
+  const selectedPaymentQuote = acceptedQuoteIds.has(paymentQuote) ? paymentQuote : "";
+
+  useEffect(() => {
+    const availableQuotes = new Set(acceptedQuoteKey ? acceptedQuoteKey.split("|") : []);
+    const allowedStatuses = (paymentChoiceKey ? paymentChoiceKey.split("|") : []) as ManualDeliveryStatus[];
+    setPaymentQuote((current) => availableQuotes.has(current) ? current : "");
+    setPaymentStatus((current) => allowedStatuses.includes(current) ? current : allowedStatuses[0] ?? "unpaid");
+  }, [acceptedQuoteKey, paymentChoiceKey]);
+
+  function requestMutation(intent: MutationIntent) {
+    const current = dataRef.current;
+    if (!current || loadingRef.current || lock.current) return;
+    const value = { ...intent, sourceRevision: revision(current) } as Mutation;
+    mutationRef.current = value;
+    setMutation(value);
+  }
+
+  function clearMutation() { mutationRef.current = null; setMutation(null); }
 
   async function submit() {
-    if (!mutation || pending || lock.current || !data) return;
+    const action = mutationRef.current;
+    const current = dataRef.current;
+    if (!action || pending || loadingRef.current || lock.current || !current) return;
+    if (action.sourceRevision !== revision(current) || !isMutationValid(action, current)) {
+      clearMutation();
+      setNotice("The order or selected delivery record changed. Review the latest details before confirming.");
+      void load();
+      return;
+    }
     lock.current = true; setPending(true); setError(""); setNotice("");
-    const action = mutation;
+    let saved = false;
     try {
       if (action.kind === "fulfilment") {
-        await adminFetch(`${base}/fulfilment`, { method: "PATCH", body: JSON.stringify({ status: action.status, expectedVersion: data.fulfilment.version }) });
+        await adminFetch(`${base}/fulfilment`, { method: "PATCH", body: JSON.stringify({ status: action.status, expectedVersion: current.fulfilment.version }) });
       } else if (action.kind === "quote") {
         await adminFetch(`${base}/delivery-quotes`, { method: "POST", body: JSON.stringify({ amountKobo: action.amountKobo, notes: action.notes || null }) });
       } else if (action.kind === "quote-status") {
@@ -87,13 +150,20 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
       } else {
         await adminFetch(`${base}/delivery-payment-events`, { method: "POST", body: JSON.stringify({ status: action.status, quoteId: action.quoteId || null, notes: action.notes || null }) });
       }
-      setMutation(null); setNotice("The owner record was updated.");
-      await load();
+      saved = true;
+      clearMutation();
+      setNotice("The owner record was updated.");
+      await load(true);
+      await onMutationSuccess?.();
     } catch (reason) {
       const parsed = readError(reason);
-      setError(parsed.message);
-      setMutation(null);
-      if (parsed.status === 409) { await load(); setError(parsed.message); }
+      clearMutation();
+      if (!saved && (parsed.status === 409 || parsed.code === "ORDER_REFUND_BLOCKS_FULFILMENT")) {
+        await load(true);
+        setError(parsed.message);
+      } else if (saved) {
+        setError("The record was saved, but the order summary could not be refreshed. Reload the page to verify the latest status.");
+      } else setError(parsed.message);
     } finally { lock.current = false; setPending(false); }
   }
 
@@ -101,13 +171,13 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
     const parsed = parseNairaToKobo(amount);
     if (parsed === null) { setError("Enter a positive delivery amount with no more than two decimal places."); return; }
     if (quoteNotes.length > 1000 || /\p{Cc}/u.test(quoteNotes)) { setError("Notes must be 1,000 characters or fewer and cannot contain control characters."); return; }
-    setError(""); setMutation({ kind: "quote", amountKobo: parsed, notes: quoteNotes.trim() });
+    setError(""); requestMutation({ kind: "quote", amountKobo: parsed, notes: quoteNotes.trim() });
   }
 
   return <section aria-labelledby="fulfilment-heading" className="mb-8 border-y border-border py-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 id="fulfilment-heading" className="m-0 font-display text-title font-normal">Fulfilment and delivery</h2><p className="mt-1 text-caption text-text-muted">Delivery fees are agreed and paid outside this website. These records do not change product payments.</p></div>
-      {!loading && <Button variant="quiet" onClick={() => void load()}>Refresh</Button>}
+      {!loading && <Button variant="quiet" disabled={pending} onClick={() => void load()}>Refresh</Button>}
     </div>
     {loading && <LoadingState label="Loading fulfilment and delivery records" />}
     {error && <Feedback title="Delivery update needs attention" action={<Button variant="quiet" onClick={() => void load()}>Reload records</Button>}>{error}</Feedback>}
@@ -118,20 +188,22 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
         <div className="min-w-0">
           <h3 className="font-semibold">Fulfilment status</h3>
           <p className="text-small">{statusLabel(data.fulfilment.fulfilmentStatus)}</p>
-          {next && <Button disabled={!verified || pending} onClick={() => setMutation({ kind: "fulfilment", status: next })}>Mark {statusLabel(next).toLowerCase()}</Button>}
+          {next && <Button disabled={!verified || pending || loading} onClick={() => requestMutation({ kind: "fulfilment", status: next })}>Mark {statusLabel(next).toLowerCase()}</Button>}
         </div>
         <div className="min-w-0">
           <h3 className="font-semibold">Delivery payment</h3>
-          <p className="text-small">Latest recorded status: {statusLabel(data.fulfilment.latestDeliveryPayment?.status ?? "not_quoted")}</p>
+          <p className="text-small">Latest recorded status: {statusLabel(latestPayment?.status ?? (activeQuote ? "unpaid" : "not_quoted"))}</p>
+          {activeQuote && latestPaymentEvent?.quoteId && latestPaymentEvent.quoteId !== activeQuote.id && <p className="text-caption text-text-muted">The previous payment record belongs to a different quote and does not apply to the current quote.</p>}
           {paymentChoices.length > 0 && <div className="mt-3 grid gap-3">
             <SelectField id="delivery-payment-status" label="Record status" value={selectedPaymentStatus} onChange={(event) => setPaymentStatus(event.target.value as typeof paymentStatus)}>
               {paymentChoices.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
             </SelectField>
-            {selectedPaymentStatus === "paid" || selectedPaymentStatus === "refunded" ? <SelectField id="delivery-payment-quote" label="Accepted quote" value={paymentQuote} onChange={(event) => setPaymentQuote(event.target.value)}><option value="">No quote linked</option>{acceptedQuotes.map((quote) => <option key={quote.id} value={quote.id}>{formatNaira(Number(quote.amountKobo))} · {formatOrderDate(quote.quotedAt)}</option>)}</SelectField> : null}
+            {selectedPaymentStatus === "paid" || selectedPaymentStatus === "refunded" ? <SelectField id="delivery-payment-quote" label="Accepted quote" value={selectedPaymentQuote} onChange={(event) => setPaymentQuote(event.target.value)}><option value="">No quote linked</option>{acceptedQuotes.map((quote) => <option key={quote.id} value={quote.id}>{formatNaira(Number(quote.amountKobo))} · {formatOrderDate(quote.quotedAt)}</option>)}</SelectField> : null}
             <Input id="delivery-payment-notes" label="Notes (optional)" maxLength={1000} value={paymentNotes} onChange={(event) => setPaymentNotes(event.target.value)} />
-            <div><Button disabled={!verified || pending} onClick={() => {
+            <div><Button disabled={!verified || pending || loading} onClick={() => {
               if (paymentNotes.length > 1000 || /\p{Cc}/u.test(paymentNotes)) { setError("Notes must be 1,000 characters or fewer and cannot contain control characters."); return; }
-              setMutation({ kind: "payment", status: selectedPaymentStatus, quoteId: paymentQuote, notes: paymentNotes.trim() });
+              if ((selectedPaymentStatus === "paid" || selectedPaymentStatus === "refunded") && selectedPaymentQuote && !acceptedQuoteIds.has(selectedPaymentQuote)) { setPaymentQuote(""); setError("Choose a quote that is still accepted."); return; }
+              requestMutation({ kind: "payment", status: selectedPaymentStatus, quoteId: selectedPaymentQuote, notes: paymentNotes.trim() });
             }}>Record delivery status</Button></div>
           </div>}
         </div>
@@ -144,11 +216,11 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
             <Input id="delivery-quote-amount" label="Amount (NGN)" type="number" min="0.01" step="0.01" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
             <Textarea id="delivery-quote-notes" label="Notes (optional)" maxLength={1000} value={quoteNotes} onChange={(event) => setQuoteNotes(event.target.value)} />
           </div>
-          <div className="mt-3"><Button disabled={!verified || pending} onClick={requestQuote}>Create delivery quote</Button></div>
+          <div className="mt-3"><Button disabled={!verified || pending || loading} onClick={requestQuote}>Create delivery quote</Button></div>
           <ul className="mt-4 grid list-none gap-3 p-0">{data.quotes.map((quote) => <li key={quote.id} className="border-b border-border pb-3">
             <p className="m-0 font-semibold">{formatNaira(Number(quote.amountKobo))} <span className="font-normal text-text-muted">· {statusLabel(quote.status)}</span></p>
             <p className="m-0 text-caption text-text-muted">{formatOrderDate(quote.quotedAt)}{quote.notes ? ` · ${quote.notes}` : ""}</p>
-            {quote.status === "quoted" && <div className="mt-2 flex flex-wrap gap-2"><Button variant="secondary" disabled={!verified || pending} onClick={() => setMutation({ kind: "quote-status", quoteId: quote.id, status: "accepted" })}>Accept</Button><Button variant="secondary" disabled={!verified || pending} onClick={() => setMutation({ kind: "quote-status", quoteId: quote.id, status: "declined" })}>Decline</Button><Button variant="quiet" disabled={!verified || pending} onClick={() => setMutation({ kind: "quote-status", quoteId: quote.id, status: "superseded" })}>Supersede</Button></div>}
+            {quote.status === "quoted" && <div className="mt-2 flex flex-wrap gap-2"><Button variant="secondary" disabled={!verified || pending || loading} onClick={() => requestMutation({ kind: "quote-status", quoteId: quote.id, status: "accepted" })}>Accept</Button><Button variant="secondary" disabled={!verified || pending || loading} onClick={() => requestMutation({ kind: "quote-status", quoteId: quote.id, status: "declined" })}>Decline</Button><Button variant="quiet" disabled={!verified || pending || loading} onClick={() => requestMutation({ kind: "quote-status", quoteId: quote.id, status: "superseded" })}>Supersede</Button></div>}
           </li>)}</ul>
           {data.quotes.length === 0 && <p className="text-caption text-text-muted">No delivery quotes have been recorded.</p>}
         </div>
@@ -158,8 +230,7 @@ export function FulfilmentPanel({ order }: { order: OrderRecord }) {
         </div>
       </div>
     </>}
-    <ConfirmationDialog open={Boolean(mutation)} title={confirmationTitle(mutation)} description={confirmationDescription(mutation)} confirmLabel={confirmationLabel(mutation)} cancelLabel="Cancel" pending={pending} onCancel={() => setMutation(null)} onConfirm={() => void submit()}>
-      {mutation?.kind === "quote" && <p className="mt-3 text-small">{formatNaira(mutation.amountKobo)} will be saved as an NGN delivery quote.</p>}
+    <ConfirmationDialog open={Boolean(mutation)} title={confirmationTitle(mutation)} description={confirmationDescription(mutation, data, order.orderReference)} confirmLabel={confirmationLabel(mutation)} cancelLabel="Cancel" pending={pending || loading} onCancel={clearMutation} onConfirm={() => void submit()}>
       {mutation?.kind === "payment" && <p className="mt-3 text-small">This records an owner-entered delivery status. It does not confirm a payment gateway transaction.</p>}
     </ConfirmationDialog>
   </section>;
@@ -186,6 +257,41 @@ function readError(value: unknown): { message: string; status?: number; code?: s
   return { message: messages[code] ?? "The request could not be completed. Reload the records and try again.", status, code };
 }
 function confirmationTitle(value: Mutation | null) { if (!value) return "Confirm update"; if (value.kind === "fulfilment") return `Mark order ${statusLabel(value.status).toLowerCase()}?`; if (value.kind === "quote") return "Create delivery quote?"; if (value.kind === "quote-status") return `${statusLabel(value.status)} this quote?`; return `Record delivery as ${statusLabel(value.status).toLowerCase()}?`; }
-function confirmationDescription(value: Mutation | null) { if (!value) return "Review this change before saving."; if (value.kind === "fulfilment") return "The owner API will verify payment, order eligibility and the current state before applying this transition."; if (value.kind === "quote") return "This quote records an off-platform delivery fee and will not charge the customer online."; if (value.kind === "quote-status") return "The quote history is retained and the owner API will validate its current status."; return "This appends a manual delivery payment observation. Product payment records are not changed."; }
+function confirmationDescription(value: Mutation | null, data: PanelData | null, orderReference: string) {
+  if (!value) return "Review this change before saving.";
+  if (value.kind === "fulfilment") return `Order ${orderReference} will move to ${statusLabel(value.status)}. The owner API will verify payment, refund eligibility and the current state before applying this transition.`;
+  if (value.kind === "quote") return `${formatNaira(value.amountKobo)} will be saved with status Quoted as an NGN delivery quote for order ${orderReference}. This records an off-platform fee and will not charge the customer online.`;
+  if (value.kind === "quote-status") {
+    const quote = data?.quotes.find((entry) => entry.id === value.quoteId);
+    return quote
+      ? `Quote ${quote.id} for ${formatNaira(Number(quote.amountKobo))} will change from ${statusLabel(quote.status)} to ${statusLabel(value.status)} on order ${orderReference}. The quote history is retained.`
+      : `Quote ${value.quoteId} will change to ${statusLabel(value.status)} on order ${orderReference}.`;
+  }
+  const quote = data?.quotes.find((entry) => entry.id === value.quoteId);
+  const target = quote ? `Accepted quote ${quote.id} for ${formatNaira(Number(quote.amountKobo))}` : `an unlinked delivery payment record for order ${orderReference}`;
+  return `${target} will receive a manual ${statusLabel(value.status)} observation. This does not confirm a payment gateway transaction or change product payment records.`;
+}
 function confirmationLabel(value: Mutation | null) { return value?.kind === "quote" ? "Create quote" : value?.kind === "payment" ? "Record status" : "Confirm"; }
 function historyLabel(action: string, details: Record<string, unknown>) { const label = action.replace(/^order\.fulfilment\./, "Fulfilment: ").replace("delivery_quote.created", "Delivery quote created").replace("delivery_quote.status_changed", "Delivery quote status changed").replace("delivery_payment.recorded", "Delivery payment recorded"); const next = details.newStatus; return typeof next === "string" ? `${label} · ${statusLabel(next)}` : label; }
+
+function revision(data: PanelData): string {
+  const quoteState = data.quotes.map((quote) => `${quote.id}:${quote.amountKobo}:${quote.status}`).join("|");
+  const payment = data.fulfilment.latestDeliveryPayment;
+  return [data.fulfilment.version, data.fulfilment.orderStatus, data.fulfilment.productPaymentStatus, data.fulfilment.fulfilmentStatus,
+    data.fulfilment.latestDeliveryQuote?.id ?? "", data.fulfilment.latestDeliveryQuote?.status ?? "", quoteState,
+    payment?.id ?? "", payment?.status ?? "", payment?.quoteId ?? ""].join(";");
+}
+
+function isMutationValid(mutation: Mutation, data: PanelData): boolean {
+  if (data.fulfilment.orderStatus !== "paid" || data.fulfilment.productPaymentStatus !== "succeeded") return false;
+  if (mutation.kind === "fulfilment") return nextFulfilment[data.fulfilment.fulfilmentStatus] === mutation.status;
+  if (mutation.kind === "quote") return Number.isSafeInteger(mutation.amountKobo) && mutation.amountKobo > 0;
+  if (mutation.kind === "quote-status") return data.quotes.some((quote) => quote.id === mutation.quoteId && quote.status === "quoted");
+  const activeQuote = data.quotes.find((quote) => quote.status === "quoted" || quote.status === "accepted") ?? null;
+  const latestPayment = activeQuote && data.fulfilment.latestDeliveryPayment
+    && (data.fulfilment.latestDeliveryPayment.quoteId == null || data.fulfilment.latestDeliveryPayment.quoteId === activeQuote.id)
+    ? data.fulfilment.latestDeliveryPayment : null;
+  const choices = paymentNext[latestPayment?.status ?? "none"] ?? [];
+  const accepted = data.quotes.some((quote) => quote.id === mutation.quoteId && quote.status === "accepted");
+  return choices.includes(mutation.status) && (!mutation.quoteId || accepted);
+}

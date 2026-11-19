@@ -33,6 +33,7 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
   const [validation, setValidation] = useState("");
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
+  const [summaryRefreshError, setSummaryRefreshError] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
   const currentReference = useRef(reference);
@@ -54,6 +55,7 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
     setValidation("");
     setSaveError("");
     setNotice("");
+    setSummaryRefreshError("");
     setSaving(false);
     setLoading(true); setError(null);
     try {
@@ -68,6 +70,23 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
       if (requestId === readSequence.current && currentReference.current === requestReference) setLoading(false);
     }
   }, [adapter, reference, retry]);
+
+  const refreshAfterFulfilment = useCallback(async () => {
+    if (!adapter) throw new Error("The owner order service is unavailable.");
+    const requestId = ++readSequence.current;
+    const requestReference = reference;
+    try {
+      const result = await adapter.getOrder(requestReference);
+      if (requestId !== readSequence.current || currentReference.current !== requestReference) return;
+      loadedReference.current = requestReference;
+      setOrder(result);
+      setSummaryRefreshError("");
+    } catch (reason) {
+      if (requestId === readSequence.current && currentReference.current === requestReference)
+        setSummaryRefreshError("The fulfilment record was saved, but the order summary could not be refreshed. Reload the page to verify its badges.");
+      throw reason;
+    }
+  }, [adapter, reference]);
   useEffect(() => {
     void load();
     return () => {
@@ -129,8 +148,9 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
         <h2 id="order-status-heading" className="mb-3 font-display text-title font-normal">Order states</h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{getOrderBadges(displayedOrder).map((badge) => <div className="min-w-0 border border-border p-3" key={badge.label}><p className="m-0 text-caption text-text-muted">{badge.label}</p><div className="mt-2"><Badge tone={badgeTone(badge.value)}>{statusLabel(badge.value)}</Badge></div></div>)}</div>
       </section>
+      {summaryRefreshError && <Alert tone="info" title="Order summary is out of date">{summaryRefreshError}</Alert>}
 
-      {!providedAdapter && <FulfilmentPanel key={displayedOrder.orderReference} order={displayedOrder} />}
+      {!providedAdapter && <FulfilmentPanel key={displayedOrder.orderReference} order={displayedOrder} onMutationSuccess={refreshAfterFulfilment} />}
 
       <section aria-labelledby="items-heading" className="mb-8">
         <h2 id="items-heading" className="mb-3 font-display text-title font-normal">Items</h2>
