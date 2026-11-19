@@ -1,0 +1,153 @@
+import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
+import { DATABASE_POOL } from "../database/readiness.js";
+import type { Pool, PoolClient } from "pg";
+
+export type FulfilmentStatus = "unfulfilled" | "processing" | "dispatched" | "delivered" | "returned";
+export type DeliveryQuoteStatus = "quoted" | "accepted" | "declined" | "superseded";
+export type DeliveryPaymentStatus = "unpaid" | "paid" | "waived" | "refunded";
+
+const fulfilmentTransitions: Record<FulfilmentStatus, readonly FulfilmentStatus[]> = {
+  unfulfilled: ["processing"], processing: ["dispatched"], dispatched: ["delivered"], delivered: ["returned"], returned: [],
+};
+const deliveryPaymentTransitions: Record<DeliveryPaymentStatus | "none", readonly DeliveryPaymentStatus[]> = {
+  none: ["unpaid", "paid", "waived"], unpaid: ["paid", "waived"], paid: ["refunded"], waived: [], refunded: [],
+};
+
+export function isFulfilmentTransition(from: string, to: string): to is FulfilmentStatus {
+  return Object.hasOwn(fulfilmentTransitions, from) && fulfilmentTransitions[from as FulfilmentStatus].includes(to as FulfilmentStatus);
+}
+export function isDeliveryPaymentTransition(from: string | null, to: string): to is DeliveryPaymentStatus {
+  const state = from === null ? "none" : from;
+  return Object.hasOwn(deliveryPaymentTransitions, state) && deliveryPaymentTransitions[state as keyof typeof deliveryPaymentTransitions].includes(to as DeliveryPaymentStatus);
+}
+
+type OrderRow = { id: string; orderReference: string; orderStatus: string; fulfilmentStatus: FulfilmentStatus; productTotalKobo: string; updatedAt: string };
+type QuoteRow = { id: string; orderId: string; amountKobo: string; currency: string; status: DeliveryQuoteStatus; notes: string | null; quotedBy: number | null; quotedAt: Date; acceptedAt: Date | null; supersededAt: Date | null };
+type PaymentRow = { status: string | null };
+
+@Injectable()
+export class FulfilmentService {
+  constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
+  private db(): Pool { if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" }); return this.pool; }
+  private async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.db().connect();
+    try { await client.query("begin"); const result = await fn(client); await client.query("commit"); return result; }
+    catch (error) { await client.query("rollback"); throw error; } finally { client.release(); }
+  }
+  private async lockOrder(client: PoolClient, reference: string): Promise<OrderRow> {
+    const result = await client.query<OrderRow>(`select id,order_reference as "orderReference",order_status as "orderStatus",
+      fulfilment_status as "fulfilmentStatus",product_total_kobo::text as "productTotalKobo",to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt"
+      from orders where order_reference=$1 for update`, [reference]);
+    if (!result.rows[0]) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
+    return result.rows[0];
+  }
+  private async requirePaid(client: PoolClient, order: OrderRow, allowExistingRefund = false): Promise<void> {
+    const payment = await client.query<PaymentRow>(`select status from payment_attempts where order_id=$1 and provider='bachs'
+      order by created_at desc,id desc limit 1 for share`, [order.id]);
+    if (order.orderStatus !== "paid" || payment.rows[0]?.status !== "succeeded")
+      throw new ConflictException({ code: "ORDER_PAYMENT_NOT_VERIFIED" });
+    if (allowExistingRefund) return;
+    const refund = await client.query<{ blocked: boolean }>(`select exists(select 1 from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id
+      where pa.order_id=$1 and rr.status in ('requested','pending','ambiguous','succeeded')) as blocked`, [order.id]);
+    if (refund.rows[0]?.blocked) throw new ConflictException({ code: "ORDER_REFUND_BLOCKS_FULFILMENT" });
+  }
+  async read(reference: string) {
+    const order = await this.db().query<OrderRow>(`select id,order_reference as "orderReference",order_status as "orderStatus",
+      fulfilment_status as "fulfilmentStatus",product_total_kobo::text as "productTotalKobo",to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt"
+      from orders where order_reference=$1`, [reference]);
+    const row = order.rows[0]; if (!row) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
+    const [payment, quote, event] = await Promise.all([
+      this.db().query(`select status from payment_attempts where order_id=$1 and provider='bachs' order by created_at desc,id desc limit 1`, [row.id]),
+      this.db().query(`select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt" from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1`, [row.id]),
+      this.db().query(`select status,quote_id as "quoteId",notes,recorded_by as "recordedBy",recorded_at as "recordedAt" from delivery_payment_events where order_id=$1 order by recorded_at desc,id desc limit 1`, [row.id]),
+    ]);
+    return { orderReference: row.orderReference, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
+      productPaymentStatus: payment.rows[0]?.status ?? "created", productTotal: { amountKobo: Number(row.productTotalKobo), currency: "NGN" },
+      latestDeliveryQuote: quote.rows[0] ?? null, latestDeliveryPayment: event.rows[0] ?? null, version: row.updatedAt };
+  }
+  async history(reference: string) {
+    const result = await this.db().query(`select id,actor_admin_id as "actorAdminId",action,entity_type as "entityType",details,occurred_at as "occurredAt"
+      from audit_events where entity_type in ('order','delivery_quote','delivery_payment_event') and
+      (entity_id=(select id::text from orders where order_reference=$1) or details->>'orderReference'=$1)
+      order by occurred_at desc,id desc limit 100`, [reference]);
+    if (!result.rows.length) { const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]); if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" }); }
+    return { data: result.rows };
+  }
+  async transition(reference: string, next: FulfilmentStatus, actorId: number, expectedUpdatedAt?: string) {
+    return this.transaction(async client => {
+      const order = await this.lockOrder(client, reference);
+      if (expectedUpdatedAt && expectedUpdatedAt !== order.updatedAt) throw new ConflictException({ code: "ORDER_VERSION_CONFLICT", currentVersion: order.updatedAt });
+      if (order.fulfilmentStatus === next) {
+        await this.requirePaid(client, order, next === "returned");
+        return { orderReference: reference, fulfilmentStatus: next, version: order.updatedAt, unchanged: true };
+      }
+      if (!isFulfilmentTransition(order.fulfilmentStatus, next)) throw new ConflictException({ code: "FULFILMENT_TRANSITION_INVALID", currentStatus: order.fulfilmentStatus });
+      await this.requirePaid(client, order, next === "returned");
+      const saved = await client.query<{ updatedAt: string }>(`update orders set fulfilment_status=$2,updated_at=clock_timestamp() where id=$1 returning to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt"`, [order.id, next]);
+      await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,$2,'order',$3,$4::jsonb)`,
+        [actorId, `order.fulfilment.${next}`, order.id, JSON.stringify({ orderReference: reference, previousStatus: order.fulfilmentStatus, newStatus: next })]);
+      return { orderReference: reference, fulfilmentStatus: next, version: saved.rows[0]!.updatedAt, unchanged: false };
+    });
+  }
+  async createQuote(reference: string, input: { amountKobo: number; notes?: string | null }, actorId: number) {
+    return this.transaction(async client => {
+      const order = await this.lockOrder(client, reference);
+      if (!Number.isSafeInteger(input.amountKobo) || input.amountKobo <= 0) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_AMOUNT_INVALID" });
+      if (input.notes !== undefined && input.notes !== null && (typeof input.notes !== "string" || input.notes.length > 1000 || /\p{Cc}/u.test(input.notes))) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_NOTES_INVALID" });
+      const superseded = await client.query<{ id: string }>(`update delivery_quotes set status='superseded',superseded_at=clock_timestamp() where order_id=$1 and status='quoted' returning id`, [order.id]);
+      for (const prior of superseded.rows) await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.status_changed','delivery_quote',$2,$3::jsonb)`,
+        [actorId, prior.id, JSON.stringify({ orderReference: reference, previousStatus: "quoted", newStatus: "superseded", reason: "replacement_quote_created" })]);
+      const quote = await client.query<QuoteRow>(`insert into delivery_quotes(order_id,quoted_amount_kobo,currency,status,notes,quoted_by,quoted_at)
+        values($1,$2,'NGN','quoted',$3,$4,clock_timestamp()) returning id,order_id as "orderId",quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"`,
+        [order.id, String(input.amountKobo), input.notes?.trim() || null, actorId]);
+      const row = quote.rows[0]!;
+      await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.created','delivery_quote',$2,$3::jsonb)`,
+        [actorId, row.id, JSON.stringify({ orderReference: reference, amountKobo: input.amountKobo, currency: "NGN", status: row.status })]);
+      return row;
+    });
+  }
+  async quoteHistory(reference: string) {
+    const result = await this.db().query(`select dq.id,dq.quoted_amount_kobo::text as "amountKobo",dq.currency,dq.status,dq.notes,dq.quoted_by as "quotedBy",dq.quoted_at as "quotedAt",dq.accepted_at as "acceptedAt",dq.superseded_at as "supersededAt"
+      from delivery_quotes dq join orders o on o.id=dq.order_id where o.order_reference=$1 order by dq.quoted_at desc,dq.id desc`, [reference]);
+    if (!result.rowCount) { const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]); if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" }); }
+    return { data: result.rows };
+  }
+  async updateQuote(reference: string, quoteId: string, status: Exclude<DeliveryQuoteStatus,"quoted">, actorId: number) {
+    return this.transaction(async client => {
+      const order = await this.lockOrder(client, reference);
+      const result = await client.query<QuoteRow>(`select id,order_id as "orderId",quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt" from delivery_quotes where id=$1 and order_id=$2 for update`, [quoteId, order.id]);
+      const quote = result.rows[0]; if (!quote) throw new NotFoundException({ code: "DELIVERY_QUOTE_NOT_FOUND" });
+      if (quote.status === status) return quote;
+      if (quote.status !== "quoted" || !["accepted","declined","superseded"].includes(status)) throw new ConflictException({ code: "DELIVERY_QUOTE_TRANSITION_INVALID", currentStatus: quote.status });
+      if (status === "accepted") {
+        const previousAccepted = await client.query<{ id: string }>("update delivery_quotes set status='superseded',superseded_at=clock_timestamp() where order_id=$1 and id<>$2 and status='accepted' returning id", [order.id, quote.id]);
+        for (const prior of previousAccepted.rows) await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.status_changed','delivery_quote',$2,$3::jsonb)`,
+          [actorId, prior.id, JSON.stringify({ orderReference: reference, previousStatus: "accepted", newStatus: "superseded", reason: "replacement_quote_accepted" })]);
+      }
+      const saved = await client.query<QuoteRow>(`update delivery_quotes set status=($2::text)::varchar,accepted_at=case when $2::text='accepted' then clock_timestamp() else accepted_at end,superseded_at=case when $2::text='superseded' then clock_timestamp() else superseded_at end where id=$1 returning id,order_id as "orderId",quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"`, [quote.id,status]);
+      await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.status_changed','delivery_quote',$2,$3::jsonb)`,
+        [actorId, quote.id, JSON.stringify({ orderReference: reference, previousStatus: quote.status, newStatus: status })]);
+      return saved.rows[0];
+    });
+  }
+  async recordDeliveryPayment(reference: string, input: { quoteId?: string | null; status: DeliveryPaymentStatus; notes?: string | null }, actorId: number) {
+    return this.transaction(async client => {
+      const order = await this.lockOrder(client, reference);
+      const quoteId = input.quoteId?.toLowerCase() ?? null;
+      if (quoteId) {
+        const quote = await client.query<{ id: string; status: string }>("select id,status from delivery_quotes where id=$1 and order_id=$2 for share", [quoteId, order.id]);
+        if (!quote.rows[0]) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_ORDER_MISMATCH" });
+        if (["paid","refunded"].includes(input.status) && quote.rows[0].status !== "accepted") throw new ConflictException({ code: "DELIVERY_QUOTE_NOT_ACCEPTED" });
+      }
+      const prior = await client.query<{ id: string; status: DeliveryPaymentStatus; quoteId: string | null }>("select id,status,quote_id as \"quoteId\" from delivery_payment_events where order_id=$1 order by recorded_at desc,id desc limit 1 for update", [order.id]);
+      const previous = prior.rows[0];
+      if (previous?.status === input.status && previous.quoteId === quoteId) return { id: previous.id, status: input.status, unchanged: true };
+      if (!isDeliveryPaymentTransition(previous?.status ?? null, input.status)) throw new ConflictException({ code: "DELIVERY_PAYMENT_TRANSITION_INVALID", currentStatus: previous?.status ?? null });
+      if (input.notes !== undefined && input.notes !== null && (typeof input.notes !== "string" || input.notes.length > 1000 || /\p{Cc}/u.test(input.notes))) throw new UnprocessableEntityException({ code: "DELIVERY_PAYMENT_NOTES_INVALID" });
+      const event = await client.query<{ id: string; status: string; recordedAt: Date }>(`insert into delivery_payment_events(order_id,quote_id,status,notes,recorded_by,recorded_at) values($1,$2,$3,$4,$5,clock_timestamp()) returning id,status,recorded_at as "recordedAt"`, [order.id,quoteId,input.status,input.notes?.trim() || null,actorId]);
+      await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_payment.recorded','delivery_payment_event',$2,$3::jsonb)`,
+        [actorId,event.rows[0]!.id,JSON.stringify({ orderReference: reference, quoteId, previousStatus: previous?.status ?? null, newStatus: input.status })]);
+      return { ...event.rows[0], unchanged: false };
+    });
+  }
+}

@@ -24,7 +24,7 @@ interface Problem {
   correlationId: string;
   fieldErrors?: Array<{ path: string; code: string; message: string; variantId?: string }>;
   currentPolicy?: { versionId: string; version: number };
-  currentVersion?: number | null;
+  currentVersion?: number | string | null;
   detail?: string;
 }
 
@@ -109,6 +109,7 @@ function safeCurrentPolicy(value: unknown): Problem["currentPolicy"] {
 
 function safeCurrentVersion(value: unknown): Problem["currentVersion"] {
   if (value === null) return null;
+  if (typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(value)) return value;
   return Number.isSafeInteger(value) && (value as number) >= 1 ? value as number : undefined;
 }
 
