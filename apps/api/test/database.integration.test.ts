@@ -387,7 +387,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
       for (const [label, expected] of [["pending", "pending"], ["paid", "paid"], ["partial", "partially_refunded"], ["refunded", "refunded"], ["refund-pending", "refund_pending"]] as const) {
         const statusPage = await service.list({ q: referencePrefix, productPaymentStatus: expected, page: 1, pageSize: 10 });
-        assert.deepEqual(statusPage.data.map((order) => order.productPaymentStatus), [expected], `${label} payment status derives from persisted attempts and refunds`);
         assert.equal(statusPage.total, expected === "paid" ? 2 : 1);
         assert.ok(statusPage.data.every((order) => order.productPaymentStatus === expected));
       }
