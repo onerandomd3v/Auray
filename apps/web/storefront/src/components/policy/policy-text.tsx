@@ -90,17 +90,21 @@ export function PolicyText({
 const HEADING = /^(#{1,4})\s+(.*)$/;
 const LIST = /^\s*([-*]|\d+\.)\s+/;
 
-/** The major headings (Markdown # and ##), for an "On this page" list. Ids match PolicyText's. */
+/**
+ * Section headings for an "On this page" list: the ## headings, or the # headings when there are none
+ * (so a document title is not listed as a section). Ids match PolicyText's.
+ */
 export function policyOutline(content: string): Array<{ id: string; text: string }> {
   const ids = new Map<string, number>();
-  const out: Array<{ id: string; text: string }> = [];
+  const found: Array<{ id: string; text: string; level: number }> = [];
   for (const line of content.replace(/\r\n?/g, "\n").split("\n")) {
     const heading = HEADING.exec(line);
     if (!heading) continue;
     const id = headingId(heading[2], ids);
-    if (heading[1].length <= 2) out.push({ id, text: heading[2].replace(/\*\*/g, "") });
+    if (heading[1].length <= 2) found.push({ id, text: heading[2].replace(/\*\*/g, ""), level: heading[1].length });
   }
-  return out;
+  const sections = found.some((h) => h.level === 2) ? found.filter((h) => h.level === 2) : found;
+  return sections.map(({ id, text }) => ({ id, text }));
 }
 
 function headingId(text: string, seen: Map<string, number>): string {
