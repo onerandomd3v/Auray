@@ -1,0 +1,118 @@
+/**
+ * Customer interactions in a browser-like DOM: choosing a size and adding to the bag, editing the bag
+ * against server prices, the checkout form's validation and focus, and opening a private receipt link.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setupDom, settle, testing } from "./dom-setup";
+
+setupDom("http://localhost:3000/");
+
+const loadComponents = async () => ({
+  ...(await import("../src/components/product/variant-picker")),
+  ...(await import("../src/components/cart/bag-view")),
+  ...(await import("../src/components/checkout/checkout-flow")),
+  ...(await import("../src/components/receipt/receipt-view")),
+  ...(await import("../src/lib/api")),
+});
+
+test("choosing a size enables Add to bag, confirms politely and stores only ids and quantity", async () => {
+  const { VariantPicker, api } = await loadComponents();
+  const product = (await api().getProduct("olive-agbada"))!;
+  testing.render(<VariantPicker product={product} />);
+  const button = testing.screen.getByRole("button", { name: "Select a size" }) as HTMLButtonElement;
+  assert.equal(button.disabled, true);
+  assert.equal((testing.screen.getByLabelText(/XL/) as HTMLInputElement).disabled, true, "sold-out size is disabled");
+
+  testing.fireEvent.click(testing.screen.getByLabelText("L"));
+  const add = testing.screen.getByRole("button", { name: "Add to bag" }) as HTMLButtonElement;
+  assert.equal(add.disabled, false);
+  testing.fireEvent.click(add);
+  await settle();
+
+  assert.match(testing.screen.getByRole("status").textContent ?? "", /Added to your bag/);
+  assert.ok(testing.screen.getByRole("link", { name: "View bag" }));
+  const stored = JSON.parse(window.localStorage.getItem("auray.bag.v1") ?? "[]");
+  assert.deepEqual(Object.keys(stored[0]).sort(), ["productSlug", "quantity", "variantId"]);
+  assert.equal(stored[0].quantity, 1);
+});
+
+test("the bag reprices from the server, blocks checkout for sold-out lines and lets them be removed", async () => {
+  const { BagView, api } = await loadComponents();
+  const agbada = (await api().getProduct("olive-agbada"))!;
+  const blazer = (await api().getProduct("tailored-black-blazer"))!;
+  const { updateBag } = await import("../src/lib/cart/store");
+  updateBag(() => [
+    { variantId: agbada.variants[1].id, productSlug: agbada.slug, quantity: 1 },
+    { variantId: blazer.variants[0].id, productSlug: blazer.slug, quantity: 1 },
+  ]);
+  testing.render(<BagView />);
+  await testing.screen.findByRole("link", { name: "Olive Agbada" });
+  await settle(50);
+
+  assert.ok(testing.screen.getByText(/One piece is no longer available/));
+  assert.equal((testing.screen.getByRole("button", { name: "Continue to checkout" }) as HTMLButtonElement).disabled, true);
+
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Increase quantity of olive agbada" }));
+  await settle(50);
+  assert.ok(
+    testing.screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "₦120,000 each"),
+    "unit price shown once quantity is above 1",
+  );
+
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Remove it" }));
+  await settle(50);
+  assert.equal(testing.screen.queryByRole("link", { name: "Tailored Black Blazer" }), null);
+  assert.equal(testing.screen.getByRole("link", { name: /Continue to checkout/ }).getAttribute("href"), "/checkout");
+  assert.match(testing.screen.getByText("Total to pay now").parentElement?.textContent ?? "", /₦240,000/);
+});
+
+test("checkout: errors are summarised and focused, the review shows the details and the policy starts unchecked", async () => {
+  const { CheckoutFlow, api } = await loadComponents();
+  const agbada = (await api().getProduct("olive-agbada"))!;
+  const { updateBag } = await import("../src/lib/cart/store");
+  updateBag(() => [{ variantId: agbada.variants[0].id, productSlug: agbada.slug, quantity: 1 }]);
+  testing.render(<CheckoutFlow initialPolicy={await api().getCurrentPolicy()} />);
+  await settle(50);
+
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
+  await settle();
+  const summary = testing.screen.getByRole("alert");
+  assert.match(summary.textContent ?? "", /Please check these details/);
+  assert.ok(summary.parentElement?.contains(document.activeElement), "focus moves to the error summary");
+  assert.equal(testing.screen.getByLabelText(/Email/).getAttribute("aria-invalid"), "true");
+
+  const type = (label: RegExp, value: string) => testing.fireEvent.change(testing.screen.getByLabelText(label), { target: { value } });
+  type(/Full name/, "Ada Obi");
+  type(/^Email/, "ada@example.com");
+  type(/Phone number/, "0803 123 4567");
+  type(/Street address/, "12 Admiralty Way");
+  type(/Town or city/, "Lekki");
+  type(/State or region/, "Lagos");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
+  await settle();
+
+  assert.equal(document.activeElement?.textContent, "Review and pay", "focus moves to the step heading");
+  assert.ok(testing.screen.getByText("ada@example.com"));
+  const box = testing.screen.getByRole("checkbox", { name: /I have read and accept the Business Policies/ }) as HTMLInputElement;
+  assert.equal(box.checked, false, "acceptance is never pre-ticked");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: /Place order and pay/ }));
+  await settle();
+  assert.match(testing.screen.getByText(/Please read and accept the Business Policies to continue/).textContent ?? "", /accept/);
+});
+
+test("a private link opens the receipt, strips the token from the address bar and offers print and download", async () => {
+  window.history.replaceState(null, "", "/receipt/AUR-MOCK-PAID#t=mock-guest-token-for-preset-orders");
+  const { ReceiptView } = await loadComponents();
+  testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
+  assert.equal(window.location.hash, "", "token removed from the address bar on load");
+  assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "Order AUR-MOCK-PAID" }));
+  assert.ok(testing.screen.getByText("Payment confirmed"));
+  assert.ok(testing.screen.getByRole("button", { name: "Print" }));
+  assert.ok(testing.screen.getByRole("button", { name: "Download" }));
+
+  testing.cleanup();
+  window.history.replaceState(null, "", "/receipt/AUR-MOCK-PAID#t=this-token-is-long-enough-but-wrong-000");
+  testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
+  assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "This private link isn't working" }));
+});

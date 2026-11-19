@@ -79,3 +79,36 @@ pnpm --filter @auray/storefront typecheck
 pnpm --filter @auray/storefront test
 pnpm --filter @auray/storefront build
 ```
+
+## Tests and smoke checks
+
+`pnpm --filter @auray/storefront test` runs every file in `test/` with Node's test runner (`tsx`, plus `test/register-assets.mjs` so static image imports load):
+
+| File | Covers |
+| --- | --- |
+| `interaction.test.tsx` | Customer interactions in jsdom with Testing Library: size selection and Add to bag, bag repricing and sold-out removal, checkout error summary focus, the unchecked policy box, and opening a private receipt link (token stripped from the address bar). |
+| `journey.test.ts` | Journeys through every layer on the mock API: browse to paid receipt, failed payment, delayed confirmation, stock selling out before checkout, and private-page cache, index and referrer protection. |
+| `live-contract.test.tsx` | The live HTTP client and flows against the official contract fixtures. |
+| `catalogue`, `cart`, `checkout`, `policy`, `receipt`, `api`, `ui` | Unit tests for each area. |
+
+**Production smoke checks** (read-only, no orders):
+
+```bash
+STOREFRONT_URL=https://www.example.com pnpm --filter @auray/storefront smoke:site
+AURAY_API_URL=https://api.example.com pnpm --filter @auray/storefront smoke:live
+```
+
+`smoke:site` checks the following on a deployed storefront:
+- public pages render;
+- `/checkout`, `/checkout/return` and `/receipt/*` send `no-store`, `no-referrer` and `noindex`, and contain no token;
+- unknown pages return 404;
+- the mock payment page is unreachable in live mode.
+
+Use `SMOKE_MODE=mock` against a local mock-mode server. `smoke:live` checks the API from the storefront's side (see Live mode).
+
+**Accessibility:** the storefront targets WCAG 2.2 AA (see DESIGN.md). Before release, check every page with a keyboard and at 375px and 1440px:
+- the skip link comes first;
+- the menu traps focus and Escape returns it;
+- size selection works with the arrow keys;
+- a failed checkout submit focuses the error summary;
+- small text on olive stays at 90% ivory or more.

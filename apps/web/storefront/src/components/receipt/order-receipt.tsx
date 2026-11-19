@@ -80,7 +80,7 @@ export function OrderReceipt({ order }: { order: GuestOrder }) {
                   <span className="block text-caption text-text-muted">
                     {item.color} · Size {item.size}
                   </span>
-                  <span className="block text-caption text-text-subtle">{item.sku}</span>
+                  <span className="block text-caption text-text-muted">{item.sku}</span>
                 </td>
                 <td className="py-4 text-right tabular-nums text-text">{item.quantity}</td>
                 <td className="hidden py-4 text-right text-text-muted sm:table-cell">
