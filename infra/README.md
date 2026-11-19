@@ -102,7 +102,16 @@ Caddy serves only the three configured HTTPS hostnames. It listens on container 
 
 Configure Cloudflare DNS records for the storefront, admin and API to the VPS and proxy them through Cloudflare. Set Full (strict), enable the intended WAF/rate limiting, and restrict inbound VPS traffic to Cloudflare's current published IP ranges on TCP 443. Keep Caddy's `CADDY_TRUSTED_PROXY_CIDRS` in sync with the Cloudflare list and the host firewall. The API must not be reachable around Caddy from the public network.
 
-Caddy accepts `CF-Connecting-IP` only from configured trusted proxy peers, derives `{client_ip}`, and replaces the inbound value with that derived value upstream. Direct clients cannot choose the IP used by the API checkout limiter. Caddy sets safe forwarded headers for the upstream; do not configure Express/Nest to trust arbitrary proxy headers. Cloudflare's IP ranges change: refresh both firewall and Caddy lists from Cloudflare's official IP ranges as an operational change and verify Caddy config before reloading.
+Caddy accepts `CF-Connecting-IP` only from configured trusted proxy peers, derives `{client_ip}`, and replaces the inbound value with that derived value upstream. Direct clients cannot choose the IP used by the API checkout limiter. Caddy sets safe forwarded headers for the upstream; do not configure Express/Nest to trust arbitrary proxy headers. Cloudflare's IP ranges change: refresh both firewall and Caddy lists from Cloudflare's official IP ranges as an operational change. `CADDY_TRUSTED_PROXY_CIDRS` is passed into the container environment, so editing `infra/.env` and reloading Caddy alone keeps the container's old value. Recreate Caddy after updating the ranges, then inspect its active configuration through the local admin API to confirm the ranges Caddy loaded:
+
+```sh
+docker compose --env-file infra/.env -f infra/compose.production.yml \
+  up -d --force-recreate --no-deps caddy
+docker compose --env-file infra/.env -f infra/compose.production.yml \
+  exec -T caddy wget -qO- http://127.0.0.1:2019/config/apps/http/servers
+```
+
+The Caddy admin API is bound inside the container and is not published to the host. Check the `trusted_proxies` entries in the returned active server configuration against Cloudflare's current ranges before considering the update complete.
 
 Admin responses and API admin, guest-order, checkout and payment routes are marked `private, no-store`; private API responses also receive `no-referrer`. Caddy itself has no caching layer. Product media delivery through R2 is a separate public-media path.
 
@@ -120,7 +129,28 @@ The named `postgres_data` volume survives container replacement and normal `down
 
 ## Health, restart, rollout and rollback
 
-`storefront` and `admin` probe their local Next.js root routes. `api` probes `/ready`, which performs a bounded PostgreSQL query; `/health` is liveness only. PostgreSQL uses `pg_isready`. Caddy validates its loaded configuration and certificate files. Check `docker compose ps` and `docker compose logs --tail=100 <service>`; avoid logging `.env` contents or private customer/provider data.
+`storefront` and `admin` probe their local Next.js root routes. `api` probes `/ready`, which performs a bounded PostgreSQL query; `/health` is liveness only. PostgreSQL uses `pg_isready`. Caddy's health check runs `caddy validate` against the mounted Caddyfile and certificate/key files; it does not inspect Caddy's active in-memory configuration or the certificate currently served. Check `docker compose ps` and `docker compose logs --tail=100 <service>`; avoid logging `.env` contents or private customer/provider data.
+
+After rotating an origin certificate, recreate Caddy and compare the certificate served directly by the VPS with the expected certificate for each hostname. Use the origin IP to bypass Cloudflare DNS and use SNI for each hostname:
+
+```bash
+set -euo pipefail
+origin_cert=/path/to/caddy-origin.crt
+vps_ip=203.0.113.10
+expected_fingerprint="$(openssl x509 -in "$origin_cert" -noout -fingerprint -sha256)"
+
+for host in shop.example.com admin.example.com api.example.com; do
+  served_fingerprint="$(openssl s_client -connect "${vps_ip}:443" \
+    -servername "$host" -showcerts </dev/null 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256)"
+  if [[ "$served_fingerprint" != "$expected_fingerprint" ]]; then
+    printf 'The origin is not serving the expected certificate for %s.\n' "$host" >&2
+    exit 1
+  fi
+done
+```
+
+Replace the example hosts and IP with the deployment values. A matching fingerprint confirms that the expected leaf certificate is being served for every hostname; it does not verify Cloudflare DNS or Full (strict) behavior through Cloudflare.
 
 Build and tag immutable images for the approved revision, run the migration job if required, and update only affected services. For example: `docker compose ... up -d --no-deps storefront` after loading its new immutable image. Keep the prior image tag available. To roll an app back, set `AURAY_IMAGE_TAG` to the prior compatible tag and recreate only that app. A database migration may require a forward fix or verified database restore; an application image rollback alone does not reverse schema changes.
 
