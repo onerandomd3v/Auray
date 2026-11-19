@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import Page from "../src/app/page";
+import Page from "../src/app/(owner)/page";
 
 test("admin renders the owner catalogue dashboard and navigation", () => {
   const markup = renderToStaticMarkup(<Page />);
