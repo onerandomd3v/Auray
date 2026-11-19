@@ -5,7 +5,7 @@ import type { Category } from "../../lib/api/types";
 export function CategoryTabs({ categories, current }: { categories: Category[]; current?: string }) {
   const tabs = [{ href: "/shop", label: "All", active: !current }, ...categories.map((c) => ({ href: `/shop/${c.slug}`, label: c.name, active: c.slug === current }))];
   return (
-    <nav aria-label="Categories" className="-mx-5 overflow-x-auto px-5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
+    <nav aria-label="Categories" className="-mx-5 overflow-x-auto px-5 [mask-image:linear-gradient(to_right,black_85%,transparent)] [scrollbar-width:none] sm:mx-0 sm:px-0 sm:[mask-image:none] [&::-webkit-scrollbar]:hidden">
       <ul className="flex min-w-max gap-2">
         {tabs.map((t) => (
           <li key={t.href}>

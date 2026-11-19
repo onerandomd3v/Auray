@@ -13,7 +13,7 @@ export function OrderReceipt({ order }: { order: GuestOrder }) {
     <article aria-labelledby="receipt-title" className="flex flex-col gap-10">
       <header className="flex flex-col gap-3">
         <p className="index text-text-muted">{paid ? "Receipt" : "Order status"}</p>
-        <h1 id="receipt-title" className="font-display text-display-md text-text md:text-display-lg">
+        <h1 id="receipt-title" className="font-display text-display-sm text-text sm:text-display-md md:text-display-lg">
           Order {order.orderReference}
         </h1>
         <p className="text-small text-text-muted">
@@ -25,7 +25,7 @@ export function OrderReceipt({ order }: { order: GuestOrder }) {
         <h2 id="status-title" className="sr-only">
           Status
         </h2>
-        <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-5 lg:grid-cols-4">
           {(
             [
               ["Order", <StatusBadge key="o" kind="order" value={order.orderStatus} />],

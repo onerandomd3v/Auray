@@ -111,7 +111,7 @@ export default async function HomePage() {
         </h2>
         <div className="grid md:grid-cols-2">
           {featured.map(({ category, cover }, i) => (
-            <div key={category.slug} className="group relative h-[78svh] min-h-[32rem] overflow-hidden bg-surface-deep md:h-[92svh]">
+            <div key={category.slug} className="group relative h-[64svh] min-h-[26rem] overflow-hidden bg-surface-deep md:h-[92svh]">
               {/* The image is a mouse/touch shortcut; the button is the accessible link. */}
               <Link href={`/shop/${category.slug}`} tabIndex={-1} aria-hidden="true" className="sheen absolute inset-0">
                 <Image

@@ -15,7 +15,7 @@ export default async function CheckoutPage() {
 
   return (
     <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-      <PageHeader align="editorial" eyebrow="Checkout" title="Checkout" description="No account needed. Your details are used only for this order." />
+      <PageHeader align="editorial" title="Checkout" description="No account needed. Your details are used only for this order." />
       {policy ? (
         <CheckoutFlow initialPolicy={policy} />
       ) : (

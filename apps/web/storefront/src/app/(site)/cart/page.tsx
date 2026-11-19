@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Your bag", robots: { index: false } 
 export default function CartPage() {
   return (
     <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-      <PageHeader align="editorial" eyebrow="Bag" title="Your bag" />
+      <PageHeader align="editorial" title="Your bag" />
       <BagView />
     </div>
   );
