@@ -14,7 +14,7 @@
  * Payment: `initiatePayment` returns a local stand-in for the Bachs hosted page (/checkout/mock-payment),
  * where `mockSettlePayment` simulates success, failure, cancellation or a delayed confirmation.
  *
- * Preset guest orders (token "mock-guest-token"): AUR-MOCK-PENDING, AUR-MOCK-FAILED, AUR-MOCK-PAID.
+ * Preset guest orders (token MOCK_GUEST_TOKEN, "mock-guest-token-for-preset-orders"): AUR-MOCK-PENDING, AUR-MOCK-FAILED, AUR-MOCK-PAID.
  */
 import { ApiError } from "../errors";
 import type {
@@ -37,7 +37,7 @@ import type {
 } from "../types";
 import { mockCategories, mockProducts, type MockImageKey, type MockProductSeed } from "./catalogue";
 
-export const MOCK_GUEST_TOKEN = "mock-guest-token";
+export const MOCK_GUEST_TOKEN = "mock-guest-token-for-preset-orders";
 export const DELIVERY_DISCLOSURE = "Delivery is quoted and paid separately outside this website.";
 
 const ngn = (amountKobo: number): Money => ({ amountKobo, currency: "NGN" });

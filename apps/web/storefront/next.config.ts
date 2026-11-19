@@ -3,8 +3,23 @@ import type { NextConfig } from "next";
 // Product images are served from the R2 media origin in live mode; mock images are bundled locally.
 const mediaOrigin = process.env.AURAY_MEDIA_ORIGIN ? new URL(process.env.AURAY_MEDIA_ORIGIN) : null;
 
+// Private pages (checkout, payment return, receipts) carry one-time tokens in cookies or URL fragments:
+// never cache them anywhere, never send a referrer from them, never index them.
+const privateHeaders = [
+  { key: "Cache-Control", value: "no-store, max-age=0" },
+  { key: "Referrer-Policy", value: "no-referrer" },
+  { key: "X-Robots-Tag", value: "noindex, nofollow" },
+];
+
 const config: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [
+      { source: "/checkout/:path*", headers: privateHeaders },
+      { source: "/checkout", headers: privateHeaders },
+      { source: "/receipt/:path*", headers: privateHeaders },
+    ];
+  },
   images: {
     remotePatterns: mediaOrigin
       ? [{ protocol: mediaOrigin.protocol.replace(":", "") as "http" | "https", hostname: mediaOrigin.hostname, pathname: "/**" }]

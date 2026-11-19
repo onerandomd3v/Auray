@@ -118,7 +118,7 @@ export function PaymentStatus({ initial }: { initial: PaymentCheck }) {
               Your private order link
             </label>
             <p id="receipt-link-hint" className="text-caption text-text-muted">
-              Keep it safe. Anyone with this link can see your order. It is the only way to check your order online.
+              Keep it safe. Anyone with this link can see your order. It works for 90 days from today and is the only way to check your order online.
             </p>
             <div className="flex flex-col gap-3 sm:flex-row">
               <input

@@ -20,7 +20,7 @@ export function SiteFooter({ shop, help, store }: SiteFooterProps) {
   ].filter((c): c is { label: string; href: string } => c !== null);
 
   return (
-    <footer className="bg-surface-brand text-ivory">
+    <footer className="bg-surface-brand text-ivory print:hidden">
       <div className="mx-auto max-w-page px-5 pt-20 sm:px-8 lg:px-12 lg:pt-28">
         <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
           <div className="flex max-w-sm flex-col gap-4">
