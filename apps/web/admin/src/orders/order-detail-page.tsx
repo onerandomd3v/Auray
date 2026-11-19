@@ -14,6 +14,7 @@ import { badgeTone, formatNaira, formatOrderDate, getOrderBadges, statusLabel } 
 import type { GuestDetailsCorrection, OrderRecord } from "./types";
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
+import { FulfilmentPanel } from "./fulfilment-panel";
 
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type FormValues = { name: string; email: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; reasonCode: string };
@@ -128,6 +129,8 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
         <h2 id="order-status-heading" className="mb-3 font-display text-title font-normal">Order states</h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{getOrderBadges(displayedOrder).map((badge) => <div className="min-w-0 border border-border p-3" key={badge.label}><p className="m-0 text-caption text-text-muted">{badge.label}</p><div className="mt-2"><Badge tone={badgeTone(badge.value)}>{statusLabel(badge.value)}</Badge></div></div>)}</div>
       </section>
+
+      {!providedAdapter && <FulfilmentPanel key={displayedOrder.orderReference} order={displayedOrder} />}
 
       <section aria-labelledby="items-heading" className="mb-8">
         <h2 id="items-heading" className="mb-3 font-display text-title font-normal">Items</h2>

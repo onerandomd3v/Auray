@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { FulfilmentPanel } from "../src/orders/fulfilment-panel";
+import type { OrderRecord } from "../src/orders/types";
+import { testing } from "./interaction-test-setup";
+
+const reference = "AUR-ABC123";
+const quoteId = "00000000-0000-4000-8000-000000000001";
+const initialFulfilment = { orderReference: reference, orderStatus: "paid", fulfilmentStatus: "unfulfilled", productPaymentStatus: "succeeded", productTotal: { amountKobo: 200000, currency: "NGN" }, latestDeliveryQuote: null, latestDeliveryPayment: null, version: "2026-11-19T10:00:00.000Z" };
+const quote = { id: quoteId, amountKobo: "250000", currency: "NGN", status: "quoted", notes: "Courier", quotedAt: "2026-11-19T10:00:00.000Z", acceptedAt: null };
+
+function order(overrides: Partial<OrderRecord> = {}): OrderRecord {
+  return {
+    orderReference: reference, createdAt: "2026-11-19T09:00:00.000Z", orderStatus: "confirmed", productPaymentStatus: "paid", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: "not_quoted",
+    items: [], productTotalKobo: 200000, customer: { name: "Ada", email: "ada@example.test", phone: "+2348012345000" },
+    deliveryAddress: { line1: "1 Road", line2: null, city: "Lagos", state: "Lagos", postalCode: null, country: "NG" }, acceptedPolicyVersionId: "policy-1", history: [], ...overrides,
+  };
+}
+
+function response(data: unknown) { return new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } }); }
+function provideCsrfCookie() {
+  const original = Object.getOwnPropertyDescriptor(document, "cookie");
+  Object.defineProperty(document, "cookie", { configurable: true, get: () => `__Host-auray-admin-csrf=${"a".repeat(43)}` });
+  return () => { if (original) Object.defineProperty(document, "cookie", original); else Reflect.deleteProperty(document, "cookie"); };
+}
+
+test("fulfilment transition confirms, submits expected version, and reloads authoritative state", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  let state = initialFulfilment;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input); const method = (init.method ?? "GET").toUpperCase();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    if (method === "PATCH") { assert.equal(body?.status, "processing"); assert.equal(body?.expectedVersion, state.version); state = { ...state, fulfilmentStatus: "processing", version: "2026-11-19T10:01:00.000Z" }; return response({ ...state, unchanged: false }); }
+    if (url.endsWith("/fulfilment")) return response(state);
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("Unfulfilled");
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.screen.findByText("The owner record was updated.");
+    assert.equal(calls.filter((call) => call.method === "PATCH").length, 1);
+    assert.equal(calls.find((call) => call.method === "PATCH")?.body?.expectedVersion, "2026-11-19T10:00:00.000Z");
+    assert.ok(testing.screen.getByText("Processing"));
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("unverified product payment blocks fulfilment, quote and payment mutations", async () => {
+  const originalFetch = globalThis.fetch;
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    if (init.method && init.method !== "GET") writes += 1;
+    const url = String(input);
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, orderStatus: "pending", productPaymentStatus: "created" });
+    if (url.endsWith("/delivery-quotes")) return response([quote]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("Product payment is not verified");
+    assert.equal((testing.screen.getByRole("button", { name: "Mark processing" }) as HTMLButtonElement).disabled, true);
+    assert.equal((testing.screen.getByRole("button", { name: "Create delivery quote" }) as HTMLButtonElement).disabled, true);
+    assert.equal((testing.screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled, true);
+    assert.equal(writes, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("stale fulfilment version reloads current state and explains the conflict before retry", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let fulfilmentReads = 0;
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    if (init.method === "PATCH") { writes += 1; return new Response(JSON.stringify({ error: { code: "ORDER_VERSION_CONFLICT" } }), { status: 409 }); }
+    if (url.endsWith("/fulfilment")) { fulfilmentReads += 1; return response({ ...initialFulfilment, version: fulfilmentReads === 1 ? "2026-11-19T10:00:00.000Z" : "2026-11-19T10:05:00.000Z" }); }
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("Unfulfilled");
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.waitFor(() => assert.ok(testing.screen.getAllByText(/order changed while you were working/i).length > 0));
+    assert.equal(fulfilmentReads, 2);
+    assert.equal(writes, 1);
+    assert.ok(testing.screen.getByRole("button", { name: "Mark processing" }));
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("delivery quote amount is validated as NGN and confirmation protects creation", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const writes: Array<{ method: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input); const method = (init.method ?? "GET").toUpperCase();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    if (method !== "GET") writes.push({ method, body });
+    if (method === "POST") return response({ ...quote, amountKobo: String(body?.amountKobo), status: "quoted" });
+    if (url.endsWith("/fulfilment")) return response(initialFulfilment);
+    if (url.endsWith("/delivery-quotes")) return response(writes.length ? [{ ...quote, amountKobo: "12550" }] : []);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("No delivery quotes have been recorded.");
+    testing.fireEvent.change(testing.screen.getByLabelText("Amount (NGN)"), { target: { value: "0" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create delivery quote" }));
+    assert.match((await testing.screen.findByRole("alert")).textContent ?? "", /positive delivery amount/);
+    assert.equal(writes.length, 0);
+    testing.fireEvent.change(testing.screen.getByLabelText("Amount (NGN)"), { target: { value: "125.50" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create delivery quote" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create quote" }));
+    await testing.screen.findByText("The owner record was updated.");
+    await testing.waitFor(() => assert.equal(writes.length, 1));
+    assert.equal(writes[0]?.body?.amountKobo, 12550);
+    assert.equal(writes[0]?.body?.currency, undefined);
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("accepted quote can be linked to a manually recorded delivery payment without product-payment writes", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let currentQuote = { ...quote, status: "quoted" };
+  let latestPaymentStatus = "none";
+  const writes: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input); const method = (init.method ?? "GET").toUpperCase();
+    const body = typeof init.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    if (method !== "GET") writes.push({ url, method, body });
+    if (method === "PUT") { currentQuote = { ...currentQuote, status: String(body?.status) }; return response(currentQuote); }
+    if (method === "POST") { latestPaymentStatus = String(body?.status); return response({ status: latestPaymentStatus, quoteId: body?.quoteId, notes: body?.notes, recordedAt: "2026-11-19T10:03:00.000Z", id: "payment-1" }); }
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryQuote: currentQuote, latestDeliveryPayment: latestPaymentStatus === "none" ? null : { status: latestPaymentStatus, quoteId, recordedAt: "2026-11-19T10:03:00.000Z" } });
+    if (url.endsWith("/delivery-quotes")) return response([currentQuote]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByRole("button", { name: "Accept" });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Accept" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.waitFor(() => assert.equal(currentQuote.status, "accepted"));
+    await testing.screen.findByText("The owner record was updated.");
+
+    testing.fireEvent.change(testing.screen.getByLabelText("Record status"), { target: { value: "paid" } });
+    testing.fireEvent.change(testing.screen.getByLabelText("Accepted quote"), { target: { value: quoteId } });
+    testing.fireEvent.change(testing.screen.getByLabelText("Notes (optional)", { selector: "input" }), { target: { value: "Cash received" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
+    const confirm = testing.screen.getByRole("button", { name: "Record status" });
+    testing.fireEvent.click(confirm);
+    testing.fireEvent.click(confirm);
+    await testing.waitFor(() => assert.equal(latestPaymentStatus, "paid"));
+    assert.equal(writes.filter((entry) => entry.method === "POST").length, 1);
+    assert.equal(writes.find((entry) => entry.method === "POST")?.body?.quoteId, quoteId);
+    assert.equal(writes.some((entry) => entry.url.includes("payment-attempt") || entry.url.endsWith("/payment")), false);
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
