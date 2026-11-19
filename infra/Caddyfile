@@ -1,0 +1,41 @@
+{
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXY_CIDRS}
+		client_ip_headers CF-Connecting-IP
+	}
+}
+
+https://{$STOREFRONT_HOST} {
+	tls {$CADDY_ORIGIN_CERT_FILE} {$CADDY_ORIGIN_KEY_FILE}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
+	reverse_proxy storefront:3000
+}
+
+https://{$ADMIN_HOST} {
+	tls {$CADDY_ORIGIN_CERT_FILE} {$CADDY_ORIGIN_KEY_FILE}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Cache-Control "private, no-store"
+		Referrer-Policy "no-referrer"
+	}
+	reverse_proxy admin:3001
+}
+
+https://{$API_HOST} {
+	tls {$CADDY_ORIGIN_CERT_FILE} {$CADDY_ORIGIN_KEY_FILE}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+	}
+	@private path /v1/admin/* /admin/* /v1/guest/* /v1/checkouts* /v1/payments/*
+	header @private Cache-Control "private, no-store"
+	header @private Referrer-Policy "no-referrer"
+	reverse_proxy api:4000 {
+		header_up -CF-Connecting-IP
+		header_up CF-Connecting-IP {client_ip}
+	}
+}

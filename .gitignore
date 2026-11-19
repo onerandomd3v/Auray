@@ -19,3 +19,6 @@ coverage/
 *.sqlite3
 __pycache__/
 .archify/
+
+# Local TLS material used by the production-like Compose stack
+/infra/local-tls/
