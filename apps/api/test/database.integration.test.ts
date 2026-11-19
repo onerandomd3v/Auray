@@ -113,6 +113,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const refundWebhookClaimMigrationHash = await hashFor("0019_refund_webhook_claim_token.sql");
     const sendByteDeliveryTrackingMigrationHash = await hashFor("0020_sendbyte_delivery_tracking.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
+      await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
+      await migrationClient.query("drop function if exists auray_enqueue_order_email()");
       await migrationClient.query("alter table provider_webhook_events drop column if exists processing_claim_token");
       await migrationClient.query("alter table refund_attempts drop constraint if exists refund_attempts_dispatch_fee_bearer_check, drop column if exists dispatch_fee_bearer");
       await migrationClient.query("drop index if exists refund_attempts_one_active_per_charge_uq");
@@ -2080,12 +2082,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 0);
       assert.deepEqual((await pool.query("select status from payment_attempts where order_id=$1", [persisted.id])).rows[0], { status: "created" });
       assert.equal(Number((await pool.query("select count(*)::int as count from payment_events where payment_attempt_id in (select id from payment_attempts where order_id=$1)", [persisted.id])).rows[0]!.count), 1);
-      const orderNotification = (await pool.query<{ idempotencyKey: string; eventType: string; recipient: string; payload: { orderId?: string; orderReference?: string; orderStatus?: string; productTotalKobo?: string } }>(
+      const orderNotification = (await pool.query<{ idempotencyKey: string; eventType: string; recipient: string; payload: { orderId?: string; orderReference?: string; orderStatus?: string; fulfilmentStatus?: string; productTotalKobo?: string } }>(
         `select idempotency_key as "idempotencyKey",event_type as "eventType",recipient,payload
-         from email_outbox where idempotency_key=$1`, [`cod395:order-created:${persisted.id}`])).rows[0]!;
+         from email_outbox where idempotency_key=$1`, [`cod409:order-created:${persisted.id}`])).rows[0]!;
       assert.equal(orderNotification.eventType, "guest_order.created");
       assert.equal(orderNotification.recipient, customer.email);
-      assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, orderStatus: "pending_payment", productTotalKobo: "7500" });
+      assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, orderStatus: "pending_payment", fulfilmentStatus: "unfulfilled", productTotalKobo: "7500" });
       assert.equal(JSON.stringify(orderNotification.payload).includes(rawToken), false,
         "transactional notification does not persist the guest bearer token");
 
@@ -2189,6 +2191,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(paidNotification.count, 1, "a verified paid transition atomically enqueues one paid notification");
         assert.equal(paidNotification.eventType, "guest_order.paid");
         assert.equal(paidNotification.orderStatus, "paid");
+        await pool.query("update orders set fulfilment_status='processing' where id=$1", [paidOrderId]);
+        const fulfilmentNotification = (await pool.query<{ eventType: string; status: string }>(
+          `select event_type as "eventType",payload->>'fulfilmentStatus' as status from email_outbox
+           where idempotency_key=$1`, [`cod409:fulfilment-status:${paidOrderId}:processing`])).rows[0]!;
+        assert.deepEqual(fulfilmentNotification, { eventType: "guest_order.status", status: "processing" });
         assert.equal(Number((await pool.query("select count(*)::int as count from provider_webhook_events where provider_event_id='evt_payment_integration' and processing_status='processed'")).rows[0]!.count), 1);
 
         await t.test("owner refund persists one intent, survives concurrent replay and never changes payment or inventory", async (t) => {
