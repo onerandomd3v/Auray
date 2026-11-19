@@ -10,6 +10,7 @@ import { Reflector } from "@nestjs/core";
 import {
   AdminAuthService,
   type AuthRequest,
+  type AdminCredential,
   verifyBffHeaders,
 } from "./admin-auth.service.js";
 
@@ -64,7 +65,7 @@ export class AdminNamespaceGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const controllerPath = this.reflector.get(PATH_METADATA, context.getClass());
     const handlerPath = this.reflector.get(PATH_METADATA, context.getHandler());
-    const request = context.switchToHttp().getRequest<AuthRequest>();
+    const request = context.switchToHttp().getRequest<AuthRequest & { adminCredential?: AdminCredential }>();
     const policy = adminRoutePolicy(
       controllerPath,
       handlerPath,
@@ -76,7 +77,7 @@ export class AdminNamespaceGuard implements CanActivate {
     response.setHeader("Referrer-Policy", "no-referrer");
     if (!verifyBffHeaders(request)) throw new UnauthorizedException();
     if (policy === "restricted_auth") return true;
-    await this.auth.authenticate(request);
+    request.adminCredential = await this.auth.authenticate(request);
     return true;
   }
 }
