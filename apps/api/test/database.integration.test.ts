@@ -17,8 +17,9 @@ import { PolicyService, type PolicyTransaction } from "../src/policies/policy.se
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
-import { ProviderError } from "../src/providers/contracts.js";
+import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
+import { NotificationsService } from "../src/notifications/notifications.service.js";
 import * as commerceSchema from "../src/database/schema.js";
 import type { AddressInfo } from "node:net";
 import { AppModule } from "../src/app.module.js";
@@ -101,6 +102,20 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  const deliveryProbe = randomUUID();
+  const deliveryProbeRow = (await pool.query<{ id: string }>(
+    "insert into email_outbox (idempotency_key,event_type,recipient,payload) values ($1,'guest_order.status','review@example.test','{}') returning id",
+    [`cod409:delivery-transition:${deliveryProbe}`],
+  )).rows[0]!;
+  const deliveryProbeMessageId = `sendbyte-review-${deliveryProbe}`;
+  await pool.query("update email_outbox set provider_message_id=$2,delivery_status='delivered' where id=$1", [deliveryProbeRow.id, deliveryProbeMessageId]);
+  const notifications = new NotificationsService(pool, {} as EmailSender);
+  await notifications.recordDelivery({ eventId: `complaint-${deliveryProbe}`, providerMessageId: deliveryProbeMessageId, status: "complained", retryable: false });
+  assert.equal((await pool.query("select delivery_status from email_outbox where id=$1", [deliveryProbeRow.id])).rows[0]!.delivery_status, "complained",
+    "a complaint arriving after delivery becomes the current delivery state");
+  await notifications.recordDelivery({ eventId: `old-delivery-${deliveryProbe}`, providerMessageId: deliveryProbeMessageId, status: "delivered", retryable: false, createdAt: new Date(0) });
+  assert.equal((await pool.query("select delivery_status from email_outbox where id=$1", [deliveryProbeRow.id])).rows[0]!.delivery_status, "complained",
+    "an older delivery replay cannot overwrite a later complaint");
   await context.test("admin-auth migration backfills populated legacy recovery state and revokes incompatible sessions", async () => {
     const hashFor = async (name: string) => createHash("sha256").update(await readFile(new URL(`../drizzle/${name}`, import.meta.url))).digest("hex");
     const recoveryMigrationHash = await hashFor("0013_admin_auth_recovery_state.sql");

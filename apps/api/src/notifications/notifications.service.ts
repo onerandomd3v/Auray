@@ -36,10 +36,18 @@ export class NotificationsService {
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";
+        const orderStatus = typeof data.orderStatus === "string" ? data.orderStatus.replaceAll("_", " ") : undefined;
+        const fulfilmentStatus = row.type === "guest_order.status" && typeof data.fulfilmentStatus === "string"
+          ? data.fulfilmentStatus.replaceAll("_", " ")
+          : undefined;
+        const statusDetails = [orderStatus && `Order status: ${orderStatus}`, fulfilmentStatus && `Fulfilment status: ${fulfilmentStatus}`]
+          .filter(Boolean)
+          .map((status) => escapeHtml(status!))
+          .join(". ");
         const result = await this.sender.sendTransactional({
           to: row.recipient, from: row.senderEmail,
           subject: `${label} · ${reference}`,
-          html: `<p>${label} for order <strong>${escapeHtml(reference)}</strong>${typeof data.orderStatus === "string" ? `: ${escapeHtml(data.orderStatus.replaceAll("_", " "))}` : ""}.</p>${amount ? `<p>Product total: ${escapeHtml(amount)}</p>` : ""}`,
+          html: `<p>${label} for order <strong>${escapeHtml(reference)}</strong>${statusDetails ? `: ${statusDetails}.` : "."}</p>${amount ? `<p>Product total: ${escapeHtml(amount)}</p>` : ""}`,
           idempotencyKey: row.key,
         });
         const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
@@ -78,6 +86,7 @@ export class NotificationsService {
         [outbox.rows[0].id, event.eventId, event.status, event.createdAt ?? new Date()]);
       if (!insert.rows.length) { await client.query("commit"); return { duplicate: true, matched: true }; }
       if (event.status !== "unknown") await client.query(`update email_outbox set delivery_status=case
+        when $2='complained' and delivery_status='delivered' then 'complained'
         when delivery_status in ('delivered','bounced','complained') then delivery_status else $2 end,
         delivered_at=case when $2='delivered' and delivery_status not in ('bounced','complained')
           then coalesce(delivered_at,clock_timestamp()) else delivered_at end,

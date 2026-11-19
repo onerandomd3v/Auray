@@ -123,6 +123,17 @@ test("a stale worker cannot complete a row reclaimed by a newer attempt", async 
   assert.deepEqual(queries.at(-1)!.values, ["row-stale", "msg-stale", 2]);
 });
 
+test("order status notifications include the current fulfilment stage", async () => {
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-status", key: "status-key", type: "guest_order.status", recipient: "buyer@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "AUR-5", orderStatus: "paid", fulfilmentStatus: "dispatched" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let html = "";
+  const sender = { sendTransactional: async (message) => { html = message.html; return { providerMessageId: "msg-status" }; } } as EmailSender;
+  await new NotificationsService(pool, sender).dispatch(1);
+  assert.match(html, /Order status: paid/);
+  assert.match(html, /Fulfilment status: dispatched/);
+});
+
 test("delivery webhook event duplicate is idempotent and never overwrites a prior event", async () => {
   let inserts = 0;
   const client = { query: async (sql: string) => {
@@ -136,4 +147,21 @@ test("delivery webhook event duplicate is idempotent and never overwrites a prio
   const result = await service.recordDelivery({ eventId: "evt-1", providerMessageId: "msg-1", status: "delivered", retryable: false });
   assert.deepEqual(result, { duplicate: true, matched: true });
   assert.equal(inserts, 1);
+});
+
+test("a complaint can supersede delivery while later delivered replays stay suppressed", async () => {
+  let updateSql = "";
+  const client = { query: async (sql: string) => {
+    if (sql === "begin" || sql === "commit" || sql === "rollback") return { rows: [] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-delivery" }] };
+    if (sql.includes("insert into email_delivery_events")) return { rows: [{ id: "event-new" }] };
+    if (sql.includes("update email_outbox set delivery_status")) { updateSql = sql; return { rows: [], rowCount: 1 }; }
+    return { rows: [] };
+  }, release() {} };
+  const pool = { connect: async () => client } as unknown as Pool;
+  const service = new NotificationsService(pool, {} as EmailSender);
+  const result = await service.recordDelivery({ eventId: "evt-complaint", providerMessageId: "msg-1", status: "complained", retryable: false });
+  assert.deepEqual(result, { duplicate: false, matched: true });
+  assert.match(updateSql, /when \$2='complained' and delivery_status='delivered' then 'complained'/);
+  assert.match(updateSql, /when delivery_status in \('delivered','bounced','complained'\) then delivery_status/);
 });
