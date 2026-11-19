@@ -291,12 +291,16 @@ export function clearAdminCookies(response: Response): Response {
   ]);
 }
 
-/** Refresh the browser cookie only after an API response proves the owner session was accepted. */
-export function refreshAdminSessionCookie(response: Response, request: Request, upstreamStatus: number): Response {
-  if (upstreamStatus === 401 || upstreamStatus === 403 || upstreamStatus >= 500) return response;
-  const token = readCookie(request, adminCookieNames.session);
-  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return response;
-  return setAdminCookies(response, [{ name: "session", value: token, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS }]);
+/** Refresh the browser credential pair only after an authenticated API call succeeds. */
+export function refreshAdminSessionCookies(response: Response, request: Request, upstreamStatus: number): Response {
+  if (upstreamStatus < 200 || upstreamStatus >= 300) return response;
+  const session = readCookie(request, adminCookieNames.session);
+  const csrf = readCookie(request, adminCookieNames.csrf);
+  if (!session || !/^[A-Za-z0-9_-]{43}$/.test(session) || !csrf || !/^[A-Za-z0-9_-]{43}$/.test(csrf)) return response;
+  return setAdminCookies(response, [
+    { name: "session", value: session, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS },
+    { name: "csrf", value: csrf, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS },
+  ]);
 }
 
 export function jsonValue(value: unknown, key: string): unknown {

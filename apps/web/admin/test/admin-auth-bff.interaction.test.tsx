@@ -37,6 +37,36 @@ function response(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 }
 
+function createCookieJar() {
+  let now = 0;
+  const cookies = new Map<string, { value: string; expiresAt: number }>();
+  return {
+    advance(seconds: number) { now += seconds * 1_000; },
+    apply(response: Response) {
+      for (const setCookie of response.headers.getSetCookie()) {
+        const [pair, ...attributes] = setCookie.split(";");
+        const separator = pair!.indexOf("=");
+        const name = pair!.slice(0, separator);
+        const value = pair!.slice(separator + 1);
+        const maxAge = Number(attributes.find((attribute) => /^\s*Max-Age=/i.test(attribute))?.split("=", 2)[1]);
+        if (!Number.isFinite(maxAge) || maxAge <= 0) cookies.delete(name);
+        else cookies.set(name, { value, expiresAt: now + maxAge * 1_000 });
+      }
+    },
+    header() {
+      return [...cookies.entries()]
+        .filter(([, cookie]) => cookie.expiresAt > now)
+        .map(([name, cookie]) => `${name}=${cookie.value}`)
+        .join("; ");
+    },
+    has(name: string) {
+      const cookie = cookies.get(name);
+      return Boolean(cookie && cookie.expiresAt > now);
+    },
+    time() { return now; },
+  };
+}
+
 test("admin BFF allows only the fixed auth, catalogue, and policy routes", async () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
@@ -137,6 +167,7 @@ test("MFA forwards the exact browser CSRF header and hides the session token", a
   assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
   assert.equal(upstreamHeaders?.get("authorization"), null);
   assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${sessionToken};`) && value.includes("HttpOnly")));
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.csrf}=${sessionCsrf};`) && value.includes("Max-Age=43200") && !value.includes("HttpOnly")));
   assert.ok(!JSON.stringify(responseBody).includes(sessionToken));
 });
 
@@ -236,8 +267,10 @@ test("login, MFA, wrapped Nest session response and protected layout complete on
     },
   });
   assert.equal(mfa.status, 200);
-  const sessionCookie = mfa.headers.getSetCookie().find((value) => value.startsWith(`${adminCookieNames.session}=`))!.split(";", 1)[0]!;
-  const sessionRequest = new Request("https://admin.example.test/api/admin/auth/session", { headers: { cookie: sessionCookie } });
+  const mfaCookies = mfa.headers.getSetCookie();
+  const sessionCookie = mfaCookies.find((value) => value.startsWith(`${adminCookieNames.session}=`))!.split(";", 1)[0]!;
+  const sessionCsrfCookie = mfaCookies.find((value) => value.startsWith(`${adminCookieNames.csrf}=`))!.split(";", 1)[0]!;
+  const sessionRequest = new Request("https://admin.example.test/api/admin/auth/session", { headers: { cookie: `${sessionCookie}; ${sessionCsrfCookie}` } });
   const checked = await sessionRoute(sessionRequest, {
     ...dependencies,
     fetcher: async (input, init) => {
@@ -250,13 +283,70 @@ test("login, MFA, wrapped Nest session response and protected layout complete on
   assert.deepEqual(checkedPayload, { data: { ownerId: 1, email } });
   const owner = parseOwnerSessionPayload(checkedPayload);
   assert.deepEqual(owner, { ownerId: 1, email });
-  assert.ok(checked.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
+  const checkedCookies = checked.headers.getSetCookie();
+  assert.ok(checkedCookies.some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
+  assert.ok(checkedCookies.some((value) => value.startsWith(`${adminCookieNames.csrf}=${sessionCsrf};`) && value.includes("Max-Age=43200") && !value.includes("HttpOnly")));
 
   const content = "protected catalogue page";
   let sessionChecked = false;
   const rendered = await authorizeOwnerContent(content, async () => { sessionChecked = true; return owner; }, () => { throw new Error("Protected route rejected an authenticated owner."); }, "production");
   assert.equal(sessionChecked, true);
   assert.equal(rendered, content);
+});
+
+test("an active authenticated session renews both cookies beyond the original 12-hour window", async () => {
+  const challenge = token();
+  const challengeCsrf = token();
+  const session = token();
+  const csrf = token();
+  const jar = createCookieJar();
+  const authenticated = await verifyMfaRoute(request("/api/admin/auth/mfa/verify", { code: "123456" }, `${adminCookieNames.challenge}=${challenge}; ${adminCookieNames.csrf}=${challengeCsrf}`, challengeCsrf), {
+    ...dependencies,
+    fetcher: async () => response({ sessionToken: session, csrfToken: csrf, idleTimeoutSeconds: 43_200 }),
+  });
+  assert.equal(authenticated.status, 200);
+  jar.apply(authenticated);
+  assert.ok(jar.has(adminCookieNames.session));
+  assert.ok(jar.has(adminCookieNames.csrf));
+
+  for (let window = 0; window < 2; window += 1) {
+    jar.advance(43_199);
+    if (window === 1) assert.ok(jar.time() > 43_200 * 1_000, "the original cookie window has elapsed");
+    const cookieHeader = jar.header();
+    assert.match(cookieHeader, new RegExp(`${adminCookieNames.session}=${session}`));
+    assert.match(cookieHeader, new RegExp(`${adminCookieNames.csrf}=${csrf}`));
+    const checked = await sessionRoute(new Request("https://admin.example.test/api/admin/auth/session", { headers: { cookie: cookieHeader } }), {
+      ...dependencies,
+      fetcher: async (_input, init) => {
+        assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${session}`);
+        return response({ data: { ownerId: 1, email: "owner@example.test" } });
+      },
+    });
+    assert.equal(checked.status, 200);
+    const renewed = checked.headers.getSetCookie();
+    assert.equal(renewed.length, 2);
+    assert.ok(renewed.some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
+    assert.ok(renewed.some((value) => value.startsWith(`${adminCookieNames.csrf}=${csrf};`) && value.includes("Max-Age=43200") && !value.includes("HttpOnly")));
+    jar.apply(checked);
+  }
+
+  assert.ok(jar.time() > 43_200 * 1_000);
+  assert.ok(jar.has(adminCookieNames.session));
+  assert.ok(jar.has(adminCookieNames.csrf));
+});
+
+test("unsuccessful upstream responses never renew either owner cookie", async () => {
+  const session = token();
+  const csrf = token();
+  const variantId = "123e4567-e89b-42d3-a456-426614174000";
+  for (const status of [400, 401, 403, 409, 422, 500, 503]) {
+    const result = await variantByIdRoute(request(`/api/admin/catalog/variants/${variantId}`, { onHand: 4 }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"), { params: Promise.resolve({ id: variantId }) }, {
+      ...dependencies,
+      fetcher: async () => response({ error: { code: "UPSTREAM_FAILURE" } }, status),
+    });
+    assert.equal(result.status, status, `preserve upstream status ${status}`);
+    assert.deepEqual(result.headers.getSetCookie(), [], `do not renew cookies for upstream status ${status}`);
+  }
 });
 
 test("recovery keeps the grant HttpOnly and does not accept a browser-selected credential", async () => {
@@ -311,6 +401,7 @@ test("catalogue stock BFF accepts a stock-only update and forwards the authentic
   assert.equal(upstreamHeaders?.get("authorization"), `Bearer ${session}`);
   assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
   assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.csrf}=${csrf};`) && value.includes("Max-Age=43200") && !value.includes("HttpOnly")));
 
   let invalidCalls = 0;
   const invalid = await variantByIdRoute(request(`/api/admin/catalog/variants/${variantId}`, { onHand: 4, available: 99 }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"), { params: Promise.resolve({ id: variantId }) }, {

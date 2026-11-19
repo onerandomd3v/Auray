@@ -1,4 +1,4 @@
-import { adminError, adminJson, callAdminApi, isAdminApiResult, readJsonObject, refreshAdminSessionCookie, type AdminBffDependencies } from "./admin-bff";
+import { adminError, adminJson, callAdminApi, isAdminApiResult, readJsonObject, refreshAdminSessionCookies, type AdminBffDependencies } from "./admin-bff";
 
 type RouteContext = Readonly<{ params: Promise<Readonly<Record<string, string>>> }>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -24,7 +24,7 @@ function validVariant(body: Record<string, unknown>, partial = false): boolean {
 
 async function returnApi(request: Request, result: Awaited<ReturnType<typeof callAdminApi>>): Promise<Response> {
   if (!isAdminApiResult(result)) return result;
-  return refreshAdminSessionCookie(adminJson(result.payload, result.status), request, result.status);
+  return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
 }
 
 function encodeQuery(request: Request): string | Response {

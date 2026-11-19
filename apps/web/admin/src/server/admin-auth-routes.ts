@@ -8,7 +8,7 @@ import {
   isAdminApiResult,
   onlyKeys,
   readJsonObject,
-  refreshAdminSessionCookie,
+  refreshAdminSessionCookies,
   type AdminBffDependencies,
 } from "./admin-bff";
 
@@ -131,7 +131,7 @@ export async function rotateRecoveryCodesRoute(request: Request, dependencies: A
   if (!isAdminApiResult(result)) return result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
   const data = dataRecord(result.payload);
-  return refreshAdminSessionCookie(adminJson(data && Array.isArray(data.recoveryCodes) ? { recoveryCodes: data.recoveryCodes } : result.payload, result.status), request, result.status);
+  return refreshAdminSessionCookies(adminJson(data && Array.isArray(data.recoveryCodes) ? { recoveryCodes: data.recoveryCodes } : result.payload, result.status), request, result.status);
 }
 
 export async function sessionRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
@@ -139,7 +139,7 @@ export async function sessionRoute(request: Request, dependencies: AdminBffDepen
   const result = await callAdminApi(request, "/v1/admin/auth/session", "GET", "session", undefined, dependencies);
   if (!isAdminApiResult(result)) return result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
-  return refreshAdminSessionCookie(adminJson(result.payload, result.status), request, result.status);
+  return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
 }
 
 export async function logoutRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {

@@ -1,4 +1,4 @@
-import { adminError, adminJson, callAdminApi, isAdminApiResult, readJsonObject, refreshAdminSessionCookie, type AdminBffDependencies } from "./admin-bff";
+import { adminError, adminJson, callAdminApi, isAdminApiResult, readJsonObject, refreshAdminSessionCookies, type AdminBffDependencies } from "./admin-bff";
 
 type RouteContext = Readonly<{ params: Promise<Readonly<Record<string, string>>> }>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -6,7 +6,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 async function resultResponse(request: Request, result: Awaited<ReturnType<typeof callAdminApi>>, refreshSession = true): Promise<Response> {
   if (!isAdminApiResult(result)) return result;
   const response = adminJson(result.payload, result.status);
-  return refreshSession ? refreshAdminSessionCookie(response, request, result.status) : response;
+  return refreshSession ? refreshAdminSessionCookies(response, request, result.status) : response;
 }
 
 export async function readPolicyRoute(request: Request, section: "draft" | "preview", dependencies: AdminBffDependencies = {}): Promise<Response> {
