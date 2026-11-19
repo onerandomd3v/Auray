@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { Controller, Get, Module } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
@@ -259,9 +259,23 @@ test("admin authentication routes require the BFF key and a session; auth respon
   const error = await unauthenticated.text();
   assert.doesNotMatch(error, /never-log-this-password|owner@example/);
 
-  process.env.ADMIN_BFF_KEYS = JSON.stringify({
-    current: randomBytes(32).toString("base64url"),
+  const unauthenticatedRefund = await fetch(`${base}/v1/admin/refunds`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paymentAttemptId: randomBytes(16).toString("hex"), amountKobo: "10000", idempotencyKey: "refund-security-test-0001", confirmed: true }),
   });
+  assert.equal(unauthenticatedRefund.status, 401, "refund initiation is protected by the global owner-only admin guard");
+  assert.equal(unauthenticatedRefund.headers.get("cache-control"), "no-store");
+
+  process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: randomBytes(32).toString("base64url") });
+  const unauthenticatedRefundRead = await fetch(`${base}/v1/admin/refunds/${randomUUID()}`, {
+    headers: {
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    },
+  });
+  assert.equal(unauthenticatedRefundRead.status, 401, "valid BFF transport credentials do not bypass the global owner guard for refund reads");
+
   const validKeyButNoSession = await fetch(`${base}/v1/admin/auth/session`, {
     headers: {
       "x-auray-bff-key-id": "current",

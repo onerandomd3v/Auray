@@ -915,7 +915,7 @@ export class PaymentService {
 function checkoutRequest(orderReference: string, amountKobo: bigint, customerEmail: string, idempotencyKey: string, successUrl: string, cancelUrl: string) {
   return { orderReference, amount: decimalNgn(amountKobo), currency: "NGN", customerEmail, idempotencyKey, successUrl, cancelUrl };
 }
-function validPaidAmount(payment: BachsPaymentRecord, baseAmount: bigint): boolean {
+export function validPaidAmount(payment: BachsPaymentRecord, baseAmount: bigint): boolean {
   const paid = parseDecimalNgn(payment.amountPaid);
   const paymentAmount = parseDecimalNgn(payment.amount);
   const fee = parseDecimalNgn(payment.feeAmount);

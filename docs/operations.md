@@ -46,4 +46,14 @@ An ambiguous attempt has a persisted stable idempotency key, immutable request h
 
 Never retry or close an attempt when the provider evidence is incomplete or contradictory. Keep the reservation and escalate to Bachs support; do not create a replacement payment attempt or invent a new idempotency key. An order with a confirmed charge but no active stock reservation is recorded as `on_hold` with provider charge, amount paid, currency, fee attribution, payment method and refundability snapshot. Disable automatic fulfilment, preserve its audit history and route it for manual financial review. Refund execution remains under COD-408 and must use a fresh provider inquiry.
 
+## SendByte outbox dispatch
+
+The API inserts order notifications into PostgreSQL but does not start a background dispatcher. Production deployment must configure a host cron or systemd timer to run the built dispatcher in the API container every minute. For example, after replacing the placeholder with the deployment's actual API container name:
+
+```cron
+* * * * * docker exec <api-container> pnpm --filter @auray/api sendbyte:outbox:dispatch:built -- --limit=50
+```
+
+Each invocation claims one bounded batch and exits. Database row locks and attempt fencing protect overlapping invocations; the lease allows recovery after a worker exits unexpectedly. Monitor the command's sent/retry/failed counts and alert on terminal failures. Transient provider errors are retried by subsequent scheduled runs; after correcting a terminal configuration/permission problem, run `pnpm --filter @auray/api sendbyte:outbox:dispatch:built -- --retry-failed` once to requeue those rows.
+
 Release inventory only when Bachs confirms the entire checkout is terminal and the associated charge is conclusively failed with zero funds collected, or the checkout is terminal with an explicit no-payment state. An individual failed collection on an open checkout is not terminal. Successful collection, amount/currency mismatch, or a success webhook conflicting with an expiry snapshot must remain recoverable and must never silently acknowledge the success evidence.

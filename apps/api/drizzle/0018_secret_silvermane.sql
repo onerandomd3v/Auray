@@ -1,0 +1,2 @@
+ALTER TABLE "refund_attempts" ADD COLUMN "dispatch_fee_bearer" varchar(16);--> statement-breakpoint
+ALTER TABLE "refund_attempts" ADD CONSTRAINT "refund_attempts_dispatch_fee_bearer_check" CHECK ("refund_attempts"."dispatch_fee_bearer" is null or "refund_attempts"."dispatch_fee_bearer" in ('org','customer'));

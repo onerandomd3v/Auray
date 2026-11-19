@@ -9,10 +9,12 @@ import { ProvidersModule } from "./providers/providers.module.js";
 import { AdminAuthModule } from "./admin-auth/admin-auth.module.js";
 import { APP_GUARD } from "@nestjs/core";
 import { AdminNamespaceGuard } from "./admin-auth/admin-namespace.guard.js";
+import { NotificationsController } from "./notifications/notifications.controller.js";
+import { NotificationsService } from "./notifications/notifications.service.js";
 
 @Module({
   imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule],
-  controllers: [AppController],
-  providers: [{ provide: APP_GUARD, useClass: AdminNamespaceGuard }],
+  controllers: [AppController, NotificationsController],
+  providers: [NotificationsService, { provide: APP_GUARD, useClass: AdminNamespaceGuard }],
 })
 export class AppModule {}
