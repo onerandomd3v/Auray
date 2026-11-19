@@ -2372,7 +2372,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              "a same-key replay retires an undispatched request after its provider write scope changes");
            assert.equal(providerRefundCalls, 0, "retiring an unsent intent never calls Bachs");
           process.env.BACHS_API_KEY = originalBachsKey;
-           const activeInput = { ...input, idempotencyKey: `refund-concurrent-${randomUUID()}` };
+          const activeInput = { ...input, idempotencyKey: `refund-concurrent-${randomUUID()}`, retryOfRefundId: preflightRequestId };
           const firstRefund = refunds.create(activeInput);
           firstRefundState.task = firstRefund;
           const providerDispatchStarted = await Promise.race([
@@ -2398,12 +2398,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              select $1,$2,'refund.pagination_test','pending','{}'::jsonb,event_time.at from event_time cross join generate_series(1,55)`,
             [createdRequestId, createdAttemptId],
           );
+          const paymentAuditTotal = Number((await pool.query<{ count: string }>(
+            `select count(*)::text as count from refund_events re join refund_requests rr on rr.id=re.refund_request_id where rr.payment_attempt_id=$1`,
+            [paymentAttemptId],
+          )).rows[0]!.count);
           const firstAuditPage = await refunds.listReviewHistory(paymentAttemptId);
           assert.equal(firstAuditPage.data.length, 50, "one audit response is bounded to fifty events");
           assert.ok(firstAuditPage.nextCursor);
-          assert.ok(firstAuditPage.data.every((event) => event.refundRequestId === createdRequestId), "every page remains attached to its refund request");
+          assert.ok(firstAuditPage.data.every((event) => [preflightRequestId, createdRequestId].includes(event.refundRequestId)),
+            "each payment-scoped audit event remains attached to a request for that payment");
           const secondAuditPage = await refunds.listReviewHistory(paymentAttemptId, firstAuditPage.nextCursor!);
-          assert.equal(secondAuditPage.data.length, 6, "the continuation returns the remaining bounded event set");
+          assert.equal(firstAuditPage.data.length + secondAuditPage.data.length, paymentAuditTotal,
+            "same-timestamp keyset pages return the complete payment history");
           const firstIds = new Set(firstAuditPage.data.map((event) => event.id));
           assert.ok(secondAuditPage.data.every((event) => !firstIds.has(event.id)), "same-timestamp keyset pages do not skip or duplicate events");
           await assert.rejects(() => refunds.listReviewHistory(randomUUID(), firstAuditPage.nextCursor!),
