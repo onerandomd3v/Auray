@@ -8,6 +8,7 @@ import { CatalogueService } from "../src/catalogue/catalogue.service.js";
 import { CatalogueOwnerGuard, CATALOGUE_OWNER_AUTHORIZER } from "../src/catalogue/owner-auth.js";
 import { createApiApplication } from "../src/main.js";
 import { AdminBffGuard } from "../src/admin-auth/admin-bff.guard.js";
+import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 
 const writeCalls: string[] = [];
 
@@ -23,6 +24,7 @@ const writeCalls: string[] = [];
     },
     CatalogueOwnerGuard,
     AdminBffGuard,
+    { provide: ProductMediaService, useValue: {} },
     { provide: CATALOGUE_OWNER_AUTHORIZER, useValue: { authorize: async () => ({ ownerId: 1 }) } },
   ],
 })
@@ -93,6 +95,10 @@ test("AppModule keeps health routes and denies every catalogue management path b
     ["PUT", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000"],
     ["PATCH", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/status"],
     ["GET", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/variants"],
+    ["GET", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/media"],
+    ["POST", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/media"],
+    ["PUT", "/v1/admin/catalog/media/00000000-0000-4000-8000-000000000000"],
+    ["DELETE", "/v1/admin/catalog/media/00000000-0000-4000-8000-000000000000"],
     ["POST", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/variants"],
     ["GET", "/v1/admin/catalog/variants/00000000-0000-4000-8000-000000000000"],
     ["PUT", "/v1/admin/catalog/variants/00000000-0000-4000-8000-000000000000"],
