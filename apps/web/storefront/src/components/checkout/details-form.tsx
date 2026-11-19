@@ -1,6 +1,6 @@
 "use client";
 
-import type { FormEvent } from "react";
+import { useRef, type FormEvent } from "react";
 import { deliveryCountries } from "../../lib/checkout/countries";
 import { DETAILS_LIMITS, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
 import { Alert } from "../ui/alert";
@@ -28,7 +28,8 @@ type Props = {
   showSummary: boolean;
   disabled: boolean;
   onChange: (field: DetailsField, value: string) => void;
-  onSubmit: () => void;
+  /** Returns false when the details are invalid; focus then moves to the error summary. */
+  onSubmit: () => boolean;
 };
 
 /**
@@ -48,14 +49,17 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
     onChange: (e: { target: { value: string } }) => onChange(name, e.target.value),
     ...extra,
   });
+  const summaryRef = useRef<HTMLDivElement>(null);
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    onSubmit();
+    // Move focus to the error summary (rendered on this submit) so the problems are read out first.
+    if (!onSubmit()) window.setTimeout(() => summaryRef.current?.focus(), 0);
   };
 
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-10">
       {showSummary && errorFields.length ? (
+        <div ref={summaryRef} tabIndex={-1} className="focus:outline-none">
         <Alert tone="danger" title="Please check these details">
           <ul className="flex flex-col gap-1">
             {errorFields.map((f) => (
@@ -67,6 +71,7 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
             ))}
           </ul>
         </Alert>
+        </div>
       ) : null}
 
       <fieldset className="flex flex-col gap-6">

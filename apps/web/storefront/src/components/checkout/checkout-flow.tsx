@@ -91,10 +91,11 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
     const result = validateDetails(draft);
     setErrors(result.errors);
     setShowErrorSummary(true);
-    if (!result.details) return;
+    if (!result.details) return false;
     setNotice(null);
     setStep("review");
     window.scrollTo({ top: 0 });
+    return true;
   };
 
   const toDetails = () => {
