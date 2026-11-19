@@ -1,0 +1,13 @@
+# Local integration-test-only override. Do not include this file in deployment.
+# The database is bound to loopback and remains in a separate project/volume.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:55432:5432"
+    networks:
+      - data
+      - test_host
+
+networks:
+  test_host:
+    driver: bridge

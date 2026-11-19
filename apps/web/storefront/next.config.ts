@@ -1,4 +1,11 @@
 import type { NextConfig } from "next";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const workspaceRoot = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../..",
+);
 
 // Product images are served from the R2 media origin in live mode; mock images are bundled locally.
 const mediaOrigin = process.env.AURAY_MEDIA_ORIGIN ? new URL(process.env.AURAY_MEDIA_ORIGIN) : null;
@@ -13,6 +20,7 @@ const privateHeaders = [
 
 const config: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: workspaceRoot,
   async headers() {
     return [
       { source: "/checkout/:path*", headers: privateHeaders },
