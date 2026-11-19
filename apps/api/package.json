@@ -14,6 +14,7 @@
     "sendbyte:outbox:dispatch:built": "node dist/admin-scripts/scripts/dispatch-sendbyte-outbox.js",
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
     "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
+    "payments:reconcile:built": "node dist/admin-scripts/scripts/reconcile-bachs-payments.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
