@@ -162,6 +162,13 @@
       "when": 1795095765570,
       "tag": "0022_product_media_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795099741228,
+      "tag": "0023_business_settings_owner_contract",
+      "breakpoints": true
     }
   ]
 }

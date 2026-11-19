@@ -737,12 +737,19 @@ export const storeSettings = pgTable(
     businessName: varchar("business_name", { length: 200 }).notNull(),
     supportEmail: varchar("support_email", { length: 320 }),
     supportPhone: varchar("support_phone", { length: 40 }),
-    supportAddress: text("support_address"),
+    whatsappUrl: varchar("whatsapp_url", { length: 2048 }),
+    businessAddress: text("support_address"),
     supportHours: text("support_hours"),
+    version: integer("version").notNull().default(1),
+    createdAt: createdAt(),
     updatedBy: smallint("updated_by").references(() => adminUsers.id, { onDelete: "restrict" }),
     updatedAt: updatedAt(),
   },
-  (table) => [check("store_settings_singleton_id", sql`${table.id} = 1`)],
+  (table) => [
+    check("store_settings_singleton_id", sql`${table.id} = 1`),
+    check("store_settings_version_positive", sql`${table.version} > 0`),
+    check("store_settings_business_name_nonempty", sql`length(btrim(${table.businessName})) > 0`),
+  ],
 );
 
 export const schema = {

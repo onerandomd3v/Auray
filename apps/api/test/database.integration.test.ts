@@ -105,6 +105,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  await pool.query("truncate store_settings");
+  const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
+  const businessSettingsMigrationClient = await pool.connect();
+  await businessSettingsMigrationClient.query("begin");
+  try {
+    await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
+    await businessSettingsMigrationClient.query("commit");
+  } catch (error) {
+    await businessSettingsMigrationClient.query("rollback");
+    throw error;
+  } finally {
+    businessSettingsMigrationClient.release();
+  }
+  await migrate(db, { migrationsFolder });
+  assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 0,
+    "the isolated pre-0023 migration creates no placeholder business settings");
   const deliveryProbe = randomUUID();
   const deliveryProbeRow = (await pool.query<{ id: string }>(
     "insert into email_outbox (idempotency_key,event_type,recipient,payload) values ($1,'guest_order.status','review@example.test','{}') returning id",
@@ -132,6 +149,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const sendByteDeliveryTrackingMigrationHash = await hashFor("0020_sendbyte_delivery_tracking.sql");
     const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
     const productMediaLifecycleMigrationHash = await hashFor("0022_product_media_lifecycle.sql");
+    const businessSettingsMigrationHash = await hashFor("0023_business_settings_owner_contract.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
       await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
       await migrationClient.query("drop function if exists auray_enqueue_order_email()");
@@ -156,6 +174,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       try {
         // Rewind the current head migration before removing older entries so Drizzle
         // can replay the intentionally simulated legacy schema in order.
+        await migrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
         await migrationClient.query("alter table product_media drop constraint if exists product_media_storage_state_check, drop column if exists storage_state");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [productMediaLifecycleMigrationHash]);
         await revertRefundMigrations(migrationClient);
@@ -185,7 +205,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await pool.query("update admin_users set totp_secret_encrypted='encrypted-key:v1',totp_enabled_at=clock_timestamp() where id=2");
     await pool.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.bootstrap_completed','admin_user','1','{}'),(1,'admin.mfa_recovery_started','admin_auth_challenge','legacy-grant','{}'),(2,'admin.bootstrap_completed','admin_user','2','{}'),(2,'admin.mfa_enrolled','admin_user','2','{}'),(3,'admin.bootstrap_completed','admin_user','3','{}'),(null,'admin.operator_recovery','admin_user','3','{}')");
     await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(2,$3,$4,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(3,$5,$6,1,clock_timestamp(),clock_timestamp()+interval '1 hour')", ["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64), "f".repeat(64)]);
+    await pool.query("insert into store_settings(id,business_name) values(1,'   ')");
     await migrate(db, { migrationsFolder });
+    assert.equal((await pool.query("select business_name from store_settings where id=1")).rows[0]!.business_name, "   ",
+      "migration preserves a blank legacy business name without inventing a replacement");
+    assert.equal((await pool.query<{ convalidated: boolean }>("select convalidated from pg_constraint where conname='store_settings_business_name_nonempty'")).rows[0]!.convalidated, false,
+      "the nonempty name constraint is staged until legacy data is corrected");
+    await pool.query("update store_settings set business_name='Auray Legacy' where id=1");
+    await assert.rejects(pool.query("update store_settings set business_name='   ' where id=1"), { code: "23514" },
+      "the staged check still rejects new invalid values");
     assert.equal((await pool.query("select revision from policy_drafts where id=1")).rows[0]!.revision, 1,
       "the new draft revision migration backfills a populated older draft");
     const migratedOwners = await pool.query<{ id: number; mfa_state: string }>("select id,mfa_state from admin_users order by id");
@@ -237,6 +265,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
   assert.equal(Number(tables[0]?.count), 33, "expected all commerce and admin-auth tables in public schema");
+  const businessSettingsColumns = await pool.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_schema='public' and table_name='store_settings'",
+  );
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "whatsapp_url"));
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "version"));
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "created_at"));
 
   const previousMediaOrigin = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
   process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
@@ -592,6 +626,96 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const sessionHeaders = { ...bffHeaders, authorization: `Bearer ${httpSession.sessionToken}` };
       assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: sessionHeaders })).status, 200,
         "a completed MFA session passes the actual HTTP owner guard");
+      const businessSettingsUrl = `${httpBase}/admin/settings/business`;
+      const publicSettingsUrl = `${httpBase}/store-info`;
+      const uninitializedPublicSettings = await fetch(publicSettingsUrl);
+      assert.equal(uninitializedPublicSettings.status, 200);
+      assert.deepEqual(await uninitializedPublicSettings.json(), { data: null });
+      assert.match(uninitializedPublicSettings.headers.get("cache-control") ?? "", /s-maxage=60/);
+      assert.deepEqual(await (await fetch(businessSettingsUrl, { headers: sessionHeaders })).json(), { data: null });
+      assert.equal((await fetch(businessSettingsUrl, { headers: bffHeaders })).status, 401,
+        "the owner settings route rejects requests without an owner session");
+      const noCsrfSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+      });
+      assert.equal(noCsrfSettings.status, 403, "owner settings mutations require CSRF");
+      const wrongOriginSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, origin: "https://attacker.example.invalid", "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+      });
+      assert.equal(wrongOriginSettings.status, 403, "owner settings mutations reject an untrusted Origin");
+      const settingsInput = {
+        expectedVersion: null,
+        businessName: "  Auray Atelier  ",
+        supportEmail: "  Support@example.test  ",
+        supportPhone: " +2348012345678 ",
+        whatsappUrl: " https://wa.me/2348012345678 ",
+        businessAddress: " Lagos, Nigeria ",
+      };
+      const invalidSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, credentials: "should-not-be-accepted" }),
+      });
+      assert.equal(invalidSettings.status, 422, "unknown settings properties are rejected through the API validation error contract");
+      const createdSettingsResponse = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify(settingsInput),
+      });
+      assert.equal(createdSettingsResponse.status, 200, `owner can initialize settings: ${await createdSettingsResponse.clone().text()}`);
+      const createdSettings = await createdSettingsResponse.json() as { data: Record<string, unknown> };
+      assert.equal(createdSettings.data.version, 1);
+      assert.equal(createdSettings.data.businessName, "Auray Atelier");
+      assert.equal(createdSettings.data.supportEmail, "Support@example.test",
+        "contact normalization trims values and preserves the email local-part case");
+      assert.equal(createdSettings.data.supportPhone, "+2348012345678");
+      const ownerSettingsResponse = await fetch(businessSettingsUrl, { headers: sessionHeaders });
+      assert.equal(ownerSettingsResponse.status, 200);
+      assert.deepEqual(Object.keys((await ownerSettingsResponse.json() as { data: Record<string, unknown> }).data).sort(),
+        ["businessAddress", "businessName", "createdAt", "supportEmail", "supportPhone", "updatedAt", "version", "whatsappUrl"]);
+      const concurrentSettings = await Promise.all([1, 2].map((suffix) => fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, expectedVersion: 1, businessName: `Auray Atelier ${suffix}` }),
+      })));
+      assert.deepEqual(concurrentSettings.map((result) => result.status).sort(), [200, 409],
+        "concurrent writes with the same version allow exactly one winner");
+      const staleSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, expectedVersion: 1 }),
+      });
+      assert.equal(staleSettings.status, 409);
+      const staleSettingsBody = await staleSettings.json() as { code: string; currentVersion?: number };
+      assert.equal(staleSettingsBody.code, "BUSINESS_SETTINGS_VERSION_CONFLICT");
+      assert.equal(staleSettingsBody.currentVersion, 2);
+      const publicSettings = await fetch(publicSettingsUrl);
+      const publicSettingsPayload = await publicSettings.json() as { data: Record<string, unknown> };
+      assert.deepEqual(Object.keys(publicSettingsPayload.data).sort(), ["businessAddress", "businessName", "supportEmail", "supportPhone", "whatsappUrl"]);
+      const clearedSettingsResponse = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: 2,
+          businessName: publicSettingsPayload.data.businessName,
+          supportEmail: "   ",
+          supportPhone: " ",
+          whatsappUrl: "   ",
+          businessAddress: " ",
+        }),
+      });
+      assert.equal(clearedSettingsResponse.status, 200, "owner can clear optional contacts: " + await clearedSettingsResponse.clone().text());
+      const clearedOwnerSettings = await clearedSettingsResponse.json() as { data: Record<string, unknown> };
+      const clearedPublicSettings = await (await fetch(publicSettingsUrl)).json() as { data: Record<string, unknown> };
+      for (const field of ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress"]) {
+        assert.equal(clearedOwnerSettings.data[field], null, "owner read returns null for cleared " + field);
+        assert.equal(clearedPublicSettings.data[field], null, "public read returns null for cleared " + field);
+      }
+      const settingsAudit = await pool.query<{ action: string; details: Record<string, unknown> }>(
+        "select action,details from audit_events where action in ('business_settings.created','business_settings.updated') order by (details->>'version')::int",
+      );
+      assert.deepEqual(settingsAudit.rows, [
+        { action: "business_settings.created", details: { version: 1, changedFields: ["businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+        { action: "business_settings.updated", details: { version: 2, changedFields: ["businessName"] } },
+        { action: "business_settings.updated", details: { version: 3, changedFields: ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+      ], "audit rows contain exactly the version and changed field names, with no contact values");
       const noCsrfRefund = await fetch(`${httpBase}/admin/refunds`, {
         method: "POST", headers: { ...sessionHeaders, "content-type": "application/json" },
         body: JSON.stringify({ paymentAttemptId: randomUUID(), amountKobo: "10000", idempotencyKey: `refund-http-${randomUUID()}`, confirmed: true }),

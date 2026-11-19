@@ -24,6 +24,7 @@ interface Problem {
   correlationId: string;
   fieldErrors?: Array<{ path: string; code: string; message: string; variantId?: string }>;
   currentPolicy?: { versionId: string; version: number };
+  currentVersion?: number | null;
   detail?: string;
 }
 
@@ -106,6 +107,11 @@ function safeCurrentPolicy(value: unknown): Problem["currentPolicy"] {
   return { versionId: candidate.versionId, version: candidate.version as number };
 }
 
+function safeCurrentVersion(value: unknown): Problem["currentVersion"] {
+  if (value === null) return null;
+  return Number.isSafeInteger(value) && (value as number) >= 1 ? value as number : undefined;
+}
+
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
   static validationException(errors: ValidationError[]): HttpException {
@@ -144,6 +150,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       ...(malformedJson ? { detail: "Request body must be valid JSON." } : {}),
       ...(safeFieldErrors(body.fieldErrors) !== undefined ? { fieldErrors: safeFieldErrors(body.fieldErrors) } : {}),
       ...(safeCurrentPolicy(body.currentPolicy) !== undefined ? { currentPolicy: safeCurrentPolicy(body.currentPolicy) } : {}),
+      ...(safeCurrentVersion(body.currentVersion) !== undefined ? { currentVersion: safeCurrentVersion(body.currentVersion) } : {}),
     };
 
     response.setHeader("X-Correlation-ID", correlationId);

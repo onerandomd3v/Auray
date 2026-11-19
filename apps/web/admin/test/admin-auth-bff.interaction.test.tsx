@@ -5,6 +5,7 @@ import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject }
 import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
 import { productMediaRoute, variantByIdRoute } from "../src/server/catalogue-routes";
 import { publishPolicyRoute } from "../src/server/policy-routes";
+import { businessSettingsRoute } from "../src/server/business-settings-routes";
 import { parseOwnerSessionPayload } from "../src/server/admin-session-contract";
 import { authorizeOwnerContent } from "../src/server/owner-route-guard";
 
@@ -82,6 +83,103 @@ test("admin BFF allows only the fixed auth, catalogue, and policy routes", async
   assert.ok(result instanceof Response);
   assert.equal(result.status, 404);
   assert.equal(calls, 0);
+});
+
+test("business settings BFF forwards owner updates with session and CSRF credentials", async () => {
+  const csrf = token();
+  const session = token();
+  const input = {
+    expectedVersion: null,
+    businessName: "Auray Atelier",
+    supportEmail: "support@example.test",
+    supportPhone: "+2348012345678",
+    whatsappUrl: "https://wa.me/2348012345678",
+    businessAddress: "Lagos, Nigeria",
+  };
+  let forwardedUrl = "";
+  let forwardedHeaders: Headers | undefined;
+  let forwardedBody = "";
+  const result = await businessSettingsRoute(
+    request("/api/admin/settings/business", input, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"),
+    {
+      ...dependencies,
+      fetcher: async (url, init) => {
+        forwardedUrl = String(url);
+        forwardedHeaders = new Headers(init?.headers);
+        forwardedBody = String(init?.body);
+        return response({ data: { ...input, version: 1 } });
+      },
+    },
+  );
+  assert.equal(result.status, 200);
+  assert.equal(forwardedUrl, "https://api.example.test/v1/admin/settings/business");
+  assert.equal(forwardedHeaders?.get("authorization"), `Bearer ${session}`);
+  assert.equal(forwardedHeaders?.get("x-csrf-token"), csrf);
+  assert.deepEqual(JSON.parse(forwardedBody), input);
+});
+
+test("business settings BFF rejects unsupported owner fields before forwarding", async () => {
+  const csrf = token();
+  let calls = 0;
+  const result = await businessSettingsRoute(
+    request("/api/admin/settings/business", {
+      expectedVersion: null,
+      businessName: "Auray Atelier",
+      supportEmail: null,
+      supportPhone: null,
+      whatsappUrl: null,
+      businessAddress: null,
+      supportHours: "Weekdays",
+    }, `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"),
+    { ...dependencies, fetcher: async () => { calls += 1; return response({ data: null }); } },
+  );
+  assert.equal(result.status, 400);
+  assert.equal((await result.json() as { error: { code: string } }).error.code, "BUSINESS_SETTINGS_INPUT_INVALID");
+  assert.equal(calls, 0);
+});
+
+test("business settings BFF preserves only safe conflict and field validation metadata", async () => {
+  const csrf = token();
+  const cookies = adminCookieNames.session + "=" + token() + "; " + adminCookieNames.csrf + "=" + csrf;
+  const input = {
+    expectedVersion: 1,
+    businessName: "Auray Atelier",
+    supportEmail: null,
+    supportPhone: null,
+    whatsappUrl: null,
+    businessAddress: null,
+  };
+  for (const currentVersion of [2, null]) {
+    const result = await businessSettingsRoute(
+      request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+      {
+        ...dependencies,
+        fetcher: async () => response({ code: "BUSINESS_SETTINGS_VERSION_CONFLICT", currentVersion, secret: "must not escape" }, 409),
+      },
+    );
+    const conflictBody = await result.json() as { error: Record<string, unknown> };
+    assert.equal(result.status, 409);
+    assert.equal(conflictBody.error.code, "BUSINESS_SETTINGS_VERSION_CONFLICT");
+    assert.equal(conflictBody.error.currentVersion, currentVersion);
+    assert.equal("secret" in conflictBody.error, false);
+  }
+  const invalid = await businessSettingsRoute(
+    request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+    {
+      ...dependencies,
+      fetcher: async () => response({
+        code: "VALIDATION_FAILED",
+        fieldErrors: [
+          { path: "supportPhone", code: "INVALID_VALUE", message: "private detail" },
+          { path: "authorization", code: "SECRET", message: "private detail" },
+        ],
+      }, 422),
+    },
+  );
+  const body = await invalid.json() as { error: Record<string, unknown> };
+  assert.equal(invalid.status, 422);
+  assert.deepEqual(body.error.fieldErrors, [{ path: "supportPhone", code: "INVALID_VALUE", message: "Invalid value." }]);
+  assert.doesNotMatch(JSON.stringify(body), /private detail|authorization|SECRET/);
 });
 
 test("owner BFF forwards multipart image bodies without exposing API credentials to the browser", async () => {

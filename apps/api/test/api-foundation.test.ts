@@ -35,6 +35,7 @@ class FoundationController {
       code: "POLICY_VERSION_STALE",
       detail: "sensitive customer data",
       currentPolicy: { versionId: "350e8400-e29b-41d4-a716-446655440006", version: 4 },
+      currentVersion: 5,
       fieldErrors: [
         { path: "items[0].variantId", code: "OUT_OF_STOCK", message: "not echoed" },
         { path: "items[9999999].variantId", code: "BAD_INDEX", message: "not echoed" },
@@ -180,6 +181,7 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
   const conflictBody = await conflict.text();
   assert.match(conflictBody, /POLICY_VERSION_STALE/);
   assert.match(conflictBody, /"currentPolicy":\{"versionId":"350e8400-e29b-41d4-a716-446655440006","version":4\}/);
+  assert.match(conflictBody, /"currentVersion":5/);
   assert.match(conflictBody, /"path":"items\[0\]\.variantId","code":"OUT_OF_STOCK"/);
   assert.doesNotMatch(conflictBody, /9999999|private-token|UNSAFE_PATH/);
   assert.doesNotMatch(conflictBody, /customer data/);
