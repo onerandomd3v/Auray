@@ -1,4 +1,5 @@
 import { AdminHttpError, adminFetch, apiData } from "../client/admin-fetch";
+import type { RefundReviewPageData } from "./types";
 
 export type RefundStatus = "requested" | "pending" | "ambiguous" | "succeeded" | "failed" | "cancelled";
 export type RefundAuditEvent = Readonly<{ id: string; at: string; status: RefundStatus; eventType: string }>;
@@ -16,12 +17,19 @@ export type RefundRecord = Readonly<{
 export type RefundRequest = Readonly<{ paymentAttemptId: string; amountKobo: string; idempotencyKey: string; confirmed: true; reason?: string }>;
 
 export interface RefundAdapter {
+  listRefundPayments(cursor?: string): Promise<RefundReviewPageData>;
   createRefund(input: RefundRequest): Promise<RefundRecord>;
   getRefund(refundId: string): Promise<RefundRecord>;
   reconcileRefund(refundId: string): Promise<RefundRecord>;
 }
 
 export const apiRefundAdapter: RefundAdapter = {
+  async listRefundPayments(cursor) {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    const suffix = params.size ? `?${params.toString()}` : "";
+    return apiData<RefundReviewPageData>(await adminFetch(`/api/admin/refunds/review${suffix}`));
+  },
   async createRefund(input) { return apiData<RefundRecord>(await adminFetch("/api/admin/refunds", { method: "POST", body: JSON.stringify(input) })); },
   async getRefund(refundId) { return apiData<RefundRecord>(await adminFetch(`/api/admin/refunds/${encodeURIComponent(refundId)}`)); },
   async reconcileRefund(refundId) { return apiData<RefundRecord>(await adminFetch(`/api/admin/refunds/${encodeURIComponent(refundId)}/reconcile`, { method: "POST", body: "{}" })); },

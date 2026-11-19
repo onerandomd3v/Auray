@@ -20,6 +20,16 @@ export async function createRefundRoute(request: Request, dependencies: AdminBff
   return returnApi(request, await callAdminApi(request, "/v1/admin/refunds", "POST", "session", body, dependencies));
 }
 
+export async function reviewRefundsRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const input = new URL(request.url);
+  const cursors = input.searchParams.getAll("cursor");
+  if ([...input.searchParams.keys()].some((key) => key !== "cursor") || cursors.length > 1 ||
+      (cursors.length === 1 && (cursors[0]!.length > 160 || !/^[A-Za-z0-9_-]+$/.test(cursors[0]!))))
+    return adminError(400, "REFUND_REVIEW_CURSOR_INVALID", "Refresh the refund review list and try again.");
+  const suffix = cursors.length ? `?cursor=${cursors[0]}` : "";
+  return returnApi(request, await callAdminApi(request, `/v1/admin/refunds/review${suffix}`, "GET", "session", undefined, dependencies));
+}
+
 export async function refundByIdRoute(request: Request, context: RouteContext, dependencies: AdminBffDependencies = {}): Promise<Response> {
   const { refundId } = await context.params;
   if (!uuid.test(refundId ?? "")) return adminError(404, "REFUND_NOT_FOUND", "The requested refund could not be found.");

@@ -26,6 +26,19 @@ interface CreateRefundInput {
   confirmed: boolean;
   adminId: number;
 }
+export type RefundReviewPayment = Readonly<{
+  paymentAttemptId: string;
+  orderReference: string;
+  createdAt: Date;
+  paymentStatus: string;
+  amountKobo: string;
+  maxRefundAmountKobo: string;
+  currency: string;
+  eligible: boolean;
+  refund: Readonly<{ id: string; amountKobo: string; currency: string; status: RefundStatus; requestedAt: Date }> | null;
+  auditHistory: readonly Readonly<{ id: string; eventType: string; status: RefundStatus; at: Date }>[];
+}>;
+export type RefundReviewPage = Readonly<{ data: readonly RefundReviewPayment[]; nextCursor: string | null }>;
 interface RefundRecord {
   requestId: string;
   paymentAttemptId: string;
@@ -162,6 +175,72 @@ export class RefundService {
     if (intent.requestStatus === "requested" && !intent.dispatchedAt) await this.dispatch(intent, input.adminId);
     else if (["pending", "ambiguous"].includes(intent.requestStatus)) await this.reconcile(intent.requestId, input.adminId);
     return this.get(intent.requestId);
+  }
+
+  /** Lists recent Bachs payment attempts and refund evidence for the authenticated owner review screen. */
+  async listReviewPayments(cursor?: string): Promise<RefundReviewPage> {
+    const before = decodeReviewCursor(cursor);
+    const rows = (await this.poolOrThrow().query<{
+      paymentAttemptId: string; orderReference: string; createdAt: Date; paymentStatus: string; provider: string;
+      orderCurrency: string; amountKobo: string; providerCurrency: string | null; providerAmountPaid: string | null;
+      providerPaymentMethod: string | null; providerRefundable: boolean | null; providerReference: string | null;
+      providerSessionId: string | null; confirmedAt: Date | null; productAmountKobo: string;
+      activeRefundExists: boolean; refundId: string | null; refundAmountKobo: string | null;
+      refundCurrency: string | null; refundStatus: RefundStatus | null; refundRequestedAt: Date | null;
+    }>(
+      `select pa.id as "paymentAttemptId",o.order_reference as "orderReference",pa.created_at as "createdAt",
+              pa.status as "paymentStatus",pa.provider,pa.order_currency as "orderCurrency",pa.amount_kobo::text as "amountKobo",
+              pa.provider_currency as "providerCurrency",pa.provider_amount_paid as "providerAmountPaid",
+              pa.provider_payment_method as "providerPaymentMethod",pa.provider_is_refundable as "providerRefundable",
+              pa.provider_reference as "providerReference",pa.provider_session_id as "providerSessionId",pa.confirmed_at as "confirmedAt",
+              o.product_total_kobo::text as "productAmountKobo",
+              exists(select 1 from refund_requests active where active.payment_attempt_id=pa.id and active.status=any($1::text[])) as "activeRefundExists",
+              latest.id as "refundId",latest."amountKobo" as "refundAmountKobo",latest.currency as "refundCurrency",
+              latest.status as "refundStatus",latest."requestedAt" as "refundRequestedAt"
+       from payment_attempts pa join orders o on o.id=pa.order_id
+       left join lateral (
+         select rr.id,rr.amount_kobo::text as "amountKobo",rr.currency,rr.status,rr.requested_at as "requestedAt"
+         from refund_requests rr where rr.payment_attempt_id=pa.id order by rr.requested_at desc,rr.id desc limit 1
+       ) latest on true
+       where (pa.status in ('succeeded','on_hold') or latest.id is not null)
+         and ($2::timestamptz is null or (pa.created_at,pa.id)<($2::timestamptz,$3::uuid))
+       order by pa.created_at desc,pa.id desc limit 101`,
+      [[...ACTIVE_REFUND_STATUSES], before?.createdAt ?? null, before?.paymentAttemptId ?? null],
+    )).rows;
+    const hasMore = rows.length > 100;
+    const pageRows = rows.slice(0, 100);
+    const paymentIds = pageRows.map((row) => row.paymentAttemptId);
+    const auditRows = paymentIds.length
+      ? (await this.poolOrThrow().query<{ paymentAttemptId: string; id: string; eventType: string; status: RefundStatus; at: Date }>(
+        `select rr.payment_attempt_id as "paymentAttemptId",re.id::text as id,re.event_type as "eventType",re.status,re.recorded_at as at
+         from refund_events re join refund_requests rr on rr.id=re.refund_request_id
+         where rr.payment_attempt_id=any($1::uuid[]) order by rr.payment_attempt_id,re.recorded_at,re.id`, [paymentIds],
+      )).rows
+      : [];
+    const historyByPayment = new Map<string, Array<{ id: string; eventType: string; status: RefundStatus; at: Date }>>();
+    for (const event of auditRows) {
+      const history = historyByPayment.get(event.paymentAttemptId) ?? [];
+      history.push({ id: event.id, eventType: event.eventType, status: event.status, at: event.at });
+      historyByPayment.set(event.paymentAttemptId, history);
+    }
+    const data = pageRows.map((payment): RefundReviewPayment => {
+      const storedEligible = isStoredRefundEligible(payment);
+      const eligible = storedEligible && !payment.activeRefundExists;
+      const paidKobo = parseNgnDecimal(payment.providerAmountPaid);
+      const productKobo = safePositiveKobo(payment.productAmountKobo);
+      const maximum = eligible && paidKobo !== null && productKobo !== null
+        ? (paidKobo < productKobo ? paidKobo : productKobo).toString()
+        : "0";
+      return {
+        paymentAttemptId: payment.paymentAttemptId, orderReference: payment.orderReference, createdAt: payment.createdAt,
+        paymentStatus: payment.paymentStatus, amountKobo: payment.amountKobo, maxRefundAmountKobo: maximum,
+        currency: payment.orderCurrency, eligible,
+        refund: payment.refundId ? { id: payment.refundId, amountKobo: payment.refundAmountKobo!, currency: payment.refundCurrency!, status: payment.refundStatus!, requestedAt: payment.refundRequestedAt! } : null,
+        auditHistory: historyByPayment.get(payment.paymentAttemptId) ?? [],
+      };
+    });
+    const last = hasMore ? pageRows.at(-1) : undefined;
+    return { data, nextCursor: last ? encodeReviewCursor(last.createdAt, last.paymentAttemptId) : null };
   }
 
   async get(requestId: string): Promise<Record<string, unknown>> {
@@ -764,6 +843,50 @@ export class RefundService {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9_-]{16,160}$/;
+
+function decodeReviewCursor(cursor: string | undefined): { createdAt: Date; paymentAttemptId: string } | null {
+  if (cursor === undefined) return null;
+  if (cursor.length > 160 || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
+  let decoded: string;
+  try { decoded = Buffer.from(cursor, "base64url").toString("utf8"); }
+  catch { throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" }); }
+  const separator = decoded.lastIndexOf("|");
+  const createdAtText = decoded.slice(0, separator);
+  const paymentAttemptId = decoded.slice(separator + 1);
+  const createdAt = new Date(createdAtText);
+  if (separator < 1 || !Number.isFinite(createdAt.getTime()) || createdAt.toISOString() !== createdAtText || !UUID_PATTERN.test(paymentAttemptId))
+    throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
+  return { createdAt, paymentAttemptId: paymentAttemptId.toLowerCase() };
+}
+
+function encodeReviewCursor(createdAt: Date, paymentAttemptId: string): string {
+  return Buffer.from(`${createdAt.toISOString()}|${paymentAttemptId}`).toString("base64url");
+}
+
+function safePositiveKobo(value: string): bigint | null {
+  if (!/^[1-9][0-9]{0,14}$/.test(value)) return null;
+  const amount = BigInt(value);
+  return amount <= BigInt(Number.MAX_SAFE_INTEGER) ? amount : null;
+}
+
+function isStoredRefundEligible(payment: {
+  paymentStatus: string; provider: string; orderCurrency: string; amountKobo: string; providerCurrency: string | null;
+  providerAmountPaid: string | null; providerPaymentMethod: string | null; providerRefundable: boolean | null;
+  providerReference: string | null; providerSessionId: string | null; confirmedAt: Date | null; productAmountKobo: string;
+}): boolean {
+  try {
+    assertStoredEligibility({
+      status: payment.paymentStatus, provider: payment.provider, orderCurrency: payment.orderCurrency,
+      amountKobo: payment.amountKobo, providerCurrency: payment.providerCurrency,
+      providerAmountPaid: payment.providerAmountPaid, providerPaymentMethod: payment.providerPaymentMethod,
+      providerRefundable: payment.providerRefundable, providerReference: payment.providerReference,
+      providerSessionId: payment.providerSessionId, confirmedAt: payment.confirmedAt, productAmountKobo: payment.productAmountKobo,
+    }, 1n);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function assertStoredEligibility(payment: {
   status: string; provider: string; orderCurrency: string; amountKobo: string; providerCurrency: string | null;

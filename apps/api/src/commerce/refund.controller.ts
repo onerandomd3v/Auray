@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Inject, Param, Post, Req, UnauthorizedException } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Inject, Param, Post, Query, Req, UnauthorizedException } from "@nestjs/common";
 import { IsBoolean, IsString, Matches, MaxLength, ValidateIf } from "class-validator";
 import type { AdminCredential, AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { RefundService } from "./refund.service.js";
@@ -25,6 +25,12 @@ type AuthenticatedRequest = AuthRequest & { adminCredential?: AdminCredential };
 @Controller("admin/refunds")
 export class RefundController {
   constructor(@Inject(RefundService) private readonly refunds: RefundService) {}
+
+  @Get("review")
+  async review(@Query("cursor") cursor?: string) {
+    if (cursor !== undefined && (typeof cursor !== "string" || cursor.length > 160)) throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
+    return { data: await this.refunds.listReviewPayments(cursor) };
+  }
 
   @Post()
   async create(@Body() body: CreateRefundDto, @Req() request: AuthenticatedRequest) {

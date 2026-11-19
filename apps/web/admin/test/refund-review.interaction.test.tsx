@@ -6,7 +6,8 @@ import type { RefundPaymentReview } from "../src/orders/types";
 import { deferred, testing } from "./interaction-test-setup";
 
 const payment: RefundPaymentReview = {
-  paymentAttemptId: "4f19eb47-e960-4af2-8928-6fd2f26b92fd", paymentStatus: "succeeded", eligible: true,
+  paymentAttemptId: "4f19eb47-e960-4af2-8928-6fd2f26b92fd", orderReference: "ARY-2026-0001",
+  createdAt: "2026-11-19T10:00:00.000Z", paymentStatus: "succeeded", amountKobo: "2500000", eligible: true,
   maxRefundAmountKobo: "2500000", currency: "NGN", auditHistory: [],
 };
 const refund: RefundRecord = {
@@ -24,6 +25,7 @@ test("refund review requires typed amount, respects backend maximum, and shows a
   let calls = 0;
   let request: RefundRequest | undefined;
   const adapter: RefundAdapter = {
+    async listRefundPayments() { return { data: [payment], nextCursor: null }; },
     async createRefund(input) { calls += 1; request = input; return refund; },
     async getRefund() { return refund; }, async reconcileRefund() { return refund; },
   };
@@ -49,6 +51,7 @@ test("refund submission prevents duplicate requests while awaiting the owner ser
   const pending = deferred<RefundRecord>();
   let calls = 0;
   const adapter: RefundAdapter = {
+    async listRefundPayments() { return { data: [payment], nextCursor: null }; },
     createRefund() { calls += 1; return pending.promise; }, async getRefund() { return refund; }, async reconcileRefund() { return refund; },
   };
   renderReview(adapter);
@@ -65,6 +68,7 @@ test("refund submission prevents duplicate requests while awaiting the owner ser
 test("failed refund retains the entered amount and reuses its idempotency key for recovery", async () => {
   const requests: RefundRequest[] = [];
   const adapter: RefundAdapter = {
+    async listRefundPayments() { return { data: [payment], nextCursor: null }; },
     async createRefund(input) { requests.push(input); if (requests.length === 1) throw new Error("network interrupted"); return refund; },
     async getRefund() { return refund; }, async reconcileRefund() { return refund; },
   };
@@ -83,7 +87,7 @@ test("failed refund retains the entered amount and reuses its idempotency key fo
 });
 
 test("ineligible payments cannot start a refund", () => {
-  const adapter: RefundAdapter = { async createRefund() { throw new Error("must not run"); }, async getRefund() { return refund; }, async reconcileRefund() { return refund; } };
+  const adapter: RefundAdapter = { async listRefundPayments() { return { data: [], nextCursor: null }; }, async createRefund() { throw new Error("must not run"); }, async getRefund() { return refund; }, async reconcileRefund() { return refund; } };
   renderReview(adapter, [{ ...payment, eligible: false }]);
   assert.equal((testing.screen.getByRole("button", { name: "Not eligible" }) as HTMLButtonElement).disabled, true);
 });
@@ -92,6 +96,7 @@ for (const status of ["succeeded", "failed"] as const) {
   test(`refund review shows the authoritative ${status} state and prevents another request`, async () => {
     let calls = 0;
     const adapter: RefundAdapter = {
+      async listRefundPayments() { return { data: [payment], nextCursor: null }; },
       async createRefund() { calls += 1; return { ...refund, status }; },
       async getRefund() { return { ...refund, status }; }, async reconcileRefund() { return { ...refund, status }; },
     };

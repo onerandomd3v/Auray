@@ -68,7 +68,9 @@ export function RefundReview({ payments, adapter }: { payments: readonly RefundP
         <div className="min-w-0">
           <h3 className="m-0 text-body-lg font-semibold">Payment review</h3>
           <dl className="mt-2 grid min-w-0 gap-2 text-small sm:grid-cols-2">
+            <ReviewValue label="Order" value={payment.orderReference} />
             <ReviewValue label="Payment state" value={statusLabel(payment.paymentStatus)} />
+            <ReviewValue label="Charged amount" value={koboToDisplay(payment.amountKobo, payment.currency)} />
             <ReviewValue label="Maximum refund amount" value={koboToDisplay(payment.maxRefundAmountKobo, payment.currency)} />
             {currentRefundAmount && <ReviewValue label="Requested amount" value={koboToDisplay(currentRefundAmount.amountKobo, currentRefundAmount.currency)} />}
             {currentStatus && <div className="grid gap-1"><dt className="text-caption text-text-muted">Refund status</dt><dd className="m-0"><Badge tone={currentStatus === "succeeded" ? "success" : currentStatus === "failed" || currentStatus === "cancelled" ? "danger" : "warning"}>{statusLabel(currentStatus)}</Badge></dd></div>}
@@ -83,7 +85,7 @@ export function RefundReview({ payments, adapter }: { payments: readonly RefundP
     })}</div>
     <ConfirmationDialog open={Boolean(selected)} title="Confirm payment refund" description={selected ? `This will request a refund for payment attempt ${selected.paymentAttemptId}. The owner service will verify eligibility and the final outcome.` : "Review the refund request."} confirmLabel="Submit refund request" cancelLabel="Cancel" tone="danger" pending={busy} onCancel={() => { setSelected(null); setError(""); }} onConfirm={() => void submit()}>
       {selected && <div className="mt-4 grid gap-4">
-        <div className="grid gap-2 border border-border p-3 text-small"><ReviewValue label="Maximum refund amount" value={koboToDisplay(selected.maxRefundAmountKobo, selected.currency)} /><ReviewValue label="Currency" value={selected.currency} /><ReviewValue label="Payment state" value={statusLabel(selected.paymentStatus)} /></div>
+        <div className="grid gap-2 border border-border p-3 text-small"><ReviewValue label="Order" value={selected.orderReference} /><ReviewValue label="Charged amount" value={koboToDisplay(selected.amountKobo, selected.currency)} /><ReviewValue label="Maximum refund amount" value={koboToDisplay(selected.maxRefundAmountKobo, selected.currency)} /><ReviewValue label="Currency" value={selected.currency} /><ReviewValue label="Payment state" value={statusLabel(selected.paymentStatus)} /></div>
         <Input id="refund-amount" label={`Amount to refund (${selected.currency})`} type="number" min="0.01" step="0.01" max={Number(selected.maxRefundAmountKobo) / 100} required value={amount} onChange={(event) => { setAmount(event.target.value); setValidation(""); }} hint="Type the exact amount you intend to refund." />
         <Input id="refund-reason" label="Reason (optional)" maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} />
         <p className="m-0 text-caption text-text-muted">Submitting this request may initiate a payment refund. The owner service decides eligibility and records the authoritative status.</p>

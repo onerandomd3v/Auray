@@ -14,9 +14,6 @@ import { badgeTone, formatNaira, formatOrderDate, getOrderBadges, statusLabel } 
 import type { GuestDetailsCorrection, OrderRecord } from "./types";
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
-import { RefundReview } from "./refund-review";
-import { apiRefundAdapter } from "./refunds";
-import { mockRefundAdapter } from "./mock-refunds";
 
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type FormValues = { name: string; email: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; reasonCode: string };
@@ -149,7 +146,6 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
         <h2 id="history-heading" className="mb-3 font-display text-title font-normal">Order history</h2>
         <ol className="m-0 grid list-none gap-3 border-l border-border-strong pl-4">{displayedOrder.history.map((event) => <li className="min-w-0" key={event.id}><p className="m-0 break-words text-small">{event.summary}</p><time className="text-caption text-text-muted" dateTime={event.at}>{formatOrderDate(event.at)}</time>{event.reasonCode && <p className="m-0 text-caption text-text-muted">Reason: {statusLabel(event.reasonCode)}</p>}</li>)}</ol>
       </section>
-      {displayedOrder.refundPayments !== undefined && <RefundReview payments={displayedOrder.refundPayments} adapter={integration.isMock ? mockRefundAdapter : apiRefundAdapter} />}
       <p className="text-caption text-text-muted">Accepted policy version: <code className="break-all">{displayedOrder.acceptedPolicyVersionId}</code></p>
     </>}
 

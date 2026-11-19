@@ -2288,6 +2288,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             },
           };
           const refunds = new RefundService(pool, refundGateway as never);
+          const reviewBeforeRefund = await refunds.listReviewPayments();
+          const eligiblePayment = reviewBeforeRefund.data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+          assert.equal(eligiblePayment?.eligible, true, "the authenticated review contract marks a stored, refund-capable NGN card payment eligible");
+          assert.equal(eligiblePayment?.amountKobo, "10000");
+          assert.equal(eligiblePayment?.maxRefundAmountKobo, "10000", "the backend caps the review amount at its immutable product total");
+          assert.equal(eligiblePayment?.currency, "NGN");
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
           const input = { paymentAttemptId, amountKobo: "10000", idempotencyKey, reason: "owner approved product refund", confirmed: true, adminId: 1 };
           await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-product-cap-${randomUUID()}`, amountKobo: "10001" }),
@@ -2300,6 +2306,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            const retryablePreflight = await refunds.create(input);
            assert.equal((retryablePreflight as { status: string }).status, "requested",
              "a transient eligibility inquiry failure remains retryable while the refund is undispatched");
+           const reviewWithActiveRequest = (await refunds.listReviewPayments()).data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+           assert.equal(reviewWithActiveRequest?.eligible, false, "an active refund intent disables a second owner request");
+           assert.equal(reviewWithActiveRequest?.refund?.status, "requested");
+           assert.ok(reviewWithActiveRequest?.auditHistory.some((event) => event.eventType === "refund.requested"),
+             "the owner review contract returns read-only refund audit events");
            assert.equal(providerRefundCalls, 0, "a failed preflight never calls the refund endpoint");
            const persistedPreflight = await pool.query(
              "select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1) and status='requested' and dispatched_at is null",
