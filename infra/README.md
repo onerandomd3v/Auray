@@ -43,7 +43,7 @@ Requirements: Docker Engine/Desktop with Compose v2, a shell, OpenSSL, and Node.
    ```sh
    docker compose --env-file infra/.env -f infra/compose.production.yml config --quiet
    docker compose --env-file infra/.env -f infra/compose.production.yml build storefront admin api
-   docker compose --env-file infra/.env -f infra/compose.production.yml up -d
+   docker compose --env-file infra/.env -f infra/compose.production.yml up -d --wait
    docker compose --env-file infra/.env -f infra/compose.production.yml ps
    ```
 
@@ -64,7 +64,7 @@ The API integration harness intentionally accepts only `localhost`, `127.0.0.1`,
 
 ```sh
 docker compose -p auray-integration-test --env-file infra/.env \
-  -f infra/compose.production.yml -f infra/compose.test.yml up -d postgres
+  -f infra/compose.production.yml -f infra/compose.test.yml up -d --wait postgres
 docker compose -p auray-integration-test --env-file infra/.env \
   -f infra/compose.production.yml -f infra/compose.test.yml exec -T postgres \
   sh -c 'createdb -U "$POSTGRES_USER" auray_test'
@@ -102,7 +102,7 @@ Caddy serves only the three configured HTTPS hostnames. It listens on container 
 
 Configure Cloudflare DNS records for the storefront, admin and API to the VPS and proxy them through Cloudflare. Set Full (strict), enable the intended WAF/rate limiting, and restrict inbound VPS traffic to Cloudflare's current published IP ranges on TCP 443. Keep Caddy's `CADDY_TRUSTED_PROXY_CIDRS` in sync with the Cloudflare list and the host firewall. The API must not be reachable around Caddy from the public network.
 
-Caddy accepts `CF-Connecting-IP` only from configured trusted proxy peers, derives `{client_ip}`, removes the inbound value, and writes the derived value upstream. Direct clients cannot choose the IP used by the API checkout limiter. Caddy sets safe forwarded headers for the upstream; do not configure Express/Nest to trust arbitrary proxy headers. Cloudflare's IP ranges change: refresh both firewall and Caddy lists from Cloudflare's official IP ranges as an operational change and verify Caddy config before reloading.
+Caddy accepts `CF-Connecting-IP` only from configured trusted proxy peers, derives `{client_ip}`, and replaces the inbound value with that derived value upstream. Direct clients cannot choose the IP used by the API checkout limiter. Caddy sets safe forwarded headers for the upstream; do not configure Express/Nest to trust arbitrary proxy headers. Cloudflare's IP ranges change: refresh both firewall and Caddy lists from Cloudflare's official IP ranges as an operational change and verify Caddy config before reloading.
 
 Admin responses and API admin, guest-order, checkout and payment routes are marked `private, no-store`; private API responses also receive `no-referrer`. Caddy itself has no caching layer. Product media delivery through R2 is a separate public-media path.
 
@@ -133,9 +133,21 @@ COD-414 documents requirements; backup readiness is **not verified** until an en
 An operator with `age` and the authorized recipient key can stream a custom-format dump into encryption without writing an unencrypted dump to the host:
 
 ```sh
-docker compose --env-file infra/.env -f infra/compose.production.yml exec -T postgres \
+set -o pipefail
+umask 077
+backup_file="auray-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+temporary_file="${backup_file}.tmp"
+trap 'rm -f -- "$temporary_file"' EXIT
+
+if docker compose --env-file infra/.env -f infra/compose.production.yml exec -T postgres \
   sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-  | age -r "$BACKUP_AGE_RECIPIENT" > "auray-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+  | age -r "$BACKUP_AGE_RECIPIENT" > "$temporary_file"; then
+  mv -- "$temporary_file" "$backup_file"
+  trap - EXIT
+else
+  printf 'Backup pipeline failed; the temporary file will be removed.\n' >&2
+  exit 1
+fi
 ```
 
 Transfer the encrypted artifact to separately controlled storage and apply retention there. Restore drills must decrypt into a separate isolated PostgreSQL database/volume, verify schema and representative integrity checks, and document timing and outcome. Never test restore over the active database. Keep recipient/private keys separate from the encrypted backup. No backup has been made by this implementation work.

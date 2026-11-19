@@ -13,9 +13,9 @@ const tones: Record<Tone, string> = {
 
 type BadgeProps = { tone?: Tone; children: ReactNode; className?: string };
 
-/** Small, square status or metadata label. The text carries the meaning, never the colour alone. */
+/** Small pill status or metadata label. The text carries the meaning, never the colour alone. */
 export function Badge({ tone = "neutral", children, className }: BadgeProps) {
-  return <span className={cx("eyebrow inline-flex items-center whitespace-nowrap px-2.5 py-1.5", tones[tone], className)}>{children}</span>;
+  return <span className={cx("eyebrow inline-flex items-center whitespace-nowrap rounded-pill px-3 py-1.5", tones[tone], className)}>{children}</span>;
 }
 
 type StatusBadgeProps<K extends StatusKind> = { kind: K; value: keyof (typeof statusMaps)[K]; className?: string };

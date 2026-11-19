@@ -101,7 +101,7 @@ Favicons are the only exception, because they put the mark inside a solid olive 
 | Role | Typeface | Weights | Use |
 | --- | --- | --- | --- |
 | Display | **Poiret One** | Regular | Headlines, campaign titles, short statements. Set it at 24 px or larger. Never bold, never all caps, never in long passages. |
-| Body / UI | **Aileron** | Light 300, Regular 400, SemiBold 600, Bold 700, Italic | Body copy, product information, labels, buttons, forms, admin. Labels may be uppercase with wide letter-spacing (about 0.2em). |
+| Body / UI | **Aileron** | Light 300, Regular 400, SemiBold 600, Bold 700, Italic | Body copy, product information, labels, buttons, forms, admin. Everything is set in sentence case, never uppercase. |
 
 Both fonts are self-hosted as WOFF2 files. Load them with `next/font/local` in each app's root layout, which exposes `--font-poiret-one` and `--font-aileron`. `tokens.css` maps these to the Tailwind utilities `font-display` and `font-sans`.
 
@@ -120,7 +120,7 @@ Calm, confident and warm. Write short, clear sentences. Speak to the customer as
 | Do | Don't |
 | --- | --- |
 | "Made to last. Made for you." | "OMG you NEED this!!!" |
-| "Delivery is arranged and paid separately — we'll contact you with a quote." | "Shipping fees may apply." |
+| "Delivery is arranged and paid separately. We'll contact you with a quote." | "Shipping fees may apply." |
 | "This size is sold out." | "Oops! Something went wrong with stock 😢" |
 
 Be precise about money, payment and delivery. Never imply that delivery is included in the website price.
