@@ -318,6 +318,33 @@ test("a superseding workspace refresh ignores stale results and releases its loa
   assert.equal(testing.screen.queryByRole("heading", { name: "Stale workspace" }), null);
 });
 
+test("switching back to the in-flight adapter starts a fresh workspace read instead of leaving loading stuck", async () => {
+  const firstDraft = deferred<PolicyDraft | null>();
+  const oldAdapterBase = createMockPolicyAdapter();
+  let oldDraftReads = 0;
+  const oldAdapter: PolicyAdapter = {
+    ...oldAdapterBase,
+    async getDraft() {
+      oldDraftReads += 1;
+      return oldDraftReads === 1 ? firstDraft.promise : draft({ revision: 3, content: "# Refreshed original workspace" });
+    },
+    async getDraftPreview() { return draft({ revision: 3, content: "# Refreshed original workspace" }); },
+  };
+  const newAdapterBase = createMockPolicyAdapter();
+  const newAdapter: PolicyAdapter = { ...newAdapterBase };
+  const view = testing.render(<PolicyManagementPage adapter={oldAdapter} Shell={BareShell} />);
+  await testing.screen.findByText("Loading policy management");
+
+  view.rerender(<PolicyManagementPage adapter={newAdapter} Shell={BareShell} />);
+  view.rerender(<PolicyManagementPage adapter={oldAdapter} Shell={BareShell} />);
+  await testing.act(async () => { firstDraft.resolve(draft({ content: "# Obsolete original response" })); await firstDraft.promise; });
+
+  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
+  await testing.waitFor(() => assert.equal(editor.value, "# Refreshed original workspace"));
+  assert.equal(oldDraftReads, 2);
+  assert.equal(testing.screen.queryByText("Loading policy management"), null);
+});
+
 test("workspace refresh refuses a preview from a different draft revision", async () => {
   const savedDraft = draft({ revision: 4, content: "# Draft revision four" });
   const adapter: PolicyAdapter = {

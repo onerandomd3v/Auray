@@ -150,10 +150,14 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     if (!adapter) return Promise.resolve();
     const active = activeOperationRef.current;
     if (active) {
-      if (active.lease.kind === "refresh" && active.adapter === adapter && active.promise) return active.promise;
+      if (active.lease.kind === "refresh" && active.adapter === adapter && active.promise && !queuedWorkspaceRefresh.current) return active.promise;
       queuedWorkspaceRefresh.current = { adapter, replaceEditor };
-      if (active.lease.kind === "refresh" && active.adapter !== adapter) {
+      if (active.lease.kind === "refresh") {
         workspaceSequence.current += 1;
+        historySequence.current += 1;
+        setHistoryLoading(false);
+        detailSequence.current += 1;
+        setSelectedVersionLoading(false);
         setWorkspaceLoading(true);
       }
       return active.promise ?? Promise.resolve();
