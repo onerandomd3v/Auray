@@ -3,8 +3,12 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import Page from "../src/app/page";
 
-test("admin renders its distinct app heading", () => {
+test("admin renders the owner catalogue dashboard and navigation", () => {
   const markup = renderToStaticMarkup(<Page />);
   assert.match(markup, /Auray Admin/);
-  assert.match(markup, /not implemented yet/);
+  assert.match(markup, /Dashboard/);
+  assert.match(markup, /href="\/products"/);
+  assert.match(markup, /href="\/categories"/);
+  assert.match(markup, /Add product/);
+  assert.match(markup, /href="\/products\/new"/);
 });
