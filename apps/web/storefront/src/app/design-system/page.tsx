@@ -5,9 +5,11 @@ import headwrap from "@auray/brand/images/placeholders/editorial-headwrap-warm.w
 import agbada from "@auray/brand/images/placeholders/menswear-agbada-olive.webp";
 import profile from "@auray/brand/images/placeholders/editorial-profile-monochrome.webp";
 import silk from "@auray/brand/images/placeholders/street-silk-blue.webp";
+import Image from "next/image";
 import {
   Accordion,
   Alert,
+  ArrowDisc,
   Badge,
   Button,
   ButtonLink,
@@ -43,6 +45,7 @@ const sections = [
   ["colour", "Colour"],
   ["type", "Typography"],
   ["actions", "Actions"],
+  ["finish", "Finish"],
   ["forms", "Forms"],
   ["selection", "Selection"],
   ["feedback", "Feedback"],
@@ -101,7 +104,8 @@ const feedbackTones = [
 ] as const;
 
 const typeScale = [
-  ["display-xl · 64", "font-display text-display-xl", "Timeless. Versatile. You"],
+  ["display-2xl · 56–136", "font-display text-display-2xl", "Timeless. Versatile. You"],
+  ["display-xl · 48–88", "font-display text-display-xl", "Fewer, better pieces."],
   ["display-lg · 48", "font-display text-display-lg", "Quiet confidence"],
   ["display-md · 36", "font-display text-display-md", "New arrivals"],
   ["display-sm · 28", "font-display text-display-sm", "Your bag"],
@@ -123,7 +127,8 @@ export default function DesignSystemPage() {
         <h1 className="font-display text-display-md text-text sm:text-display-lg">Design system</h1>
         <p className="max-w-prose text-body-lg font-light text-text-muted">
           The living reference for <code className="text-small">DESIGN.md</code>: every token, component and state shared by the storefront and
-          the owner admin. Quiet type, square edges, hairlines and room to breathe.
+          the owner admin. Editorial gloss: photography first, campaign-scale Poiret One, small and light Aileron, square images and
+          lacquered pill controls.
         </p>
       </header>
 
@@ -196,9 +201,18 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="actions" index={4} title="Actions" intro="Square, quiet and few. One filled action per view; everything else is an outline or a text link.">
+          <Section
+            id="actions"
+            index={4}
+            title="Actions"
+            intro="Lacquered pills that press slightly. One filled action per view; everything else is an outline or a text link. An arrow sits in its own small disc."
+          >
             <div className="flex flex-wrap items-center gap-4">
               <Button>Add to bag</Button>
+              <ButtonLink href="#actions">
+                Continue to checkout
+                <ArrowDisc />
+              </ButtonLink>
               <Button variant="secondary">Save for later</Button>
               <Button variant="link">Size guide</Button>
               <ButtonLink href="#actions" variant="secondary">
@@ -214,8 +228,17 @@ export default function DesignSystemPage() {
             </div>
             <div className="mt-8 flex flex-wrap items-center gap-4 bg-olive p-8">
               <Button variant="inverse">Shop the collection</Button>
-              <Button variant="inverse-outline">Discover</Button>
+              <Button variant="inverse-outline">Shop women</Button>
             </div>
+            <div className="relative mt-8 flex min-h-56 items-end overflow-hidden p-8">
+              <Image src={headwrap} alt="" fill sizes="(min-width: 1024px) 60vw, 100vw" className="object-cover" />
+              <div aria-hidden="true" className="absolute inset-0 bg-linear-to-t from-black/60 to-transparent" />
+              <ButtonLink href="#actions" variant="glass" className="relative">
+                Shop now
+                <ArrowDisc />
+              </ButtonLink>
+            </div>
+            <p className="mt-3 text-caption text-text-muted">Glass buttons are only for controls laid over photography.</p>
             <p className="mt-8 text-body text-text">
               Inline links{" "}
               <a href="#actions" className="link-static">
@@ -229,7 +252,56 @@ export default function DesignSystemPage() {
             </p>
           </Section>
 
-          <Section id="forms" index={5} title="Forms" intro="Labels sit above in small type. Inputs are 16px so phones never zoom, with a square hairline border that firms up on focus.">
+          <Section id="finish" index={5} title="Finish" intro="Gloss where things float, square images, pill controls, a faint paper grain over the storefront.">
+
+            <div className="grid gap-6 sm:grid-cols-2">
+
+              <div className="relative flex aspect-[4/3] items-end overflow-hidden p-5">
+
+                <Image src={agbada} alt="" fill sizes="(min-width: 640px) 30vw, 100vw" className="object-cover" />
+
+                <span className="glass-dark relative rounded-pill px-4 py-2 text-small">glass-dark · controls over photos</span>
+
+              </div>
+
+              <div className="flex aspect-[4/3] flex-col justify-between bg-surface-sunken p-5">
+
+                <span className="glass rounded-pill px-4 py-2 text-small text-text">glass · small floating panels</span>
+
+                <p className="text-caption text-text-muted">Never on bars that content scrolls under: the header and filter bar stay opaque.</p>
+
+              </div>
+
+              <div className="group sheen relative aspect-[4/3] overflow-hidden">
+
+                <Image src={silk} alt="" fill sizes="(min-width: 640px) 30vw, 100vw" className="object-cover" />
+
+              </div>
+
+              <div className="flex flex-col justify-center gap-4">
+
+                <p className="text-small text-text">Hover the image: a slow band of light (sheen).</p>
+
+                <div className="flex flex-wrap gap-2">
+
+                  <span className="inline-flex h-10 items-center rounded-pill bg-text px-5 text-small text-text-inverse">Women</span>
+
+                  <span className="inline-flex h-10 items-center rounded-pill border border-border px-5 text-small text-text-muted">Men</span>
+
+                  <span className="inline-flex min-h-9 items-center rounded-pill border border-border bg-surface-raised px-4 text-caption text-text">Size M ×</span>
+
+                </div>
+
+                <p className="index flex gap-4 text-text-muted"><span>01</span><span>Our view</span></p>
+
+              </div>
+
+            </div>
+
+          </Section>
+
+
+          <Section id="forms" index={6} title="Forms" intro="Labels sit above in small type. Inputs are 16px so phones never zoom, with a square hairline border that firms up on focus.">
             <div className="grid max-w-3xl gap-8 md:grid-cols-2">
               <TextField id="ds-name" label="Full name" autoComplete="name" required placeholder="As it should appear on the parcel" />
               <TextField id="ds-email" label="Email" type="email" required hint="For your receipt and order updates." />
@@ -264,7 +336,7 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="selection" index={6} title="Selection" intro="Sizes read as quiet text that underlines when chosen. Colours are swatches with a name. Sold-out options stay visible.">
+          <Section id="selection" index={7} title="Selection" intro="Sizes are outline pills that fill when chosen. Colours are swatches with a name. Sold-out options stay visible, dashed and struck through.">
             <div className="flex max-w-md flex-col gap-10">
               <OptionGroup
                 name="ds-size"
@@ -292,7 +364,7 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="feedback" index={7} title="Feedback" intro="Say what happened and what to do next. Standing notices use the quiet style: hairlines, no fill.">
+          <Section id="feedback" index={8} title="Feedback" intro="Say what happened and what to do next. Standing notices use the quiet style: hairlines, no fill.">
             <div className="flex max-w-3xl flex-col gap-4">
               <Alert tone="quiet" title="Delivery is not included">
                 Your total covers the products only. We&apos;ll contact you with a delivery quote, paid separately outside this website.
@@ -312,7 +384,7 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="status" index={8} title="Status" intro="Order, product payment, fulfilment and delivery payment are independent. Show each one separately.">
+          <Section id="status" index={9} title="Status" intro="Order, product payment, fulfilment and delivery payment are independent. Show each one separately.">
             <div className="flex flex-col gap-6">
               {(Object.keys(statusMaps) as StatusKind[]).map((kind) => (
                 <div key={kind} className="grid gap-3 sm:grid-cols-[9rem_1fr] sm:items-center">
@@ -333,7 +405,7 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="loading" index={9} title="Loading and empty" intro="Skeletons mirror the final layout. Empty states always offer a way forward.">
+          <Section id="loading" index={10} title="Loading and empty" intro="Skeletons mirror the final layout. Empty states always offer a way forward.">
             <div aria-busy="true" className="grid grid-cols-2 gap-x-3 gap-y-10 md:grid-cols-4">
               <span className="sr-only">Loading products</span>
               {[0, 1, 2, 3].map((i) => (
@@ -357,7 +429,7 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
-          <Section id="product" index={10} title="Product" intro="Tall 3:4 images, then the name and price in small type. Prices are always formatted from integer kobo.">
+          <Section id="product" index={11} title="Product" intro="Tall 3:4 images, then the name and price in small type. Prices are always formatted from integer kobo.">
             <div className="grid grid-cols-2 gap-x-3 gap-y-12 md:grid-cols-4">
               <ProductCard href="#product" name="Draped Headwrap Set" fromPriceKobo={4500000} image={{ src: headwrap, alt: "Model in a sculpted fuchsia headwrap and gold top" }} />
               <ProductCard href="#product" name="Olive Agbada" fromPriceKobo={12000000} image={{ src: agbada, alt: "Man in an olive check agbada holding a cane" }} />

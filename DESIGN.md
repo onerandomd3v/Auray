@@ -112,7 +112,7 @@ Use Tailwind's defaults, mobile-first: `sm` 640, `md` 768, `lg` 1024, `xl` 1280,
 - **Lines:** 1px hairlines (`border-border`) for dividers and accordions. Outline pills use `border-border` or `border-text`.
 - **Glass:** `glass-dark` (clear, ivory text) is for controls over photography; `glass` (frosted ivory) is available for small floating panels. Never use glass on chrome that content scrolls under. Both have a specular top edge and fall back to opaque surfaces under `prefers-reduced-transparency`. Use glass only on things that float. Never stack glass on glass.
 - **Gloss:** primary and danger buttons carry `shadow-lacquer` (top highlight, tinted shadow) over a faint vertical gradient. `sheen` adds a slow band of light across an image when its group is hovered (fine pointers only).
-- **Grain:** a fixed, non-interactive noise layer at 5% sits over the whole page (`body::after` in `ui.css`).
+- **Grain:** a fixed, non-interactive noise layer at 5% sits over the storefront (the `paper-grain` utility in `ui.css`, applied to the storefront `<body>`). The admin does not use it: dense data screens stay clean.
 - **Elevation:** dialogs use `shadow-overlay`, glass uses `shadow-glass`, and lacquered buttons use `shadow-lacquer`. All shadows are tinted wine or olive, never grey. Content blocks never have shadows.
 - **Motion:**
   - Easing is `ease-soft` (cubic-bezier 0.22, 1, 0.36, 1) or `ease-luxe` for large surfaces. Never linear or default ease-in-out.

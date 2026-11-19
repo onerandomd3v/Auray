@@ -16,7 +16,7 @@ export const viewport: Viewport = { themeColor: "#ffffe3" };
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${aileron.variable} ${poiretOne.variable}`}>
-      <body className="bg-surface font-sans text-text antialiased">{children}</body>
+      <body className="paper-grain bg-surface font-sans text-text antialiased">{children}</body>
     </html>
   );
 }

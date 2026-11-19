@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import { MediaImage as Image } from "../ui/media-image";
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { loadBag, type BagResult } from "../../app/(site)/cart/actions";

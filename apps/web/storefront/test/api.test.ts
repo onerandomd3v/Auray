@@ -198,3 +198,14 @@ test("api mode, retry-after parsing and navigation", () => {
   assert.deepEqual(links.map((l) => l.href), ["/shop", "/shop/women"]);
   assert.deepEqual(helpLinks.map((l) => l.href), ["/policies", "/support"]);
 });
+
+test("production reads the compose API origin and never silently serves the mock catalogue", async () => {
+  const { apiOrigin, assertApiConfigured, resolveApiMode } = await import("../src/lib/api/config");
+  assert.equal(apiOrigin({ AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "http://api:4000");
+  assert.equal(apiOrigin({ AURAY_API_URL: "https://a.example", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "https://a.example");
+  assert.equal(resolveApiMode({ AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "production" }), /No API configured/);
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }));
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "an explicit demo build is allowed");
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "development" }));
+});

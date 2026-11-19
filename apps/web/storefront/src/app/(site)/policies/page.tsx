@@ -9,8 +9,8 @@ export const metadata: Metadata = {
   alternates: { canonical: "/policies" },
 };
 
-// Re-read the published version at least every minute, so a new publication shows without a deploy.
-export const revalidate = 60;
+// Rendered per request (see the (site) layout); the API client caches the policy for 60 seconds, so a new
+// publication shows within a minute without a deploy.
 
 /** Public Business Policies (COD-431): always the active published version from the API, never a draft. */
 export default async function PoliciesPage() {

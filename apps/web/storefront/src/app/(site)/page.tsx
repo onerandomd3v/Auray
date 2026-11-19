@@ -1,4 +1,4 @@
-import Image from "next/image";
+import { MediaImage as Image } from "../../components/ui/media-image";
 import Link from "next/link";
 import pair from "@auray/brand/images/placeholders/editorial-pair-quilted.webp";
 import hero from "@auray/brand/images/placeholders/portrait-fan-mustard.webp";
