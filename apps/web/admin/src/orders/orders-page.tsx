@@ -12,7 +12,7 @@ import { Pagination } from "../components/pagination";
 import { PageHeader } from "../components/page-header";
 import { getOrderBadges, badgeTone, formatNaira, formatOrderDate, statusLabel } from "./presentation";
 import { useOrdersAdapter } from "./use-orders-adapter";
-import type { OrderPage, OrderQuery, OrderRecord, OrderState, ProductPaymentState } from "./types";
+import type { OrderListItem, OrderPage, OrderQuery, OrderState, ProductPaymentState } from "./types";
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
 
@@ -80,16 +80,16 @@ export function OrdersPage({ adapter: providedAdapter, Shell = AdminShell }: { a
   return <Shell>
     {integration.isMock && !providedAdapter && <PreviewStatus />}
     <PageHeader eyebrow="Commerce" title="Orders" description="Review order snapshots and separate payment, fulfilment and delivery states." />
-    {adapterError !== null && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order API is not connected. No order data or sample records are available in this build.</Feedback>}
+    {adapterError !== null && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order service could not be reached. No order data or sample records are available in this build.</Feedback>}
     {!providedAdapter && integration.isLoading && <LoadingState label="Loading orders" />}
     {adapter && <>
       <form className="grid grid-cols-[minmax(180px,1.5fr)_minmax(150px,1fr)_minmax(150px,1fr)_auto] items-end gap-4 py-4 max-lg:grid-cols-2 max-sm:grid-cols-1" onSubmit={applyFilters} aria-label="Filter orders">
         <SearchInput id="order-search" label="Search" placeholder="Reference, customer or email" maxLength={120} value={searchDraft} onChange={(event) => setSearchDraft(event.target.value.slice(0, 120))} />
         <SelectField id="order-status-filter" label="Order status" value={orderStatusDraft} onChange={(event) => setOrderStatusDraft(event.target.value)}>
-          <option value="">All statuses</option><option value="pending">Pending</option><option value="confirmed">Confirmed</option><option value="on_hold">On hold</option><option value="cancelled">Cancelled</option>
+          <option value="">All statuses</option><option value="pending">Pending</option><option value="confirmed">Confirmed</option><option value="completed">Completed</option><option value="on_hold">On hold</option><option value="cancelled">Cancelled</option>
         </SelectField>
         <SelectField id="payment-status-filter" label="Product payment" value={paymentStatusDraft} onChange={(event) => setPaymentStatusDraft(event.target.value)}>
-          <option value="">All states</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="failed">Failed</option><option value="refunded">Refunded</option>
+          <option value="">All states</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="partially_refunded">Partially refunded</option><option value="refund_pending">Refund pending</option><option value="refunded">Refunded</option><option value="failed">Failed</option><option value="cancelled">Cancelled</option><option value="disputed">Disputed</option><option value="underpaid">Underpaid</option><option value="on_hold">On hold</option>
         </SelectField>
         <Button variant="secondary" className="min-w-32 justify-self-start max-[560px]:w-full" type="submit">Apply filters</Button>
       </form>
@@ -108,7 +108,7 @@ export function OrdersPage({ adapter: providedAdapter, Shell = AdminShell }: { a
   </Shell>;
 }
 
-function OrderRow({ order }: { order: OrderRecord }) {
+function OrderRow({ order }: { order: OrderListItem }) {
   return <tr className="block border-b border-border py-3 md:table-row md:py-0">
     <td data-label="Reference / date" className="flex min-w-0 items-center justify-between gap-3 py-1.5 before:eyebrow before:text-text-muted md:table-cell md:px-3 md:py-3 md:before:content-none"><span className="min-w-0"><Link className="break-all font-semibold underline underline-offset-4" href={`/orders/${encodeURIComponent(order.orderReference)}`}>{order.orderReference}</Link><span className="block text-caption text-text-muted">{formatOrderDate(order.createdAt)}</span></span></td>
     <td data-label="Customer" className="flex min-w-0 justify-between gap-3 py-1.5 before:eyebrow before:text-text-muted md:table-cell md:px-3 md:py-3 md:before:content-none"><span className="min-w-0 break-words text-right md:text-left">{order.customer.name}<span className="block break-all text-caption text-text-muted">{order.customer.email}</span></span></td>

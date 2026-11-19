@@ -1,7 +1,7 @@
-export type OrderState = "pending" | "confirmed" | "on_hold" | "cancelled";
-export type ProductPaymentState = "pending" | "paid" | "failed" | "refunded";
-export type FulfilmentState = "unfulfilled" | "processing" | "dispatched" | "delivered";
-export type DeliveryPaymentState = "not_quoted" | "unpaid" | "paid";
+export type OrderState = "pending" | "confirmed" | "completed" | "on_hold" | "cancelled";
+export type ProductPaymentState = "pending" | "paid" | "partially_refunded" | "refund_pending" | "refunded" | "failed" | "cancelled" | "disputed" | "underpaid" | "on_hold";
+export type FulfilmentState = "unfulfilled" | "processing" | "dispatched" | "delivered" | "returned";
+export type DeliveryPaymentState = "not_quoted" | "unpaid" | "paid" | "waived" | "refunded";
 
 export type OrderItemSnapshot = Readonly<{
   productName: string;
@@ -61,7 +61,8 @@ export type OrderQuery = Readonly<{
   pageSize: number;
 }>;
 
-export type OrderPage = Readonly<{ data: readonly OrderRecord[]; total: number }>;
+export type OrderListItem = Readonly<Pick<OrderRecord, "orderReference" | "createdAt" | "orderStatus" | "productPaymentStatus" | "fulfilmentStatus" | "deliveryPaymentStatus" | "productTotalKobo"> & { customer: Readonly<Pick<OrderRecord["customer"], "name" | "email">> }>;
+export type OrderPage = Readonly<{ data: readonly OrderListItem[]; total: number }>;
 export type GuestDetailsCorrection = Readonly<{
   customer: Readonly<{ name: string; email: string; phone: string }>;
   deliveryAddress: Readonly<{ line1: string; line2: string | null; city: string; state: string; postalCode: string | null; country: string }>;

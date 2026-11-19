@@ -1,0 +1,24 @@
+# Admin orders API
+
+The owner dashboard reads orders through the authenticated same-origin admin BFF. NestJS authenticates the owner session on every request after verifying the BFF transport credential. Both layers return `Cache-Control: no-store` and `Referrer-Policy: no-referrer` for admin responses. The browser never receives the BFF key or API origin credentials.
+
+## Owner contract
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/orders` | Owner order list with page, page size, search, order status and product payment status filters. |
+| `GET` | `/api/admin/orders/:reference` | Owner-only detail with immutable item snapshots, guest contact/address, order states, accepted policy version and safe audit history. |
+
+The BFF forwards to `GET /v1/admin/orders` and `GET /v1/admin/orders/:reference`. It sends the opaque owner session and private BFF transport key only server-to-server. The API revalidates the session for every read.
+
+List query parameters are `page` (default 1, range 1 to 1,000,000), `pageSize` (default 3, range 1 to 100), `q` (up to 120 characters; reference, customer name or email), `orderStatus` (`pending`, `confirmed`, `completed`, `on_hold`, `cancelled`) and `productPaymentStatus` (`pending`, `paid`, `partially_refunded`, `refund_pending`, `refunded`, `failed`, `cancelled`, `disputed`, `underpaid`, `on_hold`). Unknown and duplicate parameters are rejected. Search and filters use bound SQL parameters.
+
+The list response contains only order reference/date, product total, customer name/email, and independent order, product-payment, fulfilment and delivery-payment states. It omits phone, address, item detail and provider data. Detail returns those owner-required fields and immutable product snapshots. Audit history is projected to fixed event summaries; raw audit JSON, webhook payloads and provider references are never returned.
+
+Payment status is derived from authoritative payment-attempt and successful refund records. A redirect never sets `paid`. A succeeded capture with a confirmed full refund is `refunded`; a confirmed partial amount is `partially_refunded`; an active refund request is `refund_pending`. Disputed, underpaid and on-hold states remain distinct. Delivery payment is derived separately from manual delivery records and never affects product payment.
+
+## Guest-detail correction
+
+No owner-authorized guest-detail correction endpoint exists. The UI keeps that action disabled and states the dependency. The guest read endpoint cannot be reused: its bearer token is private, read-only guest authorization and its projection intentionally omits customer contact/address. A future correction contract must define field validation, explicit owner authorization, an audit reason and immutable payment, amount, item-snapshot and policy-acceptance invariants before the UI enables it.
+
+No order mutation, refund mutation or fulfilment mutation is provided by these read routes. Refunds stay on the COD-410/COD-408 contract; delivery updates stay within COD-405.

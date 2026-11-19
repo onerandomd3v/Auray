@@ -22,6 +22,7 @@ const reasonCodes = ["customer_request", "delivery_address_correction", "contact
 export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = AdminShell }: { reference: string; adapter?: OrdersAdapter; Shell?: ShellComponent }) {
   const integration = useOrdersAdapter();
   const adapter = providedAdapter ?? integration.adapter;
+  const correctionAvailable = adapter?.canCorrectGuestDetails !== false;
   const [order, setOrder] = useState<OrderRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -116,8 +117,9 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
   return <Shell>
     {integration.isMock && !providedAdapter && <PreviewStatus />}
     <div className="mb-4"><Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-caption underline underline-offset-4"><ArrowLeft aria-hidden="true" size={15} />Back to orders</Link></div>
-    <PageHeader eyebrow="Order detail" title={displayedOrder?.orderReference ?? "Order"} description={displayedOrder ? `Placed ${formatOrderDate(displayedOrder.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={(displayedOrder || loading || error !== null || integration.error !== null) && <Button variant="secondary" disabled={!displayedOrder || loading || error !== null || integration.error !== null || saving} onClick={openCorrection}><Pencil aria-hidden="true" size={15} />Correct guest details</Button>} />
-    {integration.error !== null && !providedAdapter && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order API is not connected. No sample order data is available in this build.</Feedback>}
+    <PageHeader eyebrow="Order detail" title={displayedOrder?.orderReference ?? "Order"} description={displayedOrder ? `Placed ${formatOrderDate(displayedOrder.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={(displayedOrder || loading || error !== null || integration.error !== null) && <Button variant="secondary" disabled={!displayedOrder || !correctionAvailable || loading || error !== null || integration.error !== null || saving} onClick={openCorrection}><Pencil aria-hidden="true" size={15} />{displayedOrder && !correctionAvailable ? "Guest correction unavailable" : "Correct guest details"}</Button>} />
+    {!correctionAvailable && <p role="status" className="mb-4 text-caption text-text-muted">Guest detail corrections are unavailable until the owner API provides a validated, audited correction endpoint.</p>}
+    {integration.error !== null && !providedAdapter && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order service could not be reached. No sample order data is available in this build.</Feedback>}
     {loading && integration.error === null && <LoadingState label="Loading order" />}
     {!loading && error !== null && <Feedback title="Order couldn't be loaded" action={<Button variant="quiet" onClick={() => setRetry((current) => current + 1)}>Try again</Button>}>{orderApiErrorMessage(error)}</Feedback>}
     {!loading && !error && displayedOrder && <>

@@ -3,7 +3,7 @@ import test from "node:test";
 import { CatalogueError } from "../src/catalogue/errors";
 import { OrderDetailPage } from "../src/orders/order-detail-page";
 import { OrdersPage } from "../src/orders/orders-page";
-import { getOrdersAdapter } from "../src/orders/adapter";
+import { apiOrdersAdapter, getOrdersAdapter } from "../src/orders/adapter";
 import type { GuestDetailsCorrection, OrderRecord } from "../src/orders/types";
 import { BareShell, deferred, testing } from "./interaction-test-setup";
 
@@ -279,7 +279,19 @@ test("order list errors use sanitized user-facing messages", async () => {
   assert.equal(testing.screen.queryByText(/password|secret/), null);
 });
 
-test("non-development order adapter fails closed without a verified owner endpoint", async () => {
-  const adapter = await getOrdersAdapter();
-  await assert.rejects(adapter.listOrders({ page: 1, pageSize: 24 }), /owner order API/);
+test("production selects the authenticated API order adapter instead of development fixtures", async () => {
+  const mutableEnv = process.env as Record<string, string | undefined>;
+  const previous = mutableEnv.NODE_ENV;
+  mutableEnv.NODE_ENV = "production";
+  try { assert.equal(await getOrdersAdapter(), apiOrdersAdapter); }
+  finally { if (previous === undefined) delete mutableEnv.NODE_ENV; else mutableEnv.NODE_ENV = previous; }
+});
+
+test("production order detail keeps guest correction disabled until the backend contract exists", async () => {
+  const adapter = Object.assign(makeAdapter(), { canCorrectGuestDetails: false });
+  testing.render(<OrderDetailPage reference="ARY-2026-00001" adapter={adapter} Shell={BareShell} />);
+  await testing.screen.findByText("Linen Set");
+  const correction = testing.screen.getByRole("button", { name: "Guest correction unavailable" });
+  assert.equal(correction.hasAttribute("disabled"), true);
+  assert.ok(testing.screen.getByRole("status").textContent?.includes("validated, audited correction endpoint"));
 });

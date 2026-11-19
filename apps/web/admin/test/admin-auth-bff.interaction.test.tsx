@@ -68,20 +68,22 @@ function createCookieJar() {
   };
 }
 
-test("admin BFF allows only the fixed auth, catalogue, and policy routes", async () => {
+test("admin BFF allows only the fixed auth, catalogue, orders, settings, and policy routes", async () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/media/00000000-0000-4000-8000-000000000002"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/policies/history?beforeVersion=8"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?url=https://attacker.test"), false);
-  assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=2&pageSize=10&q=ARY&orderStatus=confirmed&productPaymentStatus=paid"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=0"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?customerPhone=%2B2348012345678"), false);
   assert.equal(isAllowedAdminApiPath("https://attacker.test/v1/admin/auth/session"), false);
 
   let calls = 0;
-  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "none", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "session", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({ data: [] }); } });
   assert.ok(result instanceof Response);
-  assert.equal(result.status, 404);
+  assert.equal(result.status, 401);
   assert.equal(calls, 0);
 });
 
