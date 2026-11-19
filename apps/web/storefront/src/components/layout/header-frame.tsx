@@ -1,37 +1,43 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 /**
- * Sticky header wrapper. On pages with a full-bleed `#hero` it starts transparent with ivory type
- * and turns solid ivory (with a hairline) once the hero scrolls under it. Uses IntersectionObserver,
- * never a scroll listener. Children style themselves with `group-data-[tone=overlay]:` variants.
+ * Sticky header wrapper with two states, never see-through in between:
+ * - "overlay": only at the very top of a page with a full-bleed `#hero`. Clear, ivory type over the photograph.
+ * - "solid": as soon as the page scrolls (or on pages without a hero). Opaque ivory, a hairline and a soft shadow,
+ *   so nothing scrolls visibly behind the navigation.
+ * A zero-height sentinel above the header drives the switch through IntersectionObserver (no scroll listener).
  */
 export function HeaderFrame({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const [overlay, setOverlay] = useState(false);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const [atTop, setAtTop] = useState(true);
+  // Until the DOM is checked, assume only the home page has a hero, so server HTML matches and nothing flashes.
+  const [heroOnPage, setHeroOnPage] = useState<boolean | null>(null);
+  const hasHero = heroOnPage ?? pathname === "/";
 
   useEffect(() => {
-    const hero = document.getElementById("hero");
-    if (!hero) {
-      setOverlay(false);
-      return;
-    }
-    const observer = new IntersectionObserver(([entry]) => setOverlay(entry.isIntersecting), {
-      rootMargin: "-80px 0px 0px 0px",
-      threshold: 0,
-    });
-    observer.observe(hero);
+    setHeroOnPage(Boolean(document.getElementById("hero")));
+    const el = sentinel.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(([entry]) => setAtTop(entry.isIntersecting), { threshold: 0 });
+    observer.observe(el);
     return () => observer.disconnect();
   }, [pathname]);
 
+  const tone = hasHero && atTop ? "overlay" : "solid";
+
   return (
-    <header
-      data-tone={overlay ? "overlay" : "solid"}
-      className="group sticky top-0 z-40 border-b border-border bg-surface/95 text-text backdrop-blur-sm transition-[background-color,border-color,color] duration-700 ease-soft data-[tone=overlay]:border-transparent data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory data-[tone=overlay]:backdrop-blur-none"
-    >
-      {children}
-    </header>
+    <>
+      <div ref={sentinel} aria-hidden="true" className="h-px" />
+      <header
+        data-tone={tone}
+        className="group sticky top-0 z-40 -mt-px border-b border-border bg-surface text-text shadow-[0_12px_32px_-28px_rgb(102_0_51/0.45)] transition-[background-color,border-color,box-shadow,color] duration-500 ease-soft data-[tone=overlay]:border-transparent data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory data-[tone=overlay]:shadow-none"
+      >
+        {children}
+      </header>
+    </>
   );
 }

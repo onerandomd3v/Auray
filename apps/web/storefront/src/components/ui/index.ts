@@ -1,7 +1,7 @@
 export { Accordion } from "./accordion";
 export { Alert } from "./alert";
 export { Badge, StatusBadge } from "./badge";
-export { Button, ButtonLink, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
+export { ArrowDisc, Button, ButtonLink, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
 export { Checkbox } from "./checkbox";
 export { cx } from "./cx";
 export { Dialog } from "./dialog";

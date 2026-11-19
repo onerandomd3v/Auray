@@ -1,31 +1,33 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { PageHeader } from "../../../../components/layout/page-header";
-import { CategoryTabs } from "../../../../components/catalogue/category-tabs";
-import { ProductGrid } from "../../../../components/catalogue/product-grid";
+import { CatalogueView } from "../../../../components/catalogue/catalogue-view";
 import { api } from "../../../../lib/api";
 
-type Params = { params: Promise<{ category: string }> };
+type Props = {
+  params: Promise<{ category: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+};
 
-export async function generateMetadata({ params }: Params): Promise<Metadata> {
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { category: slug } = await params;
   const categories = await api().listCategories();
-  return { title: categories.data.find((c) => c.slug === slug)?.name ?? "Not found" };
+  const category = categories.data.find((c) => c.slug === slug);
+  return category ? { title: category.name, description: category.description ?? undefined } : { title: "Not found" };
 }
 
-export default async function CategoryPage({ params }: Params) {
+export default async function CategoryPage({ params, searchParams }: Props) {
   const { category: slug } = await params;
   const categories = await api().listCategories();
   const category = categories.data.find((c) => c.slug === slug);
   if (!category) notFound();
-  const products = await api().listProducts({ category: category.slug });
   return (
-    <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12">
-      <PageHeader title={category.name} description={category.description ?? `${products.data.length} pieces`} />
-      <CategoryTabs categories={categories.data} current={category.slug} />
-      <div className="pt-10">
-        <ProductGrid products={products.data} />
-      </div>
-    </div>
+    <CatalogueView
+      basePath={`/shop/${category.slug}`}
+      title={category.name}
+      description={category.description}
+      category={category}
+      categories={categories.data}
+      searchParams={await searchParams}
+    />
   );
 }

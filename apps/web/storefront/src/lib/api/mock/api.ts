@@ -77,7 +77,7 @@ function buildProduct(seed: MockProductSeed, index: number, resolveImage: (key: 
         size,
         color: colour.color,
         colorCode: colour.colorCode,
-        price: ngn(seed.priceKobo),
+        price: ngn(seed.priceBySize?.[size] ?? seed.priceKobo),
         availability: { status: soldOut ? "out_of_stock" : "in_stock" },
       });
     }

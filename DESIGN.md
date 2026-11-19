@@ -26,18 +26,20 @@ Both apps import the tokens the same way:
 
 ## The standard we hold ourselves to
 
-The language is benchmarked against the houses that define quiet luxury online: Totême, The Row and Lemaire. What they share, and what we adopt:
+The language started from the quiet-luxury houses (Totême, The Row, Lemaire) and was pushed further after studying Khaite, Jacquemus and Bottega Veneta, which stay minimal without going flat. What works on those sites, and what we adopt:
 
-- **Type is small and light.** Navigation and body copy sit at 11–14px in light or regular weights. Headlines are rare, and they are large when they appear. Nothing is bold for emphasis.
-- **Square, flat, hairline.** No rounded corners, no pills, no drop shadows on content, no coloured side bars. A 1px line appears only where structure needs it.
-- **Imagery carries the colour.** Full-bleed photography and tall product images. The interface around them stays ivory, wine and olive, and stays out of the way.
-- **The wordmark alone.** Headers and footers use the wordmark, centred. Symbols are kept for small spaces.
-- **Slow, weighted motion.** Images ease in, underlines draw, fills fade. Nothing snaps or bounces.
-- **Commerce is calm.** Sizes are text, not boxes. Product details live in hairline accordions. Primary actions are full-width and square.
+- **Photography is the page.** Campaign images run full-bleed and edge to edge. Type and controls sit on top of the image in ivory, not in boxes beside it.
+- **Big type, rarely.** Poiret One appears at campaign scale (up to 136px) so its hairline strokes read as couture, not as faint text. Everything else is small Aileron.
+- **Gloss where things float.** Controls laid over photography are clear glass with a light top edge. Chrome that content scrolls under (the header and the filter bar) stays opaque, because see-through chrome is distracting while scrolling. Primary buttons are lacquered olive pills with a soft highlight and a tinted shadow. Images catch a slow band of light on hover.
+- **Square images, round controls.** Photographs, cards and form fields stay square. Buttons, tabs, filter selects, size options and chips are pills.
+- **One dark moment.** Each long page has at most one deep wine section. It gives the ivory pages a change of pace without breaking the palette.
+- **Texture, not flatness.** A faint paper grain sits over the whole site.
+- **Editorial rhythm.** Asymmetric splits, small numbered section labels (`01  Our view`) and generous space instead of evenly centred blocks.
+- **Slow, weighted motion.** Hero words rise in, sections blur and fade up, images settle and zoom slowly. Nothing bounces.
 
 ## Principles
 
-1. **Demure.** Choose the quieter option every time: a smaller size, a lighter weight, more space, one fewer element.
+1. **Demure, not plain.** Choose the quieter option for interface (smaller, lighter, fewer elements), and let photography, scale and finish carry the drama.
 2. **Olive leads, wine speaks.** Olive is for large surfaces, the logo and the primary action. Text, lines and fine detail use wine on light surfaces and ivory on olive or wine. Never put wine on olive.
 3. **Honest commerce.** Show only server-provided prices and statuses. Never imply payment from a redirect, and always say that delivery is quoted and paid separately.
 4. **Accessible by default.** Meet WCAG 2.2 AA: visible labels, keyboard support, 44px touch targets, and no meaning carried by colour alone.
@@ -56,6 +58,7 @@ Use Tailwind utilities generated from tokens (`bg-surface`, `text-text-muted`, `
 | `--color-surface-sunken` | `bg-surface-sunken` | Image wells, bands, skeletons |
 | `--color-surface-brand` | `bg-surface-brand` | Announcement bar, footer, primary buttons (olive) |
 | `--color-surface-support` | `bg-surface-support` | Rare secondary feature blocks (wine) |
+| `--color-surface-deep` | `bg-surface-deep` | The one dark moment per page, and image wells behind full-bleed photography (deep wine `#4A0025`; ivory on it is 13:1) |
 | `--color-text` | `text-text` | Body copy and headings on light surfaces (wine) |
 | `--color-text-muted` | `text-text-muted` | Prices, secondary copy, hints, metadata (7.4:1) |
 | `--color-text-subtle` | `text-text-subtle` | Placeholders, disabled text and decorative numbering only (3.75:1) |
@@ -71,7 +74,8 @@ Use Tailwind utilities generated from tokens (`bg-surface`, `text-text-muted`, `
 
 | Token | Size / line height | Font | Use |
 | --- | --- | --- | --- |
-| `text-display-xl` | 64 / 1.04 | Poiret One | Home hero only |
+| `text-display-2xl` | 56 → 136 (fluid) / 0.96 | Poiret One | Home hero and campaign moments only |
+| `text-display-xl` | 48 → 88 (fluid) / 1 | Poiret One | Section openers, category names over images, listing titles |
 | `text-display-lg` | 48 / 1.08 | Poiret One | Campaign moments |
 | `text-display-md` | 36 / 1.12 | Poiret One | Editorial statements, large page titles |
 | `text-display-sm` | 28 / 1.2 | Poiret One | Page titles, empty states |
@@ -81,6 +85,7 @@ Use Tailwind utilities generated from tokens (`bg-surface`, `text-text-muted`, `
 | `text-small` | 13 / 1.55 | Aileron | Product names, prices, accordions, footer links |
 | `text-caption` | 12 / 1.5 | Aileron | Field labels, hints, fine print |
 | `eyebrow` (`text-label`) | 12 / 1.4, tracking 0.01em, sentence case | Aileron Regular | Navigation, labels, badges |
+| `index` | 12, tabular figures, tracking 0.04em | Aileron | Numbered section labels (`01  Our view`) |
 
 - Display sizes step down one level below `md` (768px). For example, a page title is `text-display-sm md:text-display-md`.
 - Never set Poiret One below 24px, in bold or in all caps.
@@ -92,7 +97,8 @@ Use Tailwind utilities generated from tokens (`bg-surface`, `text-text-muted`, `
 - **Grid:** 4px base, using Tailwind's default spacing scale.
 - **Page width:** content stops at `max-w-page` (1440px). Long text stops at `max-w-prose` (640px). The product info column and forms use `max-w-narrow` (416px).
 - **Gutters:** `px-5` on mobile, `sm:px-8`, `lg:px-12`.
-- **Vertical rhythm:** sections use `py-20` on mobile and `py-28` to `py-32` on desktop. Space is the luxury: when in doubt, add more.
+- **Vertical rhythm:** sections use `py-24` to `py-28` on mobile and `py-36` to `py-44` on desktop. Space is the luxury: when in doubt, add more.
+- **Editorial splits:** pair a large statement (7 of 12 columns) with one image (4 columns, offset). Avoid rows of evenly centred blocks.
 - **Product grid:** 2 columns on mobile, 3 from `md`, 4 from `xl`. Gaps are tight (`gap-x-3`) so images read as one surface, with `gap-y-12` between rows.
 
 ### Breakpoints
@@ -101,13 +107,17 @@ Use Tailwind's defaults, mobile-first: `sm` 640, `md` 768, `lg` 1024, `xl` 1280,
 
 ### Shape, elevation and motion
 
-- **Corners:** square everywhere (`--radius-control` and `--radius-card` are 0). `rounded-full` only for colour swatches.
-- **Lines:** 1px hairlines (`border-border`) for dividers, accordions and the header rule. Inputs and outline buttons use 1px `border-border-strong` or `border-text`.
-- **Elevation:** only overlays float. Dialogs use `shadow-overlay`. Content never has shadows.
+- **Corners:** photographs, cards, dialogs and form fields are square (`--radius-control` and `--radius-card` are 0). Buttons, category tabs, filter selects, size options, chips and floating tags use `rounded-pill`. Colour swatches are circles.
+- **Lines:** 1px hairlines (`border-border`) for dividers and accordions. Outline pills use `border-border` or `border-text`.
+- **Glass:** `glass-dark` (clear, ivory text) is for controls over photography; `glass` (frosted ivory) is available for small floating panels. Never use glass on chrome that content scrolls under. Both have a specular top edge and fall back to opaque surfaces under `prefers-reduced-transparency`. Use glass only on things that float. Never stack glass on glass.
+- **Gloss:** primary and danger buttons carry `shadow-lacquer` (top highlight, tinted shadow) over a faint vertical gradient. `sheen` adds a slow band of light across an image when its group is hovered (fine pointers only).
+- **Grain:** a fixed, non-interactive noise layer at 5% sits over the whole page (`body::after` in `ui.css`).
+- **Elevation:** dialogs use `shadow-overlay`, glass uses `shadow-glass`, and lacquered buttons use `shadow-lacquer`. All shadows are tinted wine or olive, never grey. Content blocks never have shadows.
 - **Motion:**
   - Easing is `ease-soft` (cubic-bezier 0.22, 1, 0.36, 1) or `ease-luxe` for large surfaces. Never linear or default ease-in-out.
-  - Colour fills on buttons: 500ms. Underlines (`link-draw`): 600ms. Product image hover zoom (1.03): 1600ms. Hover image crossfade: 700ms.
-  - Sections and grids fade up 24px as they enter the viewport (`Reveal`), transform and opacity only.
+  - Colour fills on buttons: 500ms; buttons press to 0.98 in 150ms. Underlines (`link-draw`): 600ms. Product image hover zoom (1.045): 1800ms; large tiles (1.04): 2400ms. Sheen: 1400ms. Hover image crossfade: 700ms.
+  - Hero: the image settles from 1.08 to 1 over 2.6s (`animate-settle`) and each headline word rises out of a mask (`animate-rise`), 130ms apart.
+  - Sections and grids fade up 32px from a 6px blur as they enter the viewport (`Reveal`).
   - `prefers-reduced-motion` turns all of it off globally (in `ui.css`).
 
 ## Components
@@ -116,10 +126,10 @@ All storefront components live in `apps/web/storefront/src/components/ui/`. They
 
 | Component | File | Variants and states | Rules |
 | --- | --- | --- | --- |
-| Button / ButtonLink | `button.tsx` | `primary` (olive fill), `secondary` (1px wine outline, fills on hover), `link` (drawn underline), `danger`, `inverse` and `inverse-outline` (on olive or photography); sizes `sm` (40px, admin only), `md` (48px), `lg` (56px); `loading`, `disabled` | One filled action per view. Labels are 13px sentence case ("Add to bag"). `loading` keeps the label, shows a spinner and sets `aria-busy`. Use ButtonLink for navigation only. |
+| Button / ButtonLink | `button.tsx` | Pills. `primary` (lacquered olive), `secondary` (wine outline, fills on hover), `glass` (clear glass over photography), `link` (drawn underline), `danger`, `inverse` and `inverse-outline`; sizes `sm` (40px), `md` (48px), `lg` (56px); `loading`, `disabled`. `ArrowDisc` adds a trailing arrow in its own small disc that nudges on hover. | One filled action per view. Labels are 13px sentence case ("Add to bag"). `loading` keeps the label, shows a spinner and sets `aria-busy`. Use ButtonLink for navigation only. |
 | TextField, TextareaField, SelectField | `field.tsx` | default, hover, focus (2px border), `error`, `disabled`, `required`, `optional` | Always use a visible label, in 12px above the field. Inputs are 16px. Hint and error text are linked through `aria-describedby`, and an error sets `aria-invalid`. Write errors as a fix ("Enter a valid email address."). |
 | Checkbox | `checkbox.tsx` | unchecked, checked, error, disabled | Policy and marketing consent are **never pre-checked**. The label may contain a `link-static` link to the Business Policies. |
-| OptionGroup | `option-group.tsx` | sizes as text (selected underlines); colours as swatches with a ring and a name; sold out (struck through, disabled) | Native radios in a fieldset with a legend. A colour is never shown by swatch alone. |
+| OptionGroup | `option-group.tsx` | sizes as 44px outline pills (selected fills wine); colours as swatches with a ring and a name; sold out (dashed outline, struck through, disabled) | Native radios in a fieldset with a legend. A colour is never shown by swatch alone. |
 | QuantityStepper (*client*) | `quantity-stepper.tsx` | min, max, disabled ends | Hairline box. The value is announced politely. The server still validates quantity. |
 | Accordion | `accordion.tsx` | open, closed | Native `<details>` with hairline dividers and a plus that becomes a minus. Product details, size and fit, delivery, policies. |
 | Alert | `alert.tsx` | `quiet` (hairlines, no fill), `info`, `success`, `warning`, `danger`; optional title and action | `danger` uses `role="alert"`; the others use `role="status"`. Use `quiet` for standing notices like the delivery disclosure. |
@@ -129,7 +139,7 @@ All storefront components live in `apps/web/storefront/src/components/ui/`. They
 | Reveal (*client*) | `reveal.tsx` | idle, pending, shown | Fades content up on entering the viewport. Server HTML is always visible, and content already on screen is never hidden. |
 | Skeleton, Spinner | `skeleton.tsx`, `spinner.tsx` | — | Skeletons mirror the final layout. Wrap them in `aria-busy="true"` with a visually hidden label. |
 | EmptyState | `empty-state.tsx` | optional action | Small mark, a Poiret title, one sentence, one way forward. |
-| ProductCard | `product-card.tsx` | default, hover (slow zoom, or crossfade to `hoverImage`), sold out | 3:4 image well, then name and price in 13px. Sold out is written after the price, never hidden. Alt text describes the garment. |
+| ProductCard | `product-card.tsx` | default, hover (sheen and slow zoom, or crossfade to `hoverImage`), sold out (glass "Sold out" tag on the image, softened image) | 3:4 image well, then name and price on one line in 13px (stacked on mobile), prices in tabular figures. Sold out is also written after the price, never hidden. Alt text describes the garment. |
 | Icons | `icons.tsx` | `SearchIcon`, `BookmarkIcon`, `BagIcon` | Hairline 1px strokes on a 24px grid, shown at 20px inside a 44px target. Always label the control (`aria-label`), never the icon. |
 | Logo / LogoMark | `logo.tsx`, `logo-mark.tsx` | `primary`, `wordmark`, `mark` | No horizontal lockup. Horizontal placements use the wordmark. Respect the minimum sizes in BRAND.md. |
 
@@ -217,11 +227,11 @@ Status key:
 
 | Screen | Route | Layout (mobile → desktop) | Key components and states | Issue |
 | --- | --- | --- | --- | --- |
-| Header, footer, shell | all | Thin olive announcement bar. Header: three zones with shop navigation (`eyebrow`) on the left, the centred wordmark, and Search (text), bookmark and bag icons on the right. Transparent over the home hero, then ivory with a hairline once scrolled. Mobile: Menu, wordmark, search, bookmark and bag icons. Olive footer with small link columns and a full-width ivory wordmark as the sign-off. | Skip link, nav, full-screen menu with staggered links | COD-388 · Built |
-| Home | `/` | Full-bleed hero photograph (full viewport height) with a Poiret headline and a `link-draw` call to action bottom-left over a scrim; a short centred brand statement; two large category images side by side; a "New in" grid of 4; an editorial split (image plus text) | ProductCard, Reveal, ButtonLink inverse-outline | COD-388 · Built |
-| Catalogue / category | `/shop`, `/shop/[category]` | Small centred title and product count, category links as `eyebrow` text tabs (horizontal scroll on mobile), filters (size, colour, in stock) in a drawer on mobile and inline on desktop, then the product grid with "Load more" (cursor) | ProductCard, OptionGroup, Skeleton grid, EmptyState (no results) | COD-392 · Specified |
-| Search | `/shop?q=` | As catalogue, titled "Results for '…'" | EmptyState with a clear-search action | COD-392 · Specified |
-| Product detail | `/products/[slug]` | Mobile: swipeable images, then details. Desktop: 7/5 split with images stacked full-height on the left and a narrow sticky info column (`max-w-narrow`) on the right: breadcrumb, name (`text-title`), price, colour swatches, sizes as text, quantity, full-width Add to bag, then Accordion (Details, Size and fit, Delivery, Returns) | OptionGroup sold out, Button loading, Accordion | COD-392 · Specified |
+| Header, footer, shell | all | Thin olive announcement bar. Header: three zones with shop navigation (`eyebrow`) on the left, the centred wordmark, and Search (text), bookmark and bag icons on the right. Clear over the home hero only while the page is at the very top; from the first scroll it is opaque ivory with a hairline and a soft wine shadow. Mobile: Menu, wordmark, search, bookmark and bag icons. Olive footer with small link columns and a full-width ivory wordmark as the sign-off. | Skip link, nav, full-screen menu with staggered links | COD-388 · Built |
+| Home | `/` | Full-bleed hero (full viewport height) whose image settles in, a campaign-scale Poiret headline rising word by word, a glass "Shop the new season" button, and a glass product tag bottom-right (desktop); an editorial split (large statement plus one portrait); two full-bleed category tiles with the name and a glass "Shop now" button over the image; one deep wine section (image plus "Fewer, better pieces."); a "New in" grid of 4 | ProductCard, Reveal, ButtonLink glass and secondary, ArrowDisc | COD-388 · Built |
+| Catalogue / category | `/shop`, `/shop/[category]` | Editorial header (small label, large Poiret title on the left, description on the right), category links as pill tabs (horizontal scroll on mobile), then a sticky opaque toolbar: a pill search field, and sort, size, colour and "In stock only" behind a "Filter and sort" toggle on mobile and inline on desktop. Active refinements show as removable chips with "Clear all". Product grid of 12 with "Load more" (cursor); cards show "From" when sizes are priced differently. Every state is a shareable URL. | ProductCard, Skeleton grid, EmptyState (no results, with "Clear filters"), Alert (load more failed, with retry) | COD-392 · Built |
+| Search | `/shop?q=` | As catalogue, titled "Results for “…”", sorted by relevance by default. Not indexed (`noindex, follow`). | EmptyState with a clear-filters action | COD-392 · Built |
+| Product detail | `/products/[slug]` | Mobile: swipeable images with the next one peeking, then details. Desktop: 7/5 split with images stacked on the left and a narrow sticky info column (`max-w-narrow`) on the right: breadcrumb, name (`text-title`), price ("From" until a size is chosen when sizes differ), colour, sizes as pills with sold-out sizes dashed and struck through, a polite stock status, full-width button, then Accordion (Details, Delivery, Returns and exchanges). "You may also like" from the same category. Product JSON-LD with one offer per variant. Quantity and a working Add to bag arrive with the cart (COD-398). | OptionGroup sold out, Button disabled, Accordion, product Skeleton | COD-392 · Built |
 | Cart | `/cart` | Lines (image, name, variant, stepper, remove, line total) separated by hairlines, then the summary with the product total and quiet delivery Alert. Desktop: 8/4 split with a sticky summary. | Price from preview API, Alert danger (availability changed), EmptyState | COD-398 · Specified |
 | Checkout | `/checkout` | Single column on mobile. Desktop: 7/5 split with the form on the left and a sticky order summary on a sunken panel on the right. Steps: 1 Contact and delivery, 2 Review (inline confirmation of entered details) with policy Checkbox, 3 Pay (redirects to Bachs) | TextField with autocomplete, Checkbox unchecked, Alert (validation summary, policy changed, rate limited), Button loading | COD-399 · Specified |
 | Payment return | `/checkout/return` | Centred status panel that polls the private order and shows the server state only | Spinner, Alert warning (pending), danger (failed), success | COD-399 · Specified |

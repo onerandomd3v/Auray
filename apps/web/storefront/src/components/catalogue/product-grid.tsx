@@ -1,8 +1,9 @@
 import type { Product } from "../../lib/api/types";
+import { isSoldOut, priceRange } from "../../lib/catalogue/variants";
 import { ButtonLink, EmptyState, ProductCard, Reveal } from "../ui";
 
-export const lowestPriceKobo = (p: Product) => Math.min(...p.variants.map((v) => v.price.amountKobo));
-export const isSoldOut = (p: Product) => p.variants.every((v) => v.availability.status === "out_of_stock");
+export { isSoldOut };
+export const lowestPriceKobo = (p: Product) => priceRange(p).min;
 
 /** Product grid: 2 → 3 → 4 columns with tight gutters so images read as one surface. */
 export function ProductGrid({
@@ -35,7 +36,8 @@ export function ProductGrid({
           <ProductCard
             href={`/products/${product.slug}`}
             name={product.name}
-            fromPriceKobo={lowestPriceKobo(product)}
+            fromPriceKobo={priceRange(product).min}
+            priceFrom={priceRange(product).min !== priceRange(product).max}
             image={{ src: product.images[0]?.url ?? "", alt: product.images[0]?.altText ?? product.name }}
             hoverImage={product.images[1] ? { src: product.images[1].url, alt: "" } : undefined}
             soldOut={isSoldOut(product)}
