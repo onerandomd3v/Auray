@@ -17,11 +17,30 @@ export const unavailablePolicyAdapter: PolicyAdapter = {
   async getVersion() { return unavailable(); },
 };
 
+const livePolicyAdapter: PolicyAdapter = {
+  async getDraft() { return apiData<PolicyDraft | null>(await adminFetch("/api/admin/policies/draft")); },
+  async getDraftPreview() { return apiData<PolicyDraft>(await adminFetch("/api/admin/policies/draft/preview")); },
+  async saveDraft(content, expectedRevision) {
+    return apiData<PolicyDraft>(await adminFetch("/api/admin/policies/draft", { method: "PUT", body: JSON.stringify({ content, expectedRevision }) }));
+  },
+  async getCurrent() { return apiData<PublishedPolicy | null>(await adminFetch("/api/admin/policies/current")); },
+  async publish(input) { return apiData<PublishedPolicy>(await adminFetch("/api/admin/policies/publish", { method: "POST", body: JSON.stringify(input) })); },
+  async listHistory(beforeVersion) {
+    const query = beforeVersion === undefined ? "" : `?beforeVersion=${encodeURIComponent(String(beforeVersion))}`;
+    return apiData<PublishedPolicy[]>(await adminFetch(`/api/admin/policies/history${query}`));
+  },
+  async getVersion(versionId) { return apiData<PublishedPolicy>(await adminFetch(`/api/admin/policies/history/${encodeURIComponent(versionId)}`)); },
+};
+
+import { adminFetch, apiData } from "../client/admin-fetch";
+import type { PolicyDraft, PublishedPolicy } from "./types";
+
 let developmentAdapter: Promise<PolicyAdapter> | undefined;
 
-/** COD-404 owns the authenticated fixed-route BFF. Until it is integrated, production fails closed. */
+/** Development fixtures remain opt-in; production uses the authenticated same-origin BFF in the browser. */
 export async function getPolicyAdapter(): Promise<PolicyAdapter> {
-  return getPolicyAdapterForEnvironment(process.env.NODE_ENV, loadDevelopmentAdapter);
+  if (process.env.NODE_ENV === "development") return loadDevelopmentAdapter();
+  return typeof window === "undefined" ? unavailablePolicyAdapter : livePolicyAdapter;
 }
 
 export async function getPolicyAdapterForEnvironment(
