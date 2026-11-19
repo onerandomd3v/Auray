@@ -2201,6 +2201,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(settled.feePaidBy, "customer");
         assert.equal(settled.onHand, 1);
         assert.equal(settled.reserved, 0);
+        const delayedFailurePayments = new PaymentService(database, inventory, {
+          ...gateway,
+          normalizePaymentEvent: () => ({ eventId: "evt_payment_delayed_failure", type: "collection.failed", status: "failed" as const,
+            providerSessionId: "chk_payment_integration", orderReference: payableReference, amount: "100.00", currency: "NGN" }),
+        } as never);
+        const delayedFailureEvent = Buffer.from(JSON.stringify({ id: "evt_payment_delayed_failure", type: "collection.failed", data: {
+          checkout_id: "chk_payment_integration", reference: payableReference, amount: "100.00", currency: "NGN",
+        } }));
+        assert.deepEqual(await delayedFailurePayments.receiveWebhook(delayedFailureEvent, "signed-test-value", undefined),
+          { accepted: true, duplicate: false });
+        assert.deepEqual(await delayedFailurePayments.reconcilePending(), { scanned: 0, succeeded: 0, held: 0, closed: 0 },
+          "a delayed failure event cannot re-open a terminally successful payment for reconciliation");
+        const afterDelayedFailure = (await pool.query<{ orderStatus: string; paymentStatus: string; reservationStatus: string; onHand: number; reserved: number }>(
+          `select o.order_status as "orderStatus",pa.status as "paymentStatus",sr.status as "reservationStatus",vs.on_hand as "onHand",vs.reserved
+           from orders o join payment_attempts pa on pa.order_id=o.id join stock_reservations sr on sr.order_id=o.id
+           join variant_stock vs on vs.variant_id=sr.variant_id where o.order_reference=$1`, [payableReference])).rows[0]!;
+        assert.deepEqual(afterDelayedFailure, { orderStatus: "paid", paymentStatus: "succeeded", reservationStatus: "consumed", onHand: 1, reserved: 0 },
+          "a delayed failure webhook cannot reverse a verified payment or restore consumed inventory");
         const paidOrderId = (await pool.query<{ id: string }>("select id from orders where order_reference=$1", [payableReference])).rows[0]!.id;
         const paidNotification = (await pool.query<{ count: number; eventType: string; orderStatus: string | null }>(
           `select count(*)::int as count,min(event_type) as "eventType",min(payload->>'orderStatus') as "orderStatus"
