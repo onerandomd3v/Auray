@@ -134,7 +134,7 @@ export async function productMediaRoute(request: Request, context: RouteContext,
       if (read > 10 * 1024 * 1024 + 64 * 1024) { await reader.cancel(); return adminError(413, "REQUEST_TOO_LARGE"); }
       chunks.push(next.value);
     }
-    form = await new Response(new Blob(chunks.map((chunk) => Buffer.from(chunk)), { type: contentType })).formData();
+    form = await new Response(new Blob(chunks.map((chunk) => Buffer.from(chunk))), { headers: { "content-type": contentType } }).formData();
   } catch { return adminError(400, "IMAGE_INPUT_INVALID", "Choose a valid image file and try again."); }
   if ([...form.keys()].some((key) => key !== "file" && key !== "altText") || form.getAll("file").length !== 1 || form.getAll("altText").length !== 1) return adminError(400, "IMAGE_INPUT_INVALID", "Choose one image and provide alternative text.");
   const file = form.get("file"); const altText = form.get("altText");

@@ -99,6 +99,46 @@ test("media upload keeps failed files for retry and shows confirmed images on su
   assert.ok(testing.screen.getByText("Image uploaded."));
 });
 
+test("failed persisted uploads refresh for cleanup and retain the selected file for retry", async () => {
+  let uploadAttempts = 0;
+  let listAttempts = 0;
+  const incomplete = media({ id: "incomplete-upload", storageState: "uploading" });
+  const saved = media({ id: "saved-after-cleanup" });
+  let incompletePresent = false;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() {
+      listAttempts += 1;
+      return incompletePresent ? [{ ...incomplete }] : [];
+    },
+    async uploadProductMedia() {
+      uploadAttempts += 1;
+      if (uploadAttempts === 1) { incompletePresent = true; throw new CatalogueError("Temporary storage failure", "STORAGE_UNAVAILABLE", 503); }
+      return saved;
+    },
+    async deleteProductMedia() { incompletePresent = false; },
+  };
+  renderMedia(adapter, false);
+  await testing.screen.findByText("No product images yet");
+  const file = imageFile("recover-me.webp");
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [file] } });
+  const alt = await testing.screen.findByLabelText("Alternative text Required");
+  testing.fireEvent.change(alt, { target: { value: "Olive linen shirt" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Upload image" }));
+  await testing.screen.findByText("Upload is incomplete. Remove this item to retry safely.");
+  assert.ok(testing.screen.getByText("Remove the incomplete image below before retrying this file."));
+  assert.equal((testing.screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled, true);
+  assert.equal(listAttempts, 2, "the persisted media list is refreshed after failure");
+
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Remove image" }));
+  testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Remove image" })[1]!);
+  await testing.screen.findByText("Image removed.");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Try again" }));
+  await testing.screen.findByText("Image uploaded.");
+  assert.equal(uploadAttempts, 2);
+  assert.ok(testing.screen.getByRole("img", { name: "Olive linen shirt" }));
+});
+
 test("media alternative text, development reorder and confirmed removal update the gallery", async () => {
   const first = media({ id: "image-one", url: "https://example.test/one.webp", altText: "Olive shirt", position: 0 });
   const second = media({ id: "image-two", url: "https://example.test/two.webp", altText: "Wine dress", position: 1 });

@@ -8,7 +8,7 @@ import { ProviderError, type ObjectStorage } from "../src/providers/contracts.js
 const productId = "00000000-0000-4000-8000-000000000001";
 const mediaId = "00000000-0000-4000-8000-000000000002";
 
-function fixture(storageOverride: Partial<ObjectStorage> = {}) {
+function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturnsRow = true) {
   const calls: Array<{ query: string; params: unknown[] }> = [];
   let state = "ready";
   const db = {
@@ -16,7 +16,7 @@ function fixture(storageOverride: Partial<ObjectStorage> = {}) {
       const result = new PgDialect().sqlToQuery(query as never); calls.push({ query: result.sql, params: result.params });
       if (result.sql.startsWith("select id from products")) return { rows: [{ id: productId }] };
       if (result.sql.startsWith("insert into product_media")) { state = "uploading"; return { rows: [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] }; }
-      if (result.sql.startsWith("update product_media set storage_state='ready'")) { state = "ready"; return { rows: [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] }; }
+      if (result.sql.startsWith("update product_media set storage_state='ready'")) { state = "ready"; return { rows: readyUpdateReturnsRow ? [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] : [] }; }
       if (result.sql.startsWith("select id,product_id as \"productId\",storage_key")) return { rows: [{ id: mediaId, productId, storageKey: "products/test/one.webp", storageState: state }] };
       if (result.sql.startsWith("update product_media set storage_state='deleting'")) { state = "deleting"; return { rows: [] }; }
       if (result.sql.startsWith("delete from product_media")) { state = "deleted"; return { rows: [] }; }
@@ -30,6 +30,30 @@ function fixture(storageOverride: Partial<ObjectStorage> = {}) {
 
 async function validImage(): Promise<Buffer> { return sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 32, g: 80, b: 120 } } }).png().toBuffer(); }
 
+function webpChunk(type: string, body: Buffer): Buffer {
+  const chunk = Buffer.alloc(8 + body.length + (body.length % 2));
+  chunk.write(type, 0, 4, "ascii"); chunk.writeUInt32LE(body.length, 4); body.copy(chunk, 8);
+  return chunk;
+}
+
+async function animatedWebp(): Promise<Buffer> {
+  const frames = await Promise.all([
+    sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 32, g: 80, b: 120 } } }).webp().toBuffer(),
+    sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 180, g: 40, b: 20 } } }).webp().toBuffer(),
+  ]);
+  const frameChunks = frames.map((frame) => {
+    const chunks = frame.subarray(12);
+    const frameHeader = Buffer.alloc(16);
+    frameHeader.writeUIntLE(3, 6, 3); frameHeader.writeUIntLE(3, 9, 3); frameHeader.writeUIntLE(100, 12, 3);
+    return webpChunk("ANMF", Buffer.concat([frameHeader, chunks]));
+  });
+  const extended = Buffer.alloc(10); extended[0] = 0x02; extended.writeUIntLE(3, 4, 3); extended.writeUIntLE(3, 7, 3);
+  const animation = Buffer.alloc(6);
+  const payload = Buffer.concat([webpChunk("VP8X", extended), webpChunk("ANIM", animation), ...frameChunks]);
+  const result = Buffer.alloc(12 + payload.length); result.write("RIFF", 0, 4, "ascii"); result.writeUInt32LE(payload.length + 4, 4); result.write("WEBP", 8, 4, "ascii"); payload.copy(result, 12);
+  return result;
+}
+
 test("product image upload verifies decoded bytes, creates controlled key and persists only after R2", async (context) => {
   const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
   context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
@@ -42,6 +66,43 @@ test("product image upload verifies decoded bytes, creates controlled key and pe
   assert.equal(uploaded?.contentType, "image/png");
   assert.match(uploaded?.cacheControl ?? "", /immutable/);
   assert.ok(calls.findIndex((call) => call.query.startsWith("insert into product_media")) < calls.findIndex((call) => call.query.startsWith("update product_media set storage_state='ready'")));
+});
+
+test("animated WebP uploads decode every frame within the total pixel budget", async (context) => {
+  const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
+  const { service } = fixture();
+  const staticWebp = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 32, g: 80, b: 120 } } }).webp().toBuffer();
+  await service.upload(productId, { buffer: staticWebp, size: staticWebp.length, mimetype: "image/webp" }, "Static garment");
+  const animated = await animatedWebp();
+  const metadata = await sharp(animated, { animated: true, pages: -1 }).metadata();
+  assert.equal(metadata.pages, 2, "test fixture contains two frames");
+  const secondFrameChunk = Math.max(animated.lastIndexOf(Buffer.from("VP8L")), animated.lastIndexOf(Buffer.from("VP8 ")));
+  assert.notEqual(secondFrameChunk, -1);
+  animated[secondFrameChunk + 8] = 0xff;
+  await assert.rejects(service.upload(productId, { buffer: animated, size: animated.length, mimetype: "image/webp" }, "Animated garment"), (error: unknown) => error instanceof Error && error.message.includes("IMAGE_CONTENT_INVALID"));
+});
+
+test("upload compensates if the media row disappears before it can be marked ready", async (context) => {
+  const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
+  const deletedKeys: string[] = [];
+  const { service } = fixture({ delete: async (key) => { deletedKeys.push(key); } }, false);
+  const body = await validImage();
+  await assert.rejects(service.upload(productId, { buffer: body, size: body.length, mimetype: "image/png" }, "Linen shirt"), /Internal Server Error/);
+  assert.equal(deletedKeys.length, 1);
+  assert.match(deletedKeys[0]!, new RegExp(`^products/${productId}/[0-9a-f-]{36}\\.png$`));
+});
+
+test("failed compensating deletion restores a durable deleting row for owner cleanup", async (context) => {
+  const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
+  const { service, calls } = fixture({ delete: async () => { throw new ProviderError("R2", "retryable", true); } }, false);
+  const body = await validImage();
+  await assert.rejects(service.upload(productId, { buffer: body, size: body.length, mimetype: "image/png" }, "Linen shirt"), ProviderError);
+  const recovery = calls.find((call) => call.query.startsWith("insert into product_media(id,product_id"));
+  assert.ok(recovery, "the object key remains visible through a durable deleting media row");
+  assert.match(recovery.query, /'deleting'\) on conflict/);
 });
 
 test("upload fails closed when the public media origin is not configured", async (context) => {

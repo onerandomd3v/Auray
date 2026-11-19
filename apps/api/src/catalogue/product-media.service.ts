@@ -35,8 +35,12 @@ export class ProductMediaService {
     const type = sniff(file.buffer);
     if (!type || file.mimetype !== contentTypes[type]) throw new BadRequestException("IMAGE_FORMAT_INVALID");
     try {
-      await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000 }).metadata();
-      await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000 }).raw().toBuffer();
+      const metadata = await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000, animated: true, pages: -1 }).metadata();
+      const pages = metadata.pages ?? 1;
+      const pageHeight = metadata.pageHeight ?? metadata.height;
+      const totalPixels = metadata.width * pageHeight * pages;
+      if (!Number.isSafeInteger(totalPixels) || totalPixels < 1 || totalPixels > 25_000_000) throw new Error("Image pixel budget exceeded.");
+      await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000, animated: true, pages: -1 }).raw().toBuffer();
     } catch { throw new BadRequestException("IMAGE_CONTENT_INVALID"); }
     const origin = publicOrigin(process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN);
     if (!origin) throw new ProviderError("R2", "configuration", false);
@@ -47,7 +51,15 @@ export class ProductMediaService {
     if (!pending) throw new InternalServerErrorException();
     await this.storage.upload(object);
     const ready = (await this.run(`update product_media set storage_state='ready' where id=$1 and storage_state='uploading' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [pending.id]))[0];
-    if (!ready) throw new InternalServerErrorException();
+    if (!ready) {
+      try {
+        await this.storage.delete(key);
+      } catch (error) {
+        await this.run(`insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values ($1,$2,$3,$4,$5,$6,$7,$8,'deleting') on conflict (id) do nothing`, [pending.id, productId, key, `${origin}/${key}`, altText.trim(), contentTypes[type], file.size, pending.position]);
+        throw error;
+      }
+      throw new InternalServerErrorException();
+    }
     return ready;
   }
 

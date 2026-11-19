@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
 import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
-import { variantByIdRoute } from "../src/server/catalogue-routes";
+import { productMediaRoute, variantByIdRoute } from "../src/server/catalogue-routes";
 import { publishPolicyRoute } from "../src/server/policy-routes";
 import { parseOwnerSessionPayload } from "../src/server/admin-session-contract";
 import { authorizeOwnerContent } from "../src/server/owner-route-guard";
@@ -97,6 +97,35 @@ test("owner BFF forwards multipart image bodies without exposing API credentials
   assert.equal(upstreamHeaders?.has("content-type"), false);
   assert.equal(upstreamHeaders?.has("x-auray-bff-key"), true);
   assert.equal(upstreamHeaders?.has("authorization"), true);
+});
+
+test("product media BFF parses mixed-case and lowercase multipart boundaries", async () => {
+  for (const boundary of ["AurayBoundary123", "aurayboundary123"]) {
+    const csrf = token();
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.png"\r\nContent-Type: image/png\r\n\r\nimage-bytes\r\n--${boundary}\r\nContent-Disposition: form-data; name="altText"\r\n\r\nTest garment\r\n--${boundary}--\r\n`;
+    const address = "203.0.113.12";
+    const signature = createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${address}`).digest("base64url");
+    const req = new Request("https://admin.example.test/api/admin/catalog/products/00000000-0000-4000-8000-000000000001/media", {
+      method: "POST",
+      headers: {
+        origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!,
+        cookie: `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`,
+        "x-csrf-token": csrf,
+        "x-auray-client-address": address,
+        "x-auray-client-address-signature": signature,
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+      },
+      body,
+    });
+    let forwarded: FormData | undefined;
+    const result = await productMediaRoute(req, { params: Promise.resolve({ productId: "00000000-0000-4000-8000-000000000001" }) }, {
+      ...dependencies,
+      fetcher: async (_input, init) => { forwarded = init?.body as FormData; return response({ data: { id: "media" } }); },
+    });
+    assert.equal(result.status, 200, `${boundary} parses successfully`);
+    assert.equal(forwarded?.get("altText"), "Test garment");
+    assert.equal((forwarded?.get("file") as File | null)?.name, "sample.png");
+  }
 });
 
 test("production BFF fails closed until the private API network is verified", async () => {
