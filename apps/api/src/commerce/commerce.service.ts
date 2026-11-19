@@ -260,14 +260,6 @@ export class CommerceService {
         `insert into payment_events (payment_attempt_id,event_type,previous_status,next_status,details)
          values ($1,'checkout_order_created',null,'created','{}'::jsonb)`, [paymentAttempt.id]);
 
-      await this.query(tx,
-        `insert into email_outbox (idempotency_key,event_type,recipient,payload)
-         values ($1,'guest_order.created',$2,$3::jsonb)`, [
-          `cod395:order-created:${order.id}`,
-          input.customer.email,
-          JSON.stringify({ orderId: order.id, orderReference, productTotalKobo: total.toString() }),
-        ]);
-
       const tokenRow = first(await this.query<{ id: string }>(tx,
         `insert into guest_order_tokens (order_id,token_hash,issued_at,expires_at)
          values ($1,$2,statement_timestamp(),statement_timestamp()+interval '2160 hours') returning id`,
