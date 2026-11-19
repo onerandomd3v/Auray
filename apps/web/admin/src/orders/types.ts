@@ -21,6 +21,17 @@ export type OrderAuditEvent = Readonly<{
   reasonCode?: string;
 }>;
 
+/** Eligibility, maximum amount and refund history must come from an authenticated owner API. */
+export type RefundPaymentReview = Readonly<{
+  paymentAttemptId: string;
+  paymentStatus: string;
+  eligible: boolean;
+  maxRefundAmountKobo: string;
+  currency: string;
+  refund?: Readonly<{ id: string; amountKobo: string; currency: string; status: string; requestedAt: string }> | null;
+  auditHistory: readonly Readonly<{ id: string; at: string; status: string; eventType: string }>[];
+}>;
+
 export type OrderRecord = Readonly<{
   orderReference: string;
   createdAt: string;
@@ -34,6 +45,7 @@ export type OrderRecord = Readonly<{
   deliveryAddress: Readonly<{ line1: string; line2: string | null; city: string; state: string; postalCode: string | null; country: string }>;
   acceptedPolicyVersionId: string;
   history: readonly OrderAuditEvent[];
+  refundPayments?: readonly RefundPaymentReview[];
 }>;
 
 export type OrderQuery = Readonly<{

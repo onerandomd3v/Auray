@@ -20,6 +20,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/refunds(?:\/[0-9a-f-]{36}(?:\/reconcile)?)?$/i,
   /^\/v1\/policies\/current$/,
 ];
 

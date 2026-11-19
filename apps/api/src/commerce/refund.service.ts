@@ -179,11 +179,16 @@ export class RefundService {
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
+    const audit = await this.poolOrThrow().query<{ id: string; eventType: string; status: RefundStatus; recordedAt: Date }>(
+      `select id::text as id,event_type as "eventType",status,recorded_at as "recordedAt"
+       from refund_events where refund_request_id=$1 order by recorded_at,id`, [requestId],
+    );
     return { id: row.id, paymentAttemptId: row.paymentAttemptId, amountKobo: row.amountKobo, currency: row.currency,
       status: row.status, requestedAt: row.requestedAt, updatedAt: row.updatedAt,
       providerReference: row.providerReference, providerRefundId: row.providerRefundId,
       providerAmount: row.providerAmount, providerCurrency: row.providerCurrency, refundedAmount: row.refundedAmount,
-      failureCode: row.failureCode };
+      failureCode: row.failureCode,
+      auditHistory: audit.rows.map((event) => ({ id: event.id, eventType: event.eventType, status: event.status, at: event.recordedAt })) };
   }
 
   async reconcile(requestId: string, adminId: number | null): Promise<boolean> {

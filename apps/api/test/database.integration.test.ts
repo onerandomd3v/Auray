@@ -2333,6 +2333,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const createdRefund = await firstRefund;
           assert.equal((createdRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1);
+          const refundAudit = await refunds.get(String((createdRefund as { id: string }).id)) as { auditHistory: Array<{ eventType: string; status: string }> };
+          assert.ok(refundAudit.auditHistory.some((event) => event.eventType === "refund.requested" && event.status === "requested"),
+            "refund status reads expose the durable, read-only audit history without event detail payloads");
           const dispatchFeeEvidence = await pool.query<{ dispatch_fee_bearer: string; mismatch_count: number }>(
             `select ra.dispatch_fee_bearer, count(re.id)::int as mismatch_count from refund_attempts ra
              left join refund_events re on re.refund_attempt_id=ra.id and re.event_type='provider.refund_fee_policy_mismatch'
