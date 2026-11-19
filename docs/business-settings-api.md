@@ -1,0 +1,68 @@
+# Business settings API
+
+COD-432 provides one owner-managed business record for customer-facing store identity and support contacts. It does not configure email sender identity, provider credentials, marketing, or customer accounts.
+
+## Owner contract
+
+The admin browser uses the same-origin BFF routes below. The BFF forwards to the NestJS API and keeps the API transport credential server-side.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/settings/business` | Read the current owner record, or `data: null` until initialized. |
+| `PUT` | `/api/admin/settings/business` | Create or replace the settings record using optimistic concurrency. |
+
+The upstream API routes are `/v1/admin/settings/business`. They require the existing single-owner session and BFF transport authorization. Mutations also require the configured admin `Origin` and the session CSRF token. The API independently verifies the active owner session on every request.
+
+`PUT` requires the complete editable record and rejects unknown or missing properties:
+
+```json
+{
+  "expectedVersion": null,
+  "businessName": "Auray Atelier",
+  "supportEmail": "support@example.test",
+  "supportPhone": "+2348012345678",
+  "whatsappUrl": "https://wa.me/2348012345678",
+  "businessAddress": "Lagos, Nigeria"
+}
+```
+
+Use `expectedVersion: null` only to initialize an empty store. For later updates, send the version returned by the preceding read or update. Successful owner responses include the public contact fields plus `version`, `createdAt`, and `updatedAt`:
+
+```json
+{
+  "data": {
+    "businessName": "Auray Atelier",
+    "supportEmail": "support@example.test",
+    "supportPhone": "+2348012345678",
+    "whatsappUrl": "https://wa.me/2348012345678",
+    "businessAddress": "Lagos, Nigeria",
+    "version": 1,
+    "createdAt": "2026-11-19T10:00:00.000Z",
+    "updatedAt": "2026-11-19T10:00:00.000Z"
+  }
+}
+```
+
+An update with a stale version returns `409` with `code: "BUSINESS_SETTINGS_VERSION_CONFLICT"` and `currentVersion` (or `null` if the record is absent). Validation errors return `422` with a stable field error code. Values are trimmed; empty optional contacts are stored as `null`. The business name is required and limited to 200 characters. Email is limited to 320 characters and validated as an address with a domain. Phone uses E.164 format. WhatsApp accepts only HTTPS `wa.me/<international-number>` or `api.whatsapp.com/send?phone=<international-number>` links without extra query parameters. Address text is optional and limited to 500 characters. Control characters are rejected.
+
+## Public storefront contract
+
+`GET /v1/store-info` is unauthenticated and read-only. Before owner initialization it returns `{ "data": null }`. After initialization it exposes exactly the public contact projection:
+
+```json
+{
+  "data": {
+    "businessName": "Auray Atelier",
+    "supportEmail": "support@example.test",
+    "supportPhone": "+2348012345678",
+    "whatsappUrl": "https://wa.me/2348012345678",
+    "businessAddress": "Lagos, Nigeria"
+  }
+}
+```
+
+Responses use `Cache-Control: public, max-age=0, s-maxage=60, stale-while-revalidate=60`. The public projection omits owner version metadata, internal admin IDs, audit details, authentication data, provider configuration, and legacy `supportHours` storage.
+
+For COD-388, map `businessName` to the existing storefront `StoreInfo.storeName`, `whatsappUrl` to `StoreInfo.whatsapp`, and the same-named email and phone properties directly. `businessAddress` can be used where the storefront contract supports it. Support hours are not currently part of the approved API contract, so the storefront should not depend on them from this endpoint.
+
+The support email here is only a customer-facing contact. It does not update SendByte sender identity, verify a sending domain, or alter transactional email delivery.

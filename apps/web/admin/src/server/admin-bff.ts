@@ -22,6 +22,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
   /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/settings\/business$/i,
   /^\/v1\/policies\/current$/,
 ];
 
