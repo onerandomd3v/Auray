@@ -283,9 +283,10 @@ test("R2 uploads, retrieves and deletes using restricted keys and safe errors", 
   const commands: unknown[] = [];
   const fake = { send: async (command: unknown) => { commands.push(command); if (command instanceof GetObjectCommand) return { Body: { async *[Symbol.asyncIterator]() { yield Buffer.from("media"); } }, ContentType: "image/png", Metadata: { alt: "sample" } }; return {}; } } as never;
   const storage = new R2ObjectStorage({ endpoint: "https://account.r2.cloudflarestorage.com", bucket: "media", accessKeyId: "key", secretAccessKey: "secret" }, fake);
-  await storage.upload({ key: "products/items/one.png", body: Buffer.from("media"), contentType: "image/png", metadata: { alt: "sample" } });
+  await storage.upload({ key: "products/items/one.png", body: Buffer.from("media"), contentType: "image/png", cacheControl: "public, max-age=31536000, immutable", metadata: { alt: "sample" } });
   const downloaded = await storage.get("products/items/one.png"); await storage.delete(downloaded.key);
   assert.equal(downloaded.body.toString(), "media"); assert.ok(commands[0] instanceof PutObjectCommand); assert.ok(commands[1] instanceof GetObjectCommand); assert.ok(commands[2] instanceof DeleteObjectCommand);
+  assert.equal((commands[0] as PutObjectCommand).input.CacheControl, "public, max-age=31536000, immutable");
   await assert.rejects(() => storage.get("../secret"), ProviderError);
   await assert.rejects(() => storage.get("products//items/a.png"), ProviderError);
   await assert.rejects(() => storage.delete("../secret"), (e: unknown) => e instanceof ProviderError && e.kind === "validation" && !e.retryable);

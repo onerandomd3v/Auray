@@ -19,6 +19,8 @@ const allowedRoutes = [
   /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout)$/,
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
+  /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
+  /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
@@ -175,7 +177,7 @@ export type AdminApiResult = Readonly<{ status: number; payload: unknown }>;
 export async function callAdminApi(
   request: Request,
   path: string,
-  method: "GET" | "POST" | "PUT" | "PATCH",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   credentialKind: AdminCredentialKind,
   body?: unknown,
   dependencies: AdminBffDependencies = {},
@@ -244,13 +246,14 @@ export async function callAdminApi(
     headers.set("x-auray-client-id", clientId);
   }
 
-  const contentHeaders: Record<string, string> = method === "GET" ? {} : { "content-type": "application/json" };
+  const multipart = typeof FormData !== "undefined" && body instanceof FormData;
+  const contentHeaders: Record<string, string> = method === "GET" || method === "DELETE" || multipart ? {} : { "content-type": "application/json" };
   let upstream: Response;
   try {
     upstream = await (dependencies.fetcher ?? fetch)(new URL(path, `${apiOrigin}/`), {
       method,
       headers: new Headers({ ...Object.fromEntries(headers), ...contentHeaders }),
-      body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+      body: method === "GET" || method === "DELETE" ? undefined : multipart ? body as FormData : JSON.stringify(body ?? {}),
       cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),

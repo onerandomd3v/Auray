@@ -10,6 +10,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient } from "pg";
 import { test } from "node:test";
+import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
@@ -26,6 +27,8 @@ import { AppModule } from "../src/app.module.js";
 import { createApiApplication } from "../src/main.js";
 import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-auth/admin-auth.service.js";
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
+import { ProductMediaService } from "../src/catalogue/product-media.service.js";
+import type { ObjectStorage } from "../src/providers/contracts.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env.local") });
 
@@ -128,6 +131,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const refundWebhookClaimMigrationHash = await hashFor("0019_refund_webhook_claim_token.sql");
     const sendByteDeliveryTrackingMigrationHash = await hashFor("0020_sendbyte_delivery_tracking.sql");
     const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
+    const productMediaLifecycleMigrationHash = await hashFor("0022_product_media_lifecycle.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
       await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
       await migrationClient.query("drop function if exists auray_enqueue_order_email()");
@@ -150,6 +154,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        // Rewind the current head migration before removing older entries so Drizzle
+        // can replay the intentionally simulated legacy schema in order.
+        await migrationClient.query("alter table product_media drop constraint if exists product_media_storage_state_check, drop column if exists storage_state");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [productMediaLifecycleMigrationHash]);
         await revertRefundMigrations(migrationClient);
         // Rewind later migrations too; Drizzle only reapplies versions after its latest ledger entry.
         await migrationClient.query("alter table policy_drafts drop constraint policy_drafts_revision_positive");
@@ -229,6 +237,40 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
   assert.equal(Number(tables[0]?.count), 33, "expected all commerce and admin-auth tables in public schema");
+
+  const previousMediaOrigin = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
+  process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  const mediaKeySet: string[] = []; let rejectMediaDelete = true;
+  const mediaStorage: ObjectStorage = {
+    upload: async (object) => { mediaKeySet.push(object.key); },
+    get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/png" }),
+    delete: async (key) => { mediaKeySet.push(`deleted:${key}`); if (rejectMediaDelete) throw new ProviderError("R2", "retryable", true); },
+  };
+  const mediaCategoryId = randomUUID(); const mediaProductId = randomUUID();
+  await pool.query("insert into product_categories(id,name,slug) values($1,'Media tests',$2)", [mediaCategoryId, `media-${mediaCategoryId}`]);
+  await pool.query("insert into products(id,category_id,slug,name) values($1,$2,$3,'Media test product')", [mediaProductId, mediaCategoryId, `media-${mediaProductId}`]);
+  const mediaService = new ProductMediaService(db as never, mediaStorage);
+  try {
+    const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 30, g: 50, b: 90 } } }).png().toBuffer();
+    const uploadedMedia = await mediaService.upload(mediaProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Media test product front");
+    const persistedMedia = await pool.query<{ storage_key: string; public_url: string; content_type: string; byte_size: number; storage_state: string }>("select storage_key,public_url,content_type,byte_size,storage_state from product_media where id=$1", [uploadedMedia.id]);
+    assert.equal(persistedMedia.rows[0]?.storage_key, mediaKeySet[0]);
+    assert.equal(persistedMedia.rows[0]?.public_url.startsWith("https://media.example.test/products/"), true);
+    assert.equal(persistedMedia.rows[0]?.content_type, "image/png");
+    assert.equal(Number(persistedMedia.rows[0]?.byte_size), image.length);
+    assert.equal(persistedMedia.rows[0]?.storage_state, "ready");
+    await assert.rejects(mediaService.delete(String(uploadedMedia.id)), ProviderError);
+    assert.equal((await pool.query("select storage_state from product_media where id=$1", [uploadedMedia.id])).rows[0]?.storage_state, "deleting");
+    rejectMediaDelete = false;
+    await mediaService.delete(String(uploadedMedia.id));
+    assert.equal((await pool.query("select id from product_media where id=$1", [uploadedMedia.id])).rowCount, 0);
+  } finally {
+    if (previousMediaOrigin === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
+    else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previousMediaOrigin;
+    await pool.query("delete from product_media where product_id=$1", [mediaProductId]);
+    await pool.query("delete from products where id=$1", [mediaProductId]);
+    await pool.query("delete from product_categories where id=$1", [mediaCategoryId]);
+  }
 
   const ownerPassword = "correct horse battery staple phrase";
   await pool.query(`create or replace function reject_admin_bootstrap_audit() returns trigger language plpgsql as $$ begin if new.action='admin.bootstrap_completed' then raise exception 'simulated bootstrap audit failure'; end if; return new; end; $$`);

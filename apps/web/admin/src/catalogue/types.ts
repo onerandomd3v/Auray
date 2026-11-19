@@ -40,6 +40,7 @@ export interface ProductMedia {
   url: string;
   altText: string;
   position: number;
+  storageState?: "uploading" | "ready" | "deleting";
 }
 
 export interface ProductMediaInput {

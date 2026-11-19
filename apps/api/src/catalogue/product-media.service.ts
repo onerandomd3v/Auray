@@ -1,0 +1,107 @@
+import { BadRequestException, ConflictException, Inject, Injectable, InternalServerErrorException, NotFoundException } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import sharp from "sharp";
+import { DATABASE, type Database } from "../database/database.module.js";
+import { OBJECT_STORAGE } from "../providers/providers.module.js";
+import { ProviderError, type ObjectStorage, type StoredObject } from "../providers/contracts.js";
+import { sql } from "drizzle-orm";
+
+const maximumBytes = 10 * 1024 * 1024;
+const contentTypes = { jpeg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
+type ImageType = keyof typeof contentTypes;
+type Row = Record<string, unknown>;
+
+@Injectable()
+export class ProductMediaService {
+  constructor(@Inject(DATABASE) private readonly database: Database | undefined, @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage) {}
+
+  private db(): Database { if (!this.database) throw new InternalServerErrorException(); return this.database; }
+  private async run(text: string, values: unknown[] = []): Promise<Row[]> {
+    const query = sql.empty(); let start = 0; const pattern = /\$(\d+)/g; let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) { query.append(sql.raw(text.slice(start, match.index))); const value = values[Number(match[1]) - 1]; if (value === undefined) throw new Error("Missing product media SQL parameter."); query.append(sql`${sql.param(value)}`); start = match.index + match[0].length; }
+    query.append(sql.raw(text.slice(start)));
+    return (await this.db().execute(query)).rows as Row[];
+  }
+
+  async list(productId: string): Promise<Row[]> {
+    await this.requireProduct(productId);
+    return this.run(`select id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where product_id=$1 order by sort_order,id`, [productId]);
+  }
+
+  async upload(productId: string, file: { buffer: Buffer; size: number; mimetype: string }, altText: unknown): Promise<Row> {
+    await this.requireProduct(productId);
+    if (!Buffer.isBuffer(file.buffer) || file.size !== file.buffer.length || file.size < 1 || file.size > maximumBytes) throw new BadRequestException("IMAGE_SIZE_INVALID");
+    if (typeof altText !== "string" || !altText.trim() || altText.length > 500 || altText.includes("\0")) throw new BadRequestException("IMAGE_ALT_TEXT_INVALID");
+    const type = sniff(file.buffer);
+    if (!type || file.mimetype !== contentTypes[type]) throw new BadRequestException("IMAGE_FORMAT_INVALID");
+    try {
+      const metadata = await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000, animated: true, pages: -1 }).metadata();
+      const pages = metadata.pages ?? 1;
+      const pageHeight = metadata.pageHeight ?? metadata.height;
+      const totalPixels = metadata.width * pageHeight * pages;
+      if (!Number.isSafeInteger(totalPixels) || totalPixels < 1 || totalPixels > 25_000_000) throw new Error("Image pixel budget exceeded.");
+      await sharp(file.buffer, { failOn: "error", limitInputPixels: 25_000_000, animated: true, pages: -1 }).raw().toBuffer();
+    } catch { throw new BadRequestException("IMAGE_CONTENT_INVALID"); }
+    const origin = publicOrigin(process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN);
+    if (!origin) throw new ProviderError("R2", "configuration", false);
+    const extension = type === "jpeg" ? "jpg" : type;
+    const key = `products/${productId}/${randomUUID()}.${extension}`;
+    const object: StoredObject = { key, body: file.buffer, contentType: contentTypes[type], cacheControl: "public, max-age=31536000, immutable" };
+    const pending = (await this.run(`insert into product_media(product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) select $1,$2,$3,$4,$5,$6,coalesce(max(sort_order)+1,0),'uploading' from product_media where product_id=$1 returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [productId,key,`${origin}/${key}`,altText.trim(),contentTypes[type],file.size]))[0];
+    if (!pending) throw new InternalServerErrorException();
+    await this.storage.upload(object);
+    const ready = (await this.run(`update product_media set storage_state='ready' where id=$1 and storage_state='uploading' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [pending.id]))[0];
+    if (!ready) {
+      try {
+        await this.storage.delete(key);
+      } catch (error) {
+        await this.run(`insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values ($1,$2,$3,$4,$5,$6,$7,$8,'deleting') on conflict (id) do nothing`, [pending.id, productId, key, `${origin}/${key}`, altText.trim(), contentTypes[type], file.size, pending.position]);
+        throw error;
+      }
+      throw new InternalServerErrorException();
+    }
+    return ready;
+  }
+
+  async update(id: string, input: { altText?: unknown; position?: unknown }): Promise<Row> {
+    const current = await this.media(id);
+    if (current.storageState !== "ready") throw new ConflictException("MEDIA_OPERATION_IN_PROGRESS");
+    if (input.altText !== undefined && (typeof input.altText !== "string" || !input.altText.trim() || input.altText.length > 500 || input.altText.includes("\0"))) throw new BadRequestException("IMAGE_ALT_TEXT_INVALID");
+    if (input.position !== undefined && (!Number.isSafeInteger(input.position) || (input.position as number) < 0 || (input.position as number) > 1000)) throw new BadRequestException("IMAGE_POSITION_INVALID");
+    const fields: string[] = []; const values: unknown[] = [id];
+    if (input.altText !== undefined) { values.push((input.altText as string).trim()); fields.push(`alt_text=$${values.length}`); }
+    if (input.position !== undefined) { values.push(input.position); fields.push(`sort_order=$${values.length}`); }
+    if (!fields.length) throw new BadRequestException();
+    const row = (await this.run(`update product_media set ${fields.join(",")} where id=$1 and storage_state='ready' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, values))[0];
+    if (!row) throw new ConflictException(); return row;
+  }
+
+  async delete(id: string): Promise<void> {
+    const row = await this.media(id);
+    if (row.storageState !== "deleting") await this.run("update product_media set storage_state='deleting' where id=$1", [id]);
+    await this.storage.delete(String(row.storageKey));
+    await this.run("delete from product_media where id=$1 and storage_state='deleting'", [id]);
+  }
+
+  private async media(id: string): Promise<Row> {
+    if (!isUuid(id)) throw new BadRequestException();
+    const row = (await this.run(`select id,product_id as "productId",storage_key as "storageKey",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where id=$1`, [id]))[0];
+    if (!row) throw new NotFoundException(); return row;
+  }
+  private async requireProduct(id: string): Promise<void> {
+    if (!isUuid(id)) throw new BadRequestException();
+    if (!(await this.run("select id from products where id=$1", [id])).length) throw new NotFoundException();
+  }
+}
+
+function sniff(buffer: Buffer): ImageType | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "jpeg";
+  if (buffer.length >= 8 && buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return "png";
+  if (buffer.length >= 12 && buffer.toString("ascii",0,4) === "RIFF" && buffer.toString("ascii",8,12) === "WEBP") return "webp";
+  return null;
+}
+function publicOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try { const url = new URL(value); return url.protocol === "https:" && url.origin === value && !url.username && !url.password ? url.origin : null; } catch { return null; }
+}
+function isUuid(value: string): boolean { return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }

@@ -55,7 +55,7 @@ export class CatalogueService {
     if(!products.length) return [];
     const ids=products.map((p)=>p.id);
     const [images,variants]=await Promise.all([
-      this.rows(`select product_id,public_url as url,alt_text as "altText",sort_order as position from product_media where product_id=any($1::uuid[]) order by product_id,sort_order,id`,[ids]),
+      this.rows(`select product_id,public_url as url,alt_text as "altText",sort_order as position from product_media where product_id=any($1::uuid[]) and storage_state='ready' order by product_id,sort_order,id`,[ids]),
       this.rows(`select v.product_id,v.id,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as price,
         coalesce(s.on_hand,0)>coalesce(s.reserved,0) as available from product_variants v left join variant_stock s on s.variant_id=v.id
         where v.product_id=any($1::uuid[]) and v.is_active=true order by v.product_id,v.size,v.color,v.id`,[ids]),
