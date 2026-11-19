@@ -8,6 +8,7 @@ import type {
   CheckoutRequest,
   GuestOrder,
   Page,
+  PaymentInitiation,
   Policy,
   Product,
   ProductQuery,
@@ -110,6 +111,15 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
           method: "POST",
           body,
           headers: { "Idempotency-Key": idempotencyKey },
+        })
+      ).data;
+    },
+    async initiatePayment(orderReference: string, paymentInitiationToken: string) {
+      // Empty body by contract; the bearer is the only credential and never appears in the URL.
+      return (
+        await request<PaymentInitiation>(`/guest/orders/${encodeURIComponent(orderReference)}/payment`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${paymentInitiationToken}` },
         })
       ).data;
     },

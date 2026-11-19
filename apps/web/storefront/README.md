@@ -31,7 +31,10 @@ Trigger these at checkout with the customer email:
 | `out-of-stock@mock.test` | 409 `AVAILABILITY_CHANGED` |
 | `rate-limited@mock.test` | 429 `RATE_LIMITED` (Retry-After 30) |
 | `unavailable@mock.test` | 503 `SERVICE_UNAVAILABLE` |
+| `payment-pending@mock.test` | Order is created, but the payment page isn't ready on the first try ("Continue to payment") |
 | any invalid email | 422 `VALIDATION_FAILED` |
+
+**Payment in mock mode:** "Place order and pay" opens `/checkout/mock-payment`, a development-only stand-in for the Bachs hosted checkout (it returns 404 when the live API is configured). Choose to pay, pay with a delayed confirmation (the return page polls until it confirms), fail, or cancel. Every option returns to `/checkout/return?status=success`, which the return page ignores by design: it shows only what the private order says.
 
 Adding a sold-out variant (for example, any Tailored Black Blazer) gives 409 `AVAILABILITY_CHANGED`.
 

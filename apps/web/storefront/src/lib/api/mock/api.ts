@@ -8,7 +8,11 @@
  *   out-of-stock@mock.test     → 409 AVAILABILITY_CHANGED
  *   rate-limited@mock.test     → 429 RATE_LIMITED (Retry-After 30)
  *   unavailable@mock.test      → 503 SERVICE_UNAVAILABLE
+ *   payment-pending@mock.test  → order is created, but the first payment initiation is still pending (no URL)
  *   any invalid email          → 422 VALIDATION_FAILED
+ *
+ * Payment: `initiatePayment` returns a local stand-in for the Bachs hosted page (/checkout/mock-payment),
+ * where `mockSettlePayment` simulates success, failure, cancellation or a delayed confirmation.
  *
  * Preset guest orders (token "mock-guest-token"): AUR-MOCK-PENDING, AUR-MOCK-FAILED, AUR-MOCK-PAID.
  */
@@ -22,6 +26,7 @@ import type {
   GuestOrderItem,
   Money,
   Page,
+  PaymentInitiation,
   Policy,
   Problem,
   Product,
@@ -102,7 +107,18 @@ export type MockOptions = {
   randomToken?: () => string;
 };
 
-export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Date(), randomToken }: MockOptions): StorefrontApi {
+export type MockPaymentOutcome = "succeeded" | "failed" | "cancelled" | "delayed";
+/** Local stand-in for the Bachs hosted checkout (mock mode only). */
+export const MOCK_PAYMENT_PATH = "/checkout/mock-payment";
+
+export type MockStorefrontApi = StorefrontApi & {
+  /** Simulates the provider outcome that the real API learns from verified Bachs inquiries. Mock only. */
+  mockSettlePayment(orderReference: string, paymentInitiationToken: string, outcome: MockPaymentOutcome): Promise<void>;
+};
+
+type MockOrder = { token: string; paymentToken: string | null; email: string; initiations: number; settleAt: number | null; order: GuestOrder };
+
+export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Date(), randomToken }: MockOptions): MockStorefrontApi {
   const products = mockProducts.map((seed, i) => buildProduct(seed, i, resolveImage));
   const variants = new Map(products.flatMap((p) => p.variants.map((v) => [v.id, { product: p, variant: v }] as const)));
   const policy: Policy = {
@@ -112,7 +128,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
     content:
       "# Business Policies (mock)\n\nThis is synthetic placeholder text for development. The real policy is published by the owner from the admin dashboard.\n\n## Orders\n\nYour order total covers products only.\n\n## Delivery\n\nDelivery is arranged by Auray after purchase. We contact you with a quote, and delivery is paid separately outside this website.\n\n## Returns and exchanges\n\nContact our support channels to request a return or exchange.",
   };
-  const orders = new Map<string, { token: string; order: GuestOrder }>();
+  const orders = new Map<string, MockOrder>();
   const idempotency = new Map<string, string>();
   let sequence = 1000;
   const token = randomToken ?? (() => crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""));
@@ -135,12 +151,21 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       };
     });
 
+  const settle = (hit: MockOrder) => {
+    hit.settleAt = null;
+    hit.order = { ...hit.order, orderStatus: "paid", productPayment: { status: "succeeded" } };
+  };
+
   const total = (items: GuestOrderItem[]) => ngn(items.reduce((sum, i) => sum + i.lineTotal.amountKobo, 0));
 
   const seedOrder = (reference: string, patch: Partial<GuestOrder>) => {
     const items = orderItems([{ variantId: mockVariantId(0, 0), quantity: 1 }, { variantId: mockVariantId(5, 2), quantity: 2 }]);
     orders.set(reference, {
       token: MOCK_GUEST_TOKEN,
+      paymentToken: null,
+      email: "",
+      initiations: 0,
+      settleAt: null,
       order: {
         orderReference: reference,
         orderStatus: "pending_payment",
@@ -287,6 +312,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       const reference = `AUR-MOCK-${++sequence}`;
       const items = orderItems(request.items);
       const guestAccessToken = token();
+      const paymentInitiationToken = token();
       const order: GuestOrder = {
         orderReference: reference,
         orderStatus: "pending_payment",
@@ -297,7 +323,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
         fulfilmentStatus: "unfulfilled",
         createdAt: now().toISOString(),
       };
-      orders.set(reference, { token: guestAccessToken, order });
+      orders.set(reference, { token: guestAccessToken, paymentToken: paymentInitiationToken, email, initiations: 0, settleAt: null, order });
       idempotency.set(idempotencyKey, reference);
       return {
         orderReference: reference,
@@ -307,7 +333,34 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
         deliveryDisclosure: DELIVERY_DISCLOSURE,
         productPayment: order.productPayment,
         guestAccessToken,
+        paymentInitiationToken,
       };
+    },
+
+    async initiatePayment(orderReference: string, paymentInitiationToken: string): Promise<PaymentInitiation> {
+      await wait();
+      const hit = orders.get(orderReference);
+      if (!hit || !hit.paymentToken || hit.paymentToken !== paymentInitiationToken) {
+        throw problem(404, "GUEST_ORDER_NOT_FOUND", "Order not found");
+      }
+      hit.initiations += 1;
+      const status = hit.order.productPayment.status;
+      if (status === "succeeded" || status === "failed" || status === "cancelled" || status === "on_hold") return { status };
+      if (hit.email === "payment-pending@mock.test" && hit.initiations === 1) return { status: "pending", recovery: "payment_status_inquiry" };
+      return { status: "created", checkoutUrl: MOCK_PAYMENT_PATH, expiresAt: new Date(now().getTime() + 30 * 60_000).toISOString() };
+    },
+
+    async mockSettlePayment(orderReference: string, paymentInitiationToken: string, outcome: MockPaymentOutcome) {
+      await wait();
+      const hit = orders.get(orderReference);
+      if (!hit || !hit.paymentToken || hit.paymentToken !== paymentInitiationToken) {
+        throw problem(404, "GUEST_ORDER_NOT_FOUND", "Order not found");
+      }
+      if (outcome === "succeeded") settle(hit);
+      else if (outcome === "delayed") {
+        hit.order = { ...hit.order, productPayment: { status: "pending" } };
+        hit.settleAt = now().getTime() + 8000;
+      } else hit.order = { ...hit.order, productPayment: { status: outcome } };
     },
 
     async getGuestOrder(orderReference: string, guestAccessToken: string) {
@@ -315,6 +368,8 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       const hit = orders.get(orderReference);
       // Same response for unknown reference and wrong token, as the contract requires.
       if (!hit || hit.token !== guestAccessToken) throw problem(404, "GUEST_ORDER_NOT_FOUND", "Order not found");
+      // A delayed confirmation arrives a few seconds later, as a verified provider inquiry would.
+      if (hit.settleAt !== null && now().getTime() >= hit.settleAt) settle(hit);
       return hit.order;
     },
 

@@ -1,0 +1,112 @@
+"use client";
+
+import type { FormEvent } from "react";
+import { deliveryCountries } from "../../lib/checkout/countries";
+import { DETAILS_LIMITS, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
+import { Alert } from "../ui/alert";
+import { ArrowDisc, Button } from "../ui/button";
+import { SelectField, TextField } from "../ui/field";
+
+const NIGERIAN_STATES =
+  "Abia,Adamawa,Akwa Ibom,Anambra,Bauchi,Bayelsa,Benue,Borno,Cross River,Delta,Ebonyi,Edo,Ekiti,Enugu,Federal Capital Territory,Gombe,Imo,Jigawa,Kaduna,Kano,Katsina,Kebbi,Kogi,Kwara,Lagos,Nasarawa,Niger,Ogun,Ondo,Osun,Oyo,Plateau,Rivers,Sokoto,Taraba,Yobe,Zamfara".split(",");
+
+const LABELS: Record<DetailsField, string> = {
+  name: "Full name",
+  email: "Email",
+  phone: "Phone number",
+  line1: "Street address",
+  line2: "Apartment, suite or landmark",
+  city: "Town or city",
+  state: "State or region",
+  postalCode: "Postal code",
+  country: "Country",
+};
+
+type Props = {
+  draft: DetailsDraft;
+  errors: DetailsErrors;
+  showSummary: boolean;
+  disabled: boolean;
+  onChange: (field: DetailsField, value: string) => void;
+  onSubmit: () => void;
+};
+
+/**
+ * Contact and delivery details. Labels are always visible, autocomplete hints let browsers fill the form,
+ * and a linked error summary appears above the form after a failed submit.
+ */
+export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSubmit }: Props) {
+  const errorFields = (Object.keys(errors) as Array<DetailsField | "policy">).filter((f): f is DetailsField => f !== "policy");
+  const field = (name: DetailsField, extra: Record<string, unknown> = {}) => ({
+    id: `checkout-${name}`,
+    name,
+    label: LABELS[name],
+    value: draft[name],
+    error: errors[name],
+    maxLength: DETAILS_LIMITS[name],
+    disabled,
+    onChange: (e: { target: { value: string } }) => onChange(name, e.target.value),
+    ...extra,
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    onSubmit();
+  };
+
+  return (
+    <form noValidate onSubmit={submit} className="flex flex-col gap-10">
+      {showSummary && errorFields.length ? (
+        <Alert tone="danger" title="Please check these details">
+          <ul className="flex flex-col gap-1">
+            {errorFields.map((f) => (
+              <li key={f}>
+                <a href={`#checkout-${f}`} className="link-static text-danger">
+                  {LABELS[f]}: {errors[f]}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </Alert>
+      ) : null}
+
+      <fieldset className="flex flex-col gap-6">
+        <legend className="mb-6 font-display text-title text-text">Contact</legend>
+        <TextField {...field("name", { autoComplete: "name", required: true })} />
+        <div className="grid gap-6 sm:grid-cols-2">
+          <TextField {...field("email", { type: "email", inputMode: "email", autoComplete: "email", required: true, hint: "For your order confirmation. We won't add you to any mailing list." })} />
+          <TextField {...field("phone", { type: "tel", inputMode: "tel", autoComplete: "tel", required: true, hint: "We call or message to arrange delivery." })} />
+        </div>
+      </fieldset>
+
+      <fieldset className="flex flex-col gap-6">
+        <legend className="mb-6 font-display text-title text-text">Delivery address</legend>
+        <TextField {...field("line1", { autoComplete: "address-line1", required: true })} />
+        <TextField {...field("line2", { autoComplete: "address-line2", optional: true })} />
+        <div className="grid gap-6 sm:grid-cols-2">
+          <TextField {...field("city", { autoComplete: "address-level2", required: true })} />
+          <TextField {...field("state", { autoComplete: "address-level1", required: true, list: draft.country === "NG" ? "ng-states" : undefined })} />
+        </div>
+        <datalist id="ng-states">
+          {NIGERIAN_STATES.map((s) => (
+            <option key={s} value={s} />
+          ))}
+        </datalist>
+        <div className="grid gap-6 sm:grid-cols-2">
+          <TextField {...field("postalCode", { autoComplete: "postal-code", optional: true })} />
+          <SelectField {...field("country", { autoComplete: "country", required: true, maxLength: undefined })}>
+            {deliveryCountries().map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name}
+              </option>
+            ))}
+          </SelectField>
+        </div>
+      </fieldset>
+
+      <Button type="submit" size="lg" disabled={disabled} className="self-start max-sm:w-full">
+        Review your order
+        <ArrowDisc />
+      </Button>
+    </form>
+  );
+}

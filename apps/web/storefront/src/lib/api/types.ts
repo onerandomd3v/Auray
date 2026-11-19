@@ -82,10 +82,18 @@ export type CheckoutCreated = {
   deliveryChargeExcluded: true;
   deliveryDisclosure: string;
   productPayment: { status: PaymentStatus };
-  /** One-time secret. Never log it or put it in a URL path or query. */
+  /** One-time read-only secret. Never log it or put it in a URL path or query; only in a fragment or a header. */
   guestAccessToken: string;
-  /** Present only once COD-396 enables hosted Bachs checkout. */
+  /** One-time 24-hour secret, used only to start or resume this order's Bachs payment. Never sent to the browser. */
+  paymentInitiationToken: string;
+};
+
+/** Result of POST /guest/orders/{orderReference}/payment. A hosted checkout URL is never proof of payment. */
+export type PaymentInitiation = {
+  status: "pending" | "created" | "succeeded" | "failed" | "cancelled" | "on_hold";
   checkoutUrl?: string;
+  expiresAt?: string | null;
+  recovery?: "payment_status_inquiry";
 };
 
 export type CheckoutReplay = { orderReference: string; recovery: { method: "support" } };
@@ -145,6 +153,8 @@ export interface StorefrontApi {
   getCurrentPolicy(): Promise<Policy>;
   previewCheckout(items: CartLine[]): Promise<CheckoutPreview>;
   createCheckout(request: CheckoutRequest, idempotencyKey: string): Promise<CheckoutCreated | CheckoutReplay>;
+  /** Starts or resumes the order's single Bachs payment attempt. Safe to repeat with the same token. */
+  initiatePayment(orderReference: string, paymentInitiationToken: string): Promise<PaymentInitiation>;
   getGuestOrder(orderReference: string, guestAccessToken: string): Promise<GuestOrder>;
   /** Null until the owner-managed settings API (COD-432) is available. */
   getStoreInfo(): Promise<StoreInfo | null>;
