@@ -44,6 +44,10 @@ class FoundationController {
     });
   }
 
+  fulfilmentConflict(): never {
+    throw new ConflictException({ code: "ORDER_VERSION_CONFLICT", currentVersion: "2026-11-19T10:00:00.123456Z" });
+  }
+
   methodNotAllowed(): never {
     throw new MethodNotAllowedException();
   }
@@ -69,6 +73,7 @@ Body()(FoundationController.prototype, "create", 0);
 Reflect.defineMetadata("design:paramtypes", [ExampleDto], FoundationController.prototype, "create");
 Get("failure")(FoundationController.prototype, "fail", Object.getOwnPropertyDescriptor(FoundationController.prototype, "fail")!);
 Get("conflict")(FoundationController.prototype, "conflict", Object.getOwnPropertyDescriptor(FoundationController.prototype, "conflict")!);
+Get("fulfilment-conflict")(FoundationController.prototype, "fulfilmentConflict", Object.getOwnPropertyDescriptor(FoundationController.prototype, "fulfilmentConflict")!);
 Get("method-not-allowed")(FoundationController.prototype, "methodNotAllowed", Object.getOwnPropertyDescriptor(FoundationController.prototype, "methodNotAllowed")!);
 Get("parser-too-large")(FoundationController.prototype, "parserTooLarge", Object.getOwnPropertyDescriptor(FoundationController.prototype, "parserTooLarge")!);
 Get("parser-unsupported")(FoundationController.prototype, "parserUnsupported", Object.getOwnPropertyDescriptor(FoundationController.prototype, "parserUnsupported")!);
@@ -185,6 +190,17 @@ test("HTTP foundation validates DTOs, formats exceptions, preserves /health, and
   assert.match(conflictBody, /"path":"items\[0\]\.variantId","code":"OUT_OF_STOCK"/);
   assert.doesNotMatch(conflictBody, /9999999|private-token|UNSAFE_PATH/);
   assert.doesNotMatch(conflictBody, /customer data/);
+
+  const fulfilmentConflict = await fetch(`${base}/fulfilment-conflict`);
+  assert.equal(fulfilmentConflict.status, 409);
+  assert.deepEqual(await fulfilmentConflict.json(), {
+    type: "about:blank",
+    title: "Conflict",
+    status: 409,
+    code: "ORDER_VERSION_CONFLICT",
+    correlationId: (await fulfilmentConflict.headers.get("x-correlation-id")) ?? undefined,
+    currentVersion: "2026-11-19T10:00:00.123456Z",
+  });
 
   const internal = await fetch(`${base}/failure`);
   assert.equal(internal.status, 500);

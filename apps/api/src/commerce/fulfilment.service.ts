@@ -97,8 +97,8 @@ export class FulfilmentService {
       const superseded = await client.query<{ id: string }>(`update delivery_quotes set status='superseded',superseded_at=clock_timestamp() where order_id=$1 and status='quoted' returning id`, [order.id]);
       for (const prior of superseded.rows) await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.status_changed','delivery_quote',$2,$3::jsonb)`,
         [actorId, prior.id, JSON.stringify({ orderReference: reference, previousStatus: "quoted", newStatus: "superseded", reason: "replacement_quote_created" })]);
-      const quote = await client.query<QuoteRow>(`insert into delivery_quotes(order_id,quoted_amount_kobo,currency,status,notes,quoted_by)
-        values($1,$2,'NGN','quoted',$3,$4) returning id,order_id as "orderId",quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"`,
+      const quote = await client.query<QuoteRow>(`insert into delivery_quotes(order_id,quoted_amount_kobo,currency,status,notes,quoted_by,quoted_at)
+        values($1,$2,'NGN','quoted',$3,$4,clock_timestamp()) returning id,order_id as "orderId",quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"`,
         [order.id, String(input.amountKobo), input.notes?.trim() || null, actorId]);
       const row = quote.rows[0]!;
       await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_quote.created','delivery_quote',$2,$3::jsonb)`,
@@ -133,7 +133,7 @@ export class FulfilmentService {
   async recordDeliveryPayment(reference: string, input: { quoteId?: string | null; status: DeliveryPaymentStatus; notes?: string | null }, actorId: number) {
     return this.transaction(async client => {
       const order = await this.lockOrder(client, reference);
-      const quoteId = input.quoteId ?? null;
+      const quoteId = input.quoteId?.toLowerCase() ?? null;
       if (quoteId) {
         const quote = await client.query<{ id: string; status: string }>("select id,status from delivery_quotes where id=$1 and order_id=$2 for share", [quoteId, order.id]);
         if (!quote.rows[0]) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_ORDER_MISMATCH" });
@@ -144,7 +144,7 @@ export class FulfilmentService {
       if (previous?.status === input.status && previous.quoteId === quoteId) return { id: previous.id, status: input.status, unchanged: true };
       if (!isDeliveryPaymentTransition(previous?.status ?? null, input.status)) throw new ConflictException({ code: "DELIVERY_PAYMENT_TRANSITION_INVALID", currentStatus: previous?.status ?? null });
       if (input.notes !== undefined && input.notes !== null && (typeof input.notes !== "string" || input.notes.length > 1000 || /\p{Cc}/u.test(input.notes))) throw new UnprocessableEntityException({ code: "DELIVERY_PAYMENT_NOTES_INVALID" });
-      const event = await client.query<{ id: string; status: string; recordedAt: Date }>(`insert into delivery_payment_events(order_id,quote_id,status,notes,recorded_by) values($1,$2,$3,$4,$5) returning id,status,recorded_at as "recordedAt"`, [order.id,quoteId,input.status,input.notes?.trim() || null,actorId]);
+      const event = await client.query<{ id: string; status: string; recordedAt: Date }>(`insert into delivery_payment_events(order_id,quote_id,status,notes,recorded_by,recorded_at) values($1,$2,$3,$4,$5,clock_timestamp()) returning id,status,recorded_at as "recordedAt"`, [order.id,quoteId,input.status,input.notes?.trim() || null,actorId]);
       await client.query(`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'delivery_payment.recorded','delivery_payment_event',$2,$3::jsonb)`,
         [actorId,event.rows[0]!.id,JSON.stringify({ orderReference: reference, quoteId, previousStatus: previous?.status ?? null, newStatus: input.status })]);
       return { ...event.rows[0], unchanged: false };

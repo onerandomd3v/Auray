@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Inject, Param, Patch, Post, Put, Req, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Inject, Param, ParseUUIDPipe, Patch, Post, Put, Req, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from "class-validator";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
@@ -41,7 +41,7 @@ export class AdminFulfilmentController {
   @Post("delivery-quotes") async createQuote(@Param("orderReference") reference: string, @Body(bodyPipe(DeliveryQuoteDto)) body: DeliveryQuoteDto, @Req() request: AuthRequest) {
     const actor = await this.auth.authenticate(request); return { data: await this.fulfilment.createQuote(orderRef(reference), body, actor.adminId) };
   }
-  @Put("delivery-quotes/:quoteId/status") async updateQuote(@Param("orderReference") reference: string, @Param("quoteId") quoteId: string, @Body(bodyPipe(QuoteStatusDto)) body: QuoteStatusDto, @Req() request: AuthRequest) {
+  @Put("delivery-quotes/:quoteId/status") async updateQuote(@Param("orderReference") reference: string, @Param("quoteId", new ParseUUIDPipe()) quoteId: string, @Body(bodyPipe(QuoteStatusDto)) body: QuoteStatusDto, @Req() request: AuthRequest) {
     const actor = await this.auth.authenticate(request); return { data: await this.fulfilment.updateQuote(orderRef(reference), quoteId, body.status, actor.adminId) };
   }
   @Post("delivery-payment-events") async recordDeliveryPayment(@Param("orderReference") reference: string, @Body(bodyPipe(DeliveryPaymentDto)) body: DeliveryPaymentDto, @Req() request: AuthRequest) {

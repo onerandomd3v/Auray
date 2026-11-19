@@ -1273,10 +1273,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const firstQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 125000, notes: "Courier" }, 1);
   const secondQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 150000 }, 1);
   assert.equal((await pool.query("select status from delivery_quotes where id=$1", [firstQuote.id])).rows[0]!.status, "superseded");
+  assert.equal((await fulfilment.quoteHistory("TEST-ORDER-1")).data[0]!.id, secondQuote.id,
+    "quote history sorts by insertion time after order-lock acquisition");
   await fulfilment.updateQuote("TEST-ORDER-1", secondQuote.id, "accepted", 1);
   await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
   const eventCountBeforeDuplicate = Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count);
-  const duplicatePayment = await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
+  const uppercaseQuoteId = secondQuote.id.toUpperCase();
+  const duplicatePayment = await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: uppercaseQuoteId, status: "paid" }, 1);
   assert.equal(duplicatePayment.unchanged, true);
   assert.equal(Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count), eventCountBeforeDuplicate,
     "replaying a manual delivery observation does not duplicate its append-only event");
