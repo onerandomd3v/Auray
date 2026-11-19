@@ -4,7 +4,7 @@ import React from "react";
 import { AdminHttpError } from "../src/client/admin-fetch";
 import { BusinessSettingsPage } from "../src/settings/business-settings-page";
 import { validateBusinessSettings, type BusinessSettings, type BusinessSettingsAdapter, type BusinessSettingsInput } from "../src/settings/business-settings";
-import { BareShell, testing } from "./interaction-test-setup";
+import { BareShell, deferred, testing } from "./interaction-test-setup";
 
 function record(overrides: Partial<BusinessSettings> = {}): BusinessSettings {
   return { businessName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348012345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "Lagos", version: 3, createdAt: "2026-11-19T10:00:00.000Z", updatedAt: "2026-11-19T10:00:00.000Z", ...overrides };
@@ -49,6 +49,19 @@ test("rejects invalid values before sending a write", async () => {
   assert.match(validateBusinessSettings({ businessName: "Auray", supportEmail: "bad", supportPhone: "", whatsappUrl: "", businessAddress: "" }), /valid support email/);
 });
 
+test("validates Unicode lengths, E.164 contacts, and the COD-432 WhatsApp URL forms", () => {
+  const values = { businessName: "🌸".repeat(200), supportEmail: "support+owner@example.test", supportPhone: "+12345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "🏠".repeat(500) };
+  assert.equal(validateBusinessSettings(values), "");
+  assert.match(validateBusinessSettings({ ...values, businessName: `${values.businessName}🌸` }), /supported length/);
+  assert.match(validateBusinessSettings({ ...values, businessAddress: `${values.businessAddress}🏠` }), /supported length/);
+  assert.match(validateBusinessSettings({ ...values, supportPhone: "+1234567" }), /E\.164/);
+  assert.match(validateBusinessSettings({ ...values, supportPhone: "+1234567890123456" }), /supported length|E\.164/);
+  assert.match(validateBusinessSettings({ ...values, whatsappUrl: "http://wa.me/2348012345678" }), /WhatsApp/);
+  assert.match(validateBusinessSettings({ ...values, whatsappUrl: "https://user@wa.me/2348012345678" }), /WhatsApp/);
+  assert.equal(validateBusinessSettings({ ...values, whatsappUrl: "https://api.whatsapp.com/send?phone=2348012345678" }), "");
+  assert.match(validateBusinessSettings({ ...values, businessAddress: `Lagos${String.fromCodePoint(0x85)}` }), /control characters/);
+});
+
 test("version conflicts preserve edits until explicit reload of current values", async () => {
   let reads = 0;
   const adapter: BusinessSettingsAdapter = {
@@ -75,4 +88,47 @@ test("keeps edits after expired-session and recoverable write errors", async () 
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
   await testing.screen.findByText(/session expired/);
   assert.equal(name.value, "Edited while offline");
+});
+
+test("a synchronous save guard prevents duplicate writes and a response preserves edits made while saving", async () => {
+  const firstSave = deferred<BusinessSettings>();
+  const writes: BusinessSettingsInput[] = [];
+  const adapter: BusinessSettingsAdapter = {
+    async get() { return record(); },
+    async save(input) {
+      writes.push(input);
+      return writes.length === 1 ? firstSave.promise : record({ businessName: input.businessName, version: 5 });
+    },
+  };
+  render(adapter);
+  const name = await testing.screen.findByLabelText(/^Business display name/) as HTMLInputElement;
+  testing.fireEvent.change(name, { target: { value: "Submitted name" } });
+  const form = testing.screen.getByRole("form", { name: "Business settings" });
+  testing.fireEvent.submit(form);
+  testing.fireEvent.submit(form);
+  assert.equal(writes.length, 1, "a second event in the same render must not start another write");
+  assert.equal(writes[0]?.expectedVersion, 3);
+
+  testing.fireEvent.change(name, { target: { value: "Newer unsaved name" } });
+  firstSave.resolve(record({ businessName: "Submitted name", version: 4 }));
+  await testing.screen.findByText("Business settings saved. Your newer edits are still unsaved.");
+  assert.equal(name.value, "Newer unsaved name");
+
+  testing.fireEvent.submit(form);
+  await testing.screen.findByText("Business settings saved.");
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1]?.expectedVersion, 4, "the next write uses the version returned by the prior save");
+  assert.equal(writes[1]?.businessName, "Newer unsaved name");
+});
+
+test("a stale settings read cannot replace a newer adapter response", async () => {
+  const stale = deferred<BusinessSettings | null>();
+  const first: BusinessSettingsAdapter = { get: () => stale.promise, async save() { throw new Error("not expected"); } };
+  const latest: BusinessSettingsAdapter = { async get() { return record({ businessName: "Latest Auray", version: 9 }); }, async save() { throw new Error("not expected"); } };
+  const view = render(first);
+  view.rerender(<BusinessSettingsPage adapter={latest} Shell={BareShell} />);
+  const name = await testing.screen.findByDisplayValue("Latest Auray") as HTMLInputElement;
+  stale.resolve(record({ businessName: "Stale Auray", version: 2 }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(name.value, "Latest Auray");
 });

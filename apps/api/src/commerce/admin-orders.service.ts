@@ -33,7 +33,7 @@ with payment_state as (
   select o.id as order_id,
     case
       when ld.id is null then 'not_quoted'
-      else coalesce((select dpe.status from delivery_payment_events dpe where dpe.order_id=o.id order by dpe.recorded_at desc,dpe.id desc limit 1),'unpaid')
+      else coalesce((select dpe.status from delivery_payment_events dpe where dpe.order_id=o.id and (dpe.quote_id=ld.id or dpe.quote_id is null) order by dpe.recorded_at desc,dpe.id desc limit 1),'unpaid')
     end as status
   from orders o left join latest_delivery ld on ld.order_id=o.id
 )

@@ -15,7 +15,7 @@ List query parameters are `page` (default 1, range 1 to 1,000,000), `pageSize` (
 
 The list response contains only order reference/date, product total, customer name/email, and independent order, product-payment, fulfilment and delivery-payment states. It omits phone, address, item detail and provider data. Detail returns those owner-required fields and immutable product snapshots. Audit history is projected to fixed event summaries; raw audit JSON, webhook payloads and provider references are never returned.
 
-Payment status is derived from authoritative payment-attempt and successful refund records. A redirect never sets `paid`. A succeeded capture with a confirmed full refund is `refunded`; a confirmed partial amount is `partially_refunded`; an active refund request is `refund_pending`. Disputed, underpaid and on-hold states remain distinct. Delivery payment is derived separately from manual delivery records and never affects product payment.
+Payment status is derived from authoritative payment-attempt and successful refund records. A redirect never sets `paid`. A succeeded capture with a confirmed full refund is `refunded`; a confirmed partial amount is `partially_refunded`; an active refund request is `refund_pending`. Disputed, underpaid and on-hold states remain distinct. Delivery payment is derived separately from the latest delivery quote's manual payment records and never affects product payment; a payment tied to a superseded quote does not carry forward to its replacement.
 
 ## Guest-detail correction
 
