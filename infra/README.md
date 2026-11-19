@@ -132,17 +132,20 @@ COD-414 documents requirements; backup readiness is **not verified** until an en
 
 An operator with `age` and the authorized recipient key can stream a custom-format dump into encryption without writing an unencrypted dump to the host:
 
-```sh
+```bash
 set -o pipefail
 umask 077
 backup_file="auray-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
-temporary_file="${backup_file}.tmp"
+temporary_file="$(mktemp "${backup_file}.tmp.XXXXXX")"
 trap 'rm -f -- "$temporary_file"' EXIT
 
 if docker compose --env-file infra/.env -f infra/compose.production.yml exec -T postgres \
   sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' \
   | age -r "$BACKUP_AGE_RECIPIENT" > "$temporary_file"; then
-  mv -- "$temporary_file" "$backup_file"
+  mv -- "$temporary_file" "$backup_file" || {
+    printf 'Could not publish the completed encrypted backup.\n' >&2
+    exit 1
+  }
   trap - EXIT
 else
   printf 'Backup pipeline failed; the temporary file will be removed.\n' >&2
