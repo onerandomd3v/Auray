@@ -93,10 +93,10 @@ export class AdminOrdersService {
     if (!row) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
     const history = await this.pool.query<{ id: string; at: Date; action: string; nextStatus: string | null }>(
       `select id, occurred_at as at, action, null::text as "nextStatus" from audit_events
-         where entity_type='order' and entity_id=$1 and action='orders.guest_created'
+         where entity_type='order' and entity_id=$1::text and action='orders.guest_created'
        union all
        select pe.id, pe.recorded_at as at, 'payment.status_changed' as action, pe.next_status as "nextStatus"
-         from payment_events pe join payment_attempts pa on pa.id=pe.payment_attempt_id where pa.order_id=$1
+         from payment_events pe join payment_attempts pa on pa.id=pe.payment_attempt_id where pa.order_id=$1::uuid
        order by at asc limit 100`, [row.id]);
     return { ...toOrderRecord(row), history: history.rows.map((entry) => entry.action === "orders.guest_created"
       ? { id: entry.id, at: entry.at.toISOString(), kind: "order_created", summary: "Order created" }
