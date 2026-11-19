@@ -11,6 +11,7 @@
     "bachs:webhook:listen": "tsx scripts/bachs-webhook-listener.ts",
     "sendbyte:webhook:listen": "tsx scripts/sendbyte-webhook-listener.ts",
     "sendbyte:outbox:dispatch": "tsx scripts/dispatch-sendbyte-outbox.ts",
+    "sendbyte:outbox:dispatch:built": "node dist/admin-scripts/scripts/dispatch-sendbyte-outbox.js",
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
     "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
     "db:generate": "drizzle-kit generate",
