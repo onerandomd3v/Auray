@@ -34,7 +34,7 @@ export function HeaderFrame({ children }: { children: ReactNode }) {
       <div ref={sentinel} aria-hidden="true" className="h-px" />
       <header
         data-tone={tone}
-        className="group sticky top-0 z-40 -mt-px border-b border-border bg-surface text-text shadow-[0_12px_32px_-28px_rgb(102_0_51/0.45)] transition-[background-color,border-color,box-shadow,color] duration-500 ease-soft data-[tone=overlay]:border-transparent data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory data-[tone=overlay]:shadow-none"
+        className="group sticky top-0 z-40 -mt-px border-b print:hidden border-border bg-surface text-text shadow-[0_12px_32px_-28px_rgb(102_0_51/0.45)] transition-[background-color,border-color,box-shadow,color] duration-500 ease-soft data-[tone=overlay]:border-transparent data-[tone=overlay]:bg-transparent data-[tone=overlay]:text-ivory data-[tone=overlay]:shadow-none"
       >
         {children}
       </header>

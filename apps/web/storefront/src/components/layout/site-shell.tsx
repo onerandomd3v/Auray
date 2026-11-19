@@ -25,7 +25,7 @@ export async function SiteShell({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <p className="eyebrow bg-surface-brand px-5 py-2.5 text-center text-ivory">
+      <p className="eyebrow bg-surface-brand px-5 py-2.5 text-center text-ivory print:hidden">
         <span className="sm:hidden">Delivery quoted after purchase</span>
         <span className="hidden sm:inline">Delivery is arranged after purchase and quoted separately.</span>
       </p>

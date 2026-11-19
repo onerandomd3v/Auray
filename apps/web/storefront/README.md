@@ -38,7 +38,7 @@ Trigger these at checkout with the customer email:
 
 Adding a sold-out variant (for example, any Tailored Black Blazer) gives 409 `AVAILABILITY_CHANGED`.
 
-Preset private orders use the token `mock-guest-token`:
+Preset private orders use the token `mock-guest-token-for-preset-orders`. Open them as private links, for example `/receipt/AUR-MOCK-PAID#t=mock-guest-token-for-preset-orders`:
 - `AUR-MOCK-PENDING`: payment processing
 - `AUR-MOCK-FAILED`: payment failed
 - `AUR-MOCK-PAID`: paid; processing; delivery fee unpaid
