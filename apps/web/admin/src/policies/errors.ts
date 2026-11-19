@@ -27,6 +27,12 @@ export function policyApiErrorMessage(error: unknown, action: "load" | "save" | 
   if (code === "POLICY_ACTIVE_VERSION_STALE") {
     return "The active published version changed. Load the latest policy data before publishing.";
   }
+  if (code === "POLICY_PREVIEW_STALE") {
+    return "The saved draft changed while its preview was loading. Reload policy data before continuing.";
+  }
+  if (code === "POLICY_REVIEW_STALE") {
+    return "The draft or active version changed after review. Load the latest policy data, then review publication again.";
+  }
   if (code === "POLICY_DRAFT_UNCHANGED") {
     return "This draft matches the active version. Save a policy change before publishing.";
   }
