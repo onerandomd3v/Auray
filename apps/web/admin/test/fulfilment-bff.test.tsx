@@ -23,6 +23,8 @@ test("BFF rejects malformed fulfilment and off-platform payment inputs before fo
   assert.equal(badFulfilment.status, 400);
   const badQuote = await deliveryQuotesRoute(new Request("https://admin.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ amountKobo: 0 }) }), context, dependencies);
   assert.equal(badQuote.status, 400);
+  const foreignCurrencyQuote = await deliveryQuotesRoute(new Request("https://admin.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ amountKobo: 100, currency: "USD" }) }), context, dependencies);
+  assert.equal(foreignCurrencyQuote.status, 400, "delivery quote requests cannot select a currency other than the fixed NGN contract");
   const badPayment = await deliveryPaymentRoute(new Request("https://admin.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "capture" }) }), context, dependencies);
   assert.equal(badPayment.status, 400);
   const badQuoteStatus = await deliveryQuoteStatusRoute(new Request("https://admin.test/api", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "paid" }) }), { params: Promise.resolve({ orderReference: reference, quoteId }) }, dependencies);
