@@ -49,7 +49,7 @@
   --color-info-bg: #f6e7eb;
   --color-info-border: #dfb9c6;
 
-  /* Type scale: display sizes are Poiret One; everything else is Aileron. */
+  /* Type scale: display sizes are Poiret One; everything else is Aileron, always in sentence case. */
   --text-display-xl: 4rem; /* 64: home hero only */
   --text-display-xl--line-height: 1.04;
   --text-display-xl--letter-spacing: -0.01em;
@@ -69,9 +69,9 @@
   --text-small--line-height: 1.55;
   --text-caption: 0.75rem; /* 12: field labels, hints, fine print */
   --text-caption--line-height: 1.5;
-  --text-label: 0.6875rem; /* 11: navigation, buttons, eyebrows (uppercase) */
+  --text-label: 0.75rem; /* 12: navigation, labels, badges (sentence case) */
   --text-label--line-height: 1.4;
-  --text-label--letter-spacing: 0.14em;
+  --text-label--letter-spacing: 0.01em;
 
   /* Shape: square. Fashion houses do not round corners. */
   --radius-control: 0px;
@@ -148,12 +148,11 @@
   }
 }
 
-/* Uppercase micro-label for navigation, buttons and eyebrows. */
+/* Small sentence-case label for navigation, eyebrows and badges. Never uppercase. */
 @utility eyebrow {
   font-size: var(--text-label);
   line-height: var(--text-label--line-height);
   letter-spacing: var(--text-label--letter-spacing);
-  text-transform: uppercase;
   font-weight: 400;
 }
 

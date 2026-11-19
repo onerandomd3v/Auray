@@ -80,10 +80,11 @@ Use Tailwind utilities generated from tokens (`bg-surface`, `text-text-muted`, `
 | `text-body` | 14 / 1.65 | Aileron | Default UI and body text |
 | `text-small` | 13 / 1.55 | Aileron | Product names, prices, accordions, footer links |
 | `text-caption` | 12 / 1.5 | Aileron | Field labels, hints, fine print |
-| `eyebrow` (`text-label`) | 11 / 1.4, tracking 0.14em, uppercase | Aileron Regular | Navigation, buttons, eyebrows, badges |
+| `eyebrow` (`text-label`) | 12 / 1.4, tracking 0.01em, sentence case | Aileron Regular | Navigation, labels, badges |
 
 - Display sizes step down one level below `md` (768px). For example, a page title is `text-display-sm md:text-display-md`.
 - Never set Poiret One below 24px, in bold or in all caps.
+- **Sentence case everywhere.** No uppercase labels, buttons or navigation; Aileron reads as itself only in sentence case.
 - **Never use semibold for decoration.** SemiBold is only for short alert titles. Hierarchy comes from size, case and colour, not weight.
 
 ### Spacing and layout
@@ -115,7 +116,7 @@ All storefront components live in `apps/web/storefront/src/components/ui/`. They
 
 | Component | File | Variants and states | Rules |
 | --- | --- | --- | --- |
-| Button / ButtonLink | `button.tsx` | `primary` (olive fill), `secondary` (1px wine outline, fills on hover), `link` (drawn underline), `danger`, `inverse` and `inverse-outline` (on olive or photography); sizes `sm` (40px, admin only), `md` (48px), `lg` (56px); `loading`, `disabled` | One filled action per view. Labels use `eyebrow` styling. `loading` keeps the label, shows a spinner and sets `aria-busy`. Use ButtonLink for navigation only. |
+| Button / ButtonLink | `button.tsx` | `primary` (olive fill), `secondary` (1px wine outline, fills on hover), `link` (drawn underline), `danger`, `inverse` and `inverse-outline` (on olive or photography); sizes `sm` (40px, admin only), `md` (48px), `lg` (56px); `loading`, `disabled` | One filled action per view. Labels are 13px sentence case ("Add to bag"). `loading` keeps the label, shows a spinner and sets `aria-busy`. Use ButtonLink for navigation only. |
 | TextField, TextareaField, SelectField | `field.tsx` | default, hover, focus (2px border), `error`, `disabled`, `required`, `optional` | Always use a visible label, in 12px above the field. Inputs are 16px. Hint and error text are linked through `aria-describedby`, and an error sets `aria-invalid`. Write errors as a fix ("Enter a valid email address."). |
 | Checkbox | `checkbox.tsx` | unchecked, checked, error, disabled | Policy and marketing consent are **never pre-checked**. The label may contain a `link-static` link to the Business Policies. |
 | OptionGroup | `option-group.tsx` | sizes as text (selected underlines); colours as swatches with a ring and a name; sold out (struck through, disabled) | Native radios in a fieldset with a legend. A colour is never shown by swatch alone. |
@@ -129,6 +130,7 @@ All storefront components live in `apps/web/storefront/src/components/ui/`. They
 | Skeleton, Spinner | `skeleton.tsx`, `spinner.tsx` | — | Skeletons mirror the final layout. Wrap them in `aria-busy="true"` with a visually hidden label. |
 | EmptyState | `empty-state.tsx` | optional action | Small mark, a Poiret title, one sentence, one way forward. |
 | ProductCard | `product-card.tsx` | default, hover (slow zoom, or crossfade to `hoverImage`), sold out | 3:4 image well, then name and price in 13px. Sold out is written after the price, never hidden. Alt text describes the garment. |
+| Icons | `icons.tsx` | `SearchIcon`, `BookmarkIcon`, `BagIcon` | Hairline 1px strokes on a 24px grid, shown at 20px inside a 44px target. Always label the control (`aria-label`), never the icon. |
 | Logo / LogoMark | `logo.tsx`, `logo-mark.tsx` | `primary`, `wordmark`, `mark` | No horizontal lockup. Horizontal placements use the wordmark. Respect the minimum sizes in BRAND.md. |
 
 ### Admin patterns (spec for implementation in `apps/web/admin`)
@@ -184,12 +186,23 @@ Build these with the same tokens and the component rules above. Copy storefront 
 - **Motion:** respect `prefers-reduced-motion`. Reveals never hide content without JavaScript.
 - **Zoom:** test at 200% zoom and at 320px width with no horizontal scrolling.
 
+## Writing for the interface
+
+Copy should sound like a person who works at Auray, not like generated marketing.
+
+- **No em dashes** in customer-facing copy. Use a full stop or a comma.
+- **No three-part lists** used for rhythm ("quiet, considered, and entirely yours"). Say one specific thing.
+- **Avoid stock words:** discover, explore, elevate, curated, journey, seamless, effortless, crafted. Prefer plain verbs: shop, see, read, contact.
+- **One small label per page at most** (the hero). Do not put a label above every heading.
+- **Be concrete:** fabric, fit, delivery and money facts beat adjectives.
+- The brand tagline "Timeless. Versatile. You" is approved copy and is exempt.
+
 ## Key UI copy
 
 Use these strings exactly so customers and the owner see consistent language:
 
-- **Delivery disclosure** (cart, checkout review, receipt): "Your total covers the products only. Delivery is quoted and paid separately outside this website — we'll contact you with a quote."
-- **Announcement bar:** "Delivery is arranged after purchase and quoted separately."
+- **Delivery disclosure** (cart, checkout review, receipt): "Your total covers the products only. Delivery is quoted and paid separately outside this website. We'll contact you with a quote."
+- **Announcement bar:** "Delivery is arranged after purchase and quoted separately." On phones: "Delivery quoted after purchase".
 - **Payment return:** "Leaving the payment page does not confirm payment. We'll update this page once payment is confirmed."
 - **Policy changed (409):** "Our Business Policies were updated. Please read the latest version and accept it to place your order."
 - **Availability changed (409):** "Some items in your bag changed while you were checking out. Please review your bag."
@@ -204,8 +217,8 @@ Status key:
 
 | Screen | Route | Layout (mobile → desktop) | Key components and states | Issue |
 | --- | --- | --- | --- | --- |
-| Header, footer, shell | all | Thin olive announcement bar. Header: three zones with shop navigation (`eyebrow`) on the left, the centred wordmark, and Search and Bag (n) as text on the right. Transparent over the home hero, then ivory with a hairline once scrolled. Mobile: Menu, wordmark, Bag. Olive footer with small link columns and a full-width ivory wordmark as the sign-off. | Skip link, nav, full-screen menu with staggered links | COD-388 · Specified |
-| Home | `/` | Full-bleed hero photograph (full viewport height) with a Poiret headline and a `link-draw` call to action bottom-left over a scrim; a short centred brand statement; two large category images side by side; a "New in" grid of 4; an editorial split (image plus text) | ProductCard, Reveal, ButtonLink inverse-outline | COD-388 / COD-392 · Specified |
+| Header, footer, shell | all | Thin olive announcement bar. Header: three zones with shop navigation (`eyebrow`) on the left, the centred wordmark, and Search (text), bookmark and bag icons on the right. Transparent over the home hero, then ivory with a hairline once scrolled. Mobile: Menu, wordmark, search, bookmark and bag icons. Olive footer with small link columns and a full-width ivory wordmark as the sign-off. | Skip link, nav, full-screen menu with staggered links | COD-388 · Built |
+| Home | `/` | Full-bleed hero photograph (full viewport height) with a Poiret headline and a `link-draw` call to action bottom-left over a scrim; a short centred brand statement; two large category images side by side; a "New in" grid of 4; an editorial split (image plus text) | ProductCard, Reveal, ButtonLink inverse-outline | COD-388 · Built |
 | Catalogue / category | `/shop`, `/shop/[category]` | Small centred title and product count, category links as `eyebrow` text tabs (horizontal scroll on mobile), filters (size, colour, in stock) in a drawer on mobile and inline on desktop, then the product grid with "Load more" (cursor) | ProductCard, OptionGroup, Skeleton grid, EmptyState (no results) | COD-392 · Specified |
 | Search | `/shop?q=` | As catalogue, titled "Results for '…'" | EmptyState with a clear-search action | COD-392 · Specified |
 | Product detail | `/products/[slug]` | Mobile: swipeable images, then details. Desktop: 7/5 split with images stacked full-height on the left and a narrow sticky info column (`max-w-narrow`) on the right: breadcrumb, name (`text-title`), price, colour swatches, sizes as text, quantity, full-width Add to bag, then Accordion (Details, Size and fit, Delivery, Returns) | OptionGroup sold out, Button loading, Accordion | COD-392 · Specified |
@@ -214,8 +227,8 @@ Status key:
 | Payment return | `/checkout/return` | Centred status panel that polls the private order and shows the server state only | Spinner, Alert warning (pending), danger (failed), success | COD-399 · Specified |
 | Receipt / order status | `/receipt/[reference]#token` | Order reference title, four separate StatusBadges, item list, product total, delivery disclosure, Print/Download | StatusBadge ×4, Price, Button secondary (print) | COD-402 · Specified |
 | Business Policies | `/policies` | Prose layout (`max-w-prose`), version and published date at the top, sections as Accordion or headed prose | Typography, Accordion | COD-431 · Specified |
-| Support / contact | `/support` | Store contact channels from settings in a hairline list, with returns/exchanges guidance (no refund portal) | — | COD-388 · Specified |
-| Not found / error | `not-found`, `error` | EmptyState with "Back to the shop" | EmptyState | COD-388 · Specified |
+| Support / contact | `/support` | Store contact channels from settings in a hairline list, with returns/exchanges guidance (no refund portal) | — | COD-388 · Built (contact data awaits COD-432) |
+| Not found / error | `not-found`, `error` | EmptyState with "Back to the shop" | EmptyState | COD-388 · Built |
 
 ### Admin (`apps/web/admin`, implemented by Aliyu Mohammed)
 

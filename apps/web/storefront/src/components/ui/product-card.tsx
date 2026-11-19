@@ -16,6 +16,8 @@ type ProductCardProps = {
   soldOut?: boolean;
   priority?: boolean;
   sizes?: string;
+  /** Keep the page outline unbroken: h2 directly under a page h1, h3 inside a titled section. */
+  headingLevel?: "h2" | "h3";
   className?: string;
 };
 
@@ -32,6 +34,7 @@ export function ProductCard({
   soldOut,
   priority,
   sizes = "(min-width: 1280px) 25vw, (min-width: 768px) 33vw, 50vw",
+  headingLevel: Heading = "h3",
   className,
 }: ProductCardProps) {
   return (
@@ -60,10 +63,10 @@ export function ProductCard({
         ) : null}
       </div>
       <div className="flex flex-col gap-0.5 px-0.5">
-        <h3 className="text-small text-text">{name}</h3>
+        <Heading className="text-small text-text">{name}</Heading>
         <p className="text-small text-text-muted">
           <Price amountKobo={fromPriceKobo} />
-          {soldOut ? <span className="ml-2 text-text-subtle">· Sold out</span> : null}
+          {soldOut ? <span className="ml-2">· Sold out</span> : null}
         </p>
       </div>
     </Link>

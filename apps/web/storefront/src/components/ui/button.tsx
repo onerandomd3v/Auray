@@ -7,7 +7,7 @@ export type ButtonVariant = "primary" | "secondary" | "link" | "danger" | "inver
 export type ButtonSize = "sm" | "md" | "lg";
 
 const base =
-  "eyebrow relative inline-flex select-none items-center justify-center gap-3 whitespace-nowrap transition-[background-color,color,border-color] duration-500 ease-soft disabled:cursor-not-allowed";
+  "relative inline-flex select-none items-center justify-center gap-3 whitespace-nowrap text-small tracking-[0.01em] transition-[background-color,color,border-color] duration-500 ease-soft disabled:cursor-not-allowed";
 
 const variants: Record<ButtonVariant, string> = {
   primary:
