@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { ProviderError, type BachsCheckoutRecord, type BachsPaymentRecord, type NormalizedPaymentEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
+import { ProviderError, type BachsCheckoutRecord, type BachsMerchantIdentity, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
-export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; }
+export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; refundFeeBearer?: "org" | "customer"; }
 type JsonRecord = Record<string, unknown>;
 
 export function koboToNgnDecimal(amountKobo: bigint): string {
@@ -13,6 +13,14 @@ export class BachsPaymentGateway implements PaymentGateway {
   private readonly baseUrl: string;
   constructor(private readonly config: BachsConfig, private readonly request: typeof fetch = fetch) {
     this.baseUrl = config.environment === "production" ? "https://api.bachs.io" : "https://sandbox-api.bachs.io";
+  }
+
+  async getMerchantIdentity(): Promise<BachsMerchantIdentity> {
+    const response = await this.call("/v1/accounts/me", { method: "GET" });
+    const account = record(response.account) ?? response;
+    const id = string(account.id) ?? string(account.account_id) ?? string(account.organization_id);
+    if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new ProviderError("Bachs", "terminal", false);
+    return { id };
   }
 
   async initiateCheckout(input: PaymentCheckoutInput): Promise<PaymentCheckout> {
@@ -97,18 +105,52 @@ export class BachsPaymentGateway implements PaymentGateway {
   async initiateRefund(input: RefundInput): Promise<RefundResult> {
     if (input.currency !== "NGN" || input.method?.toLowerCase().includes("bank")) throw new ProviderError("Bachs", "validation", false);
     assertIdempotency(input.idempotencyKey);
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.reference) || (input.reason !== undefined && input.reason.length > 500)) throw new ProviderError("Bachs", "validation", false);
+    if (input.amountKobo !== undefined) koboToNgnDecimal(input.amountKobo);
     const body: JsonRecord = { charge_id: requireIdentifier(input.chargeId), reference: input.reference, idempotency_key: input.idempotencyKey };
+    if (!this.config.refundFeeBearer) throw new ProviderError("Bachs", "configuration", false);
+    body.fee_bearer = this.config.refundFeeBearer;
     if (input.amountKobo !== undefined) body.amount = koboToNgnDecimal(input.amountKobo);
     if (input.reason) body.reason = input.reason;
-    const result = await this.call("/v1/refunds", { method: "POST", body: JSON.stringify(body) });
+    const result = await this.call("/v1/refunds", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify(body) });
     return refundResult(result);
   }
 
   async getRefundStatus(providerRefundId: string): Promise<RefundResult> {
-    return refundResult(await this.call(`/v1/refunds/${encodeURIComponent(requireIdentifier(providerRefundId))}`, { method: "GET" }));
+    const result = await this.call(`/v1/refunds/${encodeURIComponent(requireIdentifier(providerRefundId))}`, { method: "GET" });
+    return refundResult(record(result.refund) ?? result);
   }
 
-  private async call(path: string, init: RequestInit): Promise<JsonRecord> {
+  async getRefundByCharge(chargeId: string): Promise<RefundResult | null> {
+    const result = await this.call(`/v1/refunds/by-charge/${encodeURIComponent(requireIdentifier(chargeId))}`, { method: "GET" }, true);
+    if (!result) return null;
+    const wrappedRefund = Object.prototype.hasOwnProperty.call(result, "refund");
+    const refund = wrappedRefund ? record(result.refund) : result;
+    if (!refund || !string(refund.refund_id) || !string(refund.charge_id) || !string(refund.reference) || !string(refund.status)) {
+      throw new ProviderError("Bachs", "terminal", false, "INVALID_REFUND_RESPONSE");
+    }
+    return refundResult(refund);
+  }
+
+  normalizeRefundEvent(payload: unknown): NormalizedRefundEvent {
+    const root = record(payload);
+    const data = record(root?.data) ?? root;
+    const type = string(root?.type) ?? "unknown";
+    const providerStatus = upper(data?.status);
+    const status = type === "refund.paid" || providerStatus === "PAID" || providerStatus === "SUCCEEDED" ? "succeeded" :
+      type === "refund.failed" || providerStatus === "FAILED" ? "failed" :
+      type === "refund.created" || providerStatus === "PROCESSING" || providerStatus === "CREATED" ? "pending" : "unknown";
+    return {
+      eventId: string(root?.id) ?? "", type, status,
+      providerRefundId: string(data?.refund_id), chargeId: string(data?.charge_id), reference: string(data?.reference),
+      requestedAmount: string(data?.requested_amount), refundedAmount: string(data?.refunded_amount), currency: string(data?.currency),
+      feeAmount: string(data?.refund_fee_amount), feeBearer: string(data?.fee_bearer),
+    };
+  }
+
+  private call(path: string, init: RequestInit): Promise<JsonRecord>;
+  private call(path: string, init: RequestInit, allowNotFound: true): Promise<JsonRecord | null>;
+  private async call(path: string, init: RequestInit, allowNotFound = false): Promise<JsonRecord | null> {
     if (!this.config.apiKey) throw new ProviderError("Bachs", "configuration", false);
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.config.timeoutMs ?? 8000);
     try {
@@ -116,12 +158,16 @@ export class BachsPaymentGateway implements PaymentGateway {
       try { response = await this.request(`${this.baseUrl}${path}`, { ...init, signal: controller.signal, headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json", ...init.headers } }); }
       catch { throw new ProviderError("Bachs", "ambiguous", true); }
       if (!response.ok) {
+        if (allowNotFound && response.status === 404) { await response.body?.cancel(); return null; }
+        let errorCode: string | undefined;
+        if ([400, 409, 422].includes(response.status)) {
+          try { const body = record(await response.json()); const error = record(body?.error); errorCode = safeProviderCode(string(body?.error_code) ?? string(error?.code)); } catch { /* A malformed provider error remains classified by status. */ }
+        }
         if (response.status === 409) {
-          let errorCode: string | undefined;
-          try { const body = record(await response.json()); const error = record(body?.error); errorCode = string(body?.error_code) ?? string(error?.code); } catch { /* A malformed conflict remains terminal. */ }
           const inProgress = errorCode === "IDEMPOTENCY_IN_PROGRESS";
           throw new ProviderError("Bachs", inProgress ? "retryable" : "terminal", inProgress, errorCode);
         }
+        if ((response.status === 400 || response.status === 422) && errorCode === "INSUFFICIENT_BALANCE") throw new ProviderError("Bachs", "terminal", false, errorCode);
         const writeOutcomeUnknown = init.method === "POST" && response.status >= 500;
         const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
         throw new ProviderError("Bachs", response.status === 401 || response.status === 403 ? "permission" : writeOutcomeUnknown ? "ambiguous" : retryable ? "retryable" : "terminal", retryable);
@@ -134,12 +180,23 @@ export class BachsPaymentGateway implements PaymentGateway {
 
 function refundResult(value: JsonRecord): RefundResult {
   const status = string(value.status)?.toLowerCase();
-  return { providerRefundId: string(value.refund_id) ?? "", status: status === "success" || status === "paid" ? "succeeded" : status === "failed" ? "failed" : status === "processing" || status === "created" ? "pending" : "unknown", amount: string(value.refunded_amount) ?? string(value.requested_amount) ?? null, currency: string(value.currency) ?? "NGN" };
+  const requestedAmount = string(value.requested_amount);
+  const refundedAmount = string(value.refunded_amount);
+  return {
+    providerRefundId: string(value.refund_id) ?? "",
+    status: status === "success" || status === "paid" ? "succeeded" : status === "failed" ? "failed" : status === "processing" || status === "created" ? "pending" : "unknown",
+    chargeId: string(value.charge_id), reference: string(value.reference), requestedAmount, refundedAmount,
+    refundedAmountPresent: Object.prototype.hasOwnProperty.call(value, "refunded_amount"),
+    amount: refundedAmount ?? requestedAmount ?? null, currency: string(value.currency),
+    currencyPresent: Object.prototype.hasOwnProperty.call(value, "currency"),
+    feeAmount: string(value.refund_fee_amount), feeBearer: string(value.fee_bearer),
+  };
 }
 function assertIdempotency(key: string): void { if (!/^[\x21-\x7e]{1,255}$/.test(key)) throw new ProviderError("Bachs", "validation", false); }
 function requireIdentifier(value: string): string { if (!/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw new ProviderError("Bachs", "validation", false); return value; }
 function record(value: unknown): JsonRecord | undefined { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as JsonRecord : undefined; }
 function string(value: unknown): string | undefined { return typeof value === "string" && value.length > 0 ? value : undefined; }
 function upper(value: unknown): string { return typeof value === "string" ? value.toUpperCase() : ""; }
+function safeProviderCode(value: string | undefined): string | undefined { return value && /^[A-Z0-9_]{1,80}$/i.test(value) ? value.toUpperCase() : undefined; }
 function parseDate(value: unknown): Date | null { if (typeof value !== "string") return null; const date = new Date(value); return Number.isFinite(date.getTime()) ? date : null; }
 function isHttps(value: string): boolean { try { return new URL(value).protocol === "https:"; } catch { return false; } }
