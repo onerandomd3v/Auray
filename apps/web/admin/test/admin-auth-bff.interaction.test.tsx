@@ -1,0 +1,257 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { randomBytes } from "node:crypto";
+import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
+import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
+import { variantByIdRoute } from "../src/server/catalogue-routes";
+import { publishPolicyRoute } from "../src/server/policy-routes";
+
+const token = () => randomBytes(32).toString("base64url");
+const key = token();
+const dependencies = {
+  env: {
+    NODE_ENV: "production",
+    ADMIN_API_ORIGIN: "https://api.example.test",
+    ADMIN_PUBLIC_ORIGIN: "https://admin.example.test",
+    ADMIN_BFF_KEY_ID: "current",
+    ADMIN_BFF_KEY: key,
+    ADMIN_CLIENT_ID_HMAC_KEY: token(),
+  } as NodeJS.ProcessEnv,
+};
+
+function request(path: string, body: unknown, cookies = "", csrf?: string, method = "POST") {
+  const headers = new Headers({ origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, "content-type": "application/json", "x-auray-client-address": "203.0.113.12" });
+  if (cookies) headers.set("cookie", cookies);
+  if (csrf) headers.set("x-csrf-token", csrf);
+  return new Request(`https://admin.example.test${path}`, { method, headers, body: JSON.stringify(body) });
+}
+
+function response(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
+}
+
+test("admin BFF allows only the fixed auth, catalogue, and policy routes", async () => {
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/policies/history?beforeVersion=8"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?url=https://attacker.test"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), false);
+  assert.equal(isAllowedAdminApiPath("https://attacker.test/v1/admin/auth/session"), false);
+
+  let calls = 0;
+  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "none", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  assert.ok(result instanceof Response);
+  assert.equal(result.status, 404);
+  assert.equal(calls, 0);
+});
+
+test("BFF request parsing enforces the byte limit and rejects malformed UTF-8", async () => {
+  const oversized = await readJsonObject(new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ value: "x".repeat(100) }),
+  }), 32);
+  assert.ok(oversized instanceof Response);
+  assert.equal(oversized.status, 413);
+  const malformed = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: new Uint8Array([0xc3, 0x28]),
+  });
+  const malformedResult = await readJsonObject(malformed);
+  assert.ok(malformedResult instanceof Response);
+  assert.equal(malformedResult.status, 400);
+});
+
+test("login keeps challenge credentials in host-only HttpOnly cookies and strips them from JSON", async () => {
+  const challengeToken = token();
+  const challengeCsrfToken = token();
+  let apiHeaders: Headers | undefined;
+  let apiBody: unknown;
+  const result = await loginRoute(request("/api/admin/auth/login", { email: "owner@example.test", password: "a long test password" }), {
+    ...dependencies,
+    fetcher: async (input, init) => {
+      assert.equal(String(input), "https://api.example.test/v1/admin/auth/login");
+      apiHeaders = new Headers(init?.headers);
+      apiBody = JSON.parse(String(init?.body));
+      return response({ challengeToken, challengeCsrfToken, expiresInSeconds: 300, nextStep: "verify" });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { nextStep: "verify", expiresInSeconds: 300 });
+  assert.deepEqual(apiBody, { email: "owner@example.test", password: "a long test password" });
+  assert.equal(apiHeaders?.get("x-auray-bff-key"), key);
+  assert.equal(apiHeaders?.get("authorization"), null);
+  assert.equal(apiHeaders?.get("origin"), "https://admin.example.test");
+  assert.match(apiHeaders?.get("x-auray-client-id") ?? "", /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(apiHeaders?.get("x-auray-client-id"), "203.0.113.12");
+  assert.equal(apiHeaders?.get("cookie"), null);
+  const cookies = result.headers.getSetCookie();
+  assert.ok(cookies.some((value) => value.startsWith(`${adminCookieNames.challenge}=${challengeToken};`) && value.includes("HttpOnly") && value.includes("Path=/") && value.includes("SameSite=Strict")));
+  assert.ok(cookies.some((value) => value.startsWith(`${adminCookieNames.csrf}=${challengeCsrfToken};`) && !value.includes("HttpOnly")));
+});
+
+test("MFA forwards the exact browser CSRF header and hides the session token", async () => {
+  const challengeToken = token();
+  const csrf = token();
+  const sessionToken = token();
+  const sessionCsrf = token();
+  let upstreamBody: unknown;
+  let upstreamHeaders: Headers | undefined;
+  const result = await verifyMfaRoute(request("/api/admin/auth/mfa/verify", { code: "123456" }, `${adminCookieNames.challenge}=${challengeToken}; ${adminCookieNames.csrf}=${csrf}`, csrf), {
+    ...dependencies,
+    fetcher: async (_input, init) => {
+      upstreamHeaders = new Headers(init?.headers);
+      upstreamBody = JSON.parse(String(init?.body));
+      return response({ sessionToken, csrfToken: sessionCsrf, idleTimeoutSeconds: 43_200 });
+    },
+  });
+  assert.equal(result.status, 200);
+  const responseBody = await result.json();
+  assert.deepEqual(responseBody, { idleTimeoutSeconds: 43_200 });
+  assert.deepEqual(upstreamBody, { code: "123456", challengeToken });
+  assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
+  assert.equal(upstreamHeaders?.get("authorization"), null);
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${sessionToken};`) && value.includes("HttpOnly")));
+  assert.ok(!JSON.stringify(responseBody).includes(sessionToken));
+});
+
+test("missing or mismatched browser CSRF proof never reaches the owner API", async () => {
+  let calls = 0;
+  const csrf = token();
+  const result = await verifyMfaRoute(request("/api/admin/auth/mfa/verify", { code: "123456" }, `${adminCookieNames.challenge}=${token()}; ${adminCookieNames.csrf}=${csrf}`, token()), {
+    ...dependencies,
+    fetcher: async () => { calls += 1; return response({}); },
+  });
+  assert.equal(result.status, 403);
+  assert.equal(calls, 0);
+});
+
+test("same-origin validation and trusted client identity fail closed", async () => {
+  let calls = 0;
+  const badOrigin = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { origin: "https://evil.example.test", "content-type": "application/json" },
+    body: JSON.stringify({ email: "owner@example.test", password: "a long test password" }),
+  });
+  const originResult = await loginRoute(badOrigin, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  assert.equal(originResult.status, 403);
+  const noClient = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { origin: "https://admin.example.test", "content-type": "application/json" },
+    body: JSON.stringify({ email: "owner@example.test", password: "a long test password" }),
+  });
+  const clientResult = await loginRoute(noClient, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  assert.equal(clientResult.status, 503);
+  assert.equal(calls, 0);
+});
+
+test("failed logout preserves credentials for retry, while successful logout clears them", async () => {
+  const session = token();
+  const csrf = token();
+  const cookies = `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`;
+  const failure = await logoutRoute(request("/api/admin/auth/logout", {}, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "INTERNAL" } }, 503) });
+  assert.equal(failure.status, 503);
+  assert.equal(failure.headers.getSetCookie().length, 0);
+  const success = await logoutRoute(request("/api/admin/auth/logout", {}, cookies, csrf), { ...dependencies, fetcher: async () => response({ ok: true }) });
+  assert.equal(success.status, 200);
+  assert.equal(success.headers.getSetCookie().length, 4);
+  assert.ok(success.headers.getSetCookie().every((value) => value.includes("Max-Age=0")));
+});
+
+test("expired owner sessions clear the browser credentials and never cache session data", async () => {
+  const result = await sessionRoute(new Request("https://admin.example.test/api/admin/auth/session", {
+    headers: { cookie: `${adminCookieNames.session}=${token()}` },
+  }), { ...dependencies, fetcher: async () => response({ error: { code: "SESSION_EXPIRED" } }, 401) });
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.equal(result.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(result.headers.getSetCookie().length, 4);
+  assert.ok(result.headers.getSetCookie().every((value) => value.includes("Max-Age=0") && value.includes("HttpOnly") || value.startsWith(`${adminCookieNames.csrf}=`) && value.includes("Max-Age=0")));
+});
+
+test("recovery keeps the grant HttpOnly and does not accept a browser-selected credential", async () => {
+  const challenge = token();
+  const csrf = token();
+  const grant = token();
+  const grantCsrf = token();
+  let forwardedBody: unknown;
+  const result = await recoverMfaRoute(request("/api/admin/auth/mfa/recovery", { recoveryCode: "A".repeat(22) }, `${adminCookieNames.challenge}=${challenge}; ${adminCookieNames.csrf}=${csrf}`, csrf), {
+    ...dependencies,
+    fetcher: async (_input, init) => {
+      forwardedBody = JSON.parse(String(init?.body));
+      return response({ recoveryGrantToken: grant, recoveryGrantCsrfToken: grantCsrf, expiresInSeconds: 900, nextStep: "enroll" });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(forwardedBody, { recoveryCode: "A".repeat(22), challengeToken: challenge });
+  assert.deepEqual(await result.json(), { nextStep: "enroll", expiresInSeconds: 900 });
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.recovery}=${grant};`) && value.includes("HttpOnly")));
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.csrf}=${grantCsrf};`) && !value.includes("HttpOnly")));
+});
+
+test("MFA response validation fails closed without setting an unverified session cookie", async () => {
+  const csrf = token();
+  const result = await verifyMfaRoute(request("/api/admin/auth/mfa/verify", { code: "123456" }, `${adminCookieNames.challenge}=${token()}; ${adminCookieNames.csrf}=${csrf}`, csrf), {
+    ...dependencies,
+    fetcher: async () => response({ sessionToken: "not-an-opaque-token", csrfToken: token() }),
+  });
+  assert.equal(result.status, 502);
+  assert.equal(result.headers.getSetCookie().length, 0);
+});
+
+test("catalogue stock BFF accepts a stock-only update and forwards the authenticated session", async () => {
+  const session = token();
+  const csrf = token();
+  const variantId = "123e4567-e89b-42d3-a456-426614174000";
+  let upstreamUrl = "";
+  let upstreamBody: unknown;
+  let upstreamHeaders: Headers | undefined;
+  const result = await variantByIdRoute(request(`/api/admin/catalog/variants/${variantId}`, { onHand: 4 }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"), { params: Promise.resolve({ id: variantId }) }, {
+    ...dependencies,
+    fetcher: async (input, init) => {
+      upstreamUrl = String(input);
+      upstreamBody = JSON.parse(String(init?.body));
+      upstreamHeaders = new Headers(init?.headers);
+      return response({ data: { id: variantId, onHand: 4 } });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(upstreamUrl, `https://api.example.test/v1/admin/catalog/variants/${variantId}`);
+  assert.deepEqual(upstreamBody, { onHand: 4 });
+  assert.equal(upstreamHeaders?.get("authorization"), `Bearer ${session}`);
+  assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
+
+  let invalidCalls = 0;
+  const invalid = await variantByIdRoute(request(`/api/admin/catalog/variants/${variantId}`, { onHand: 4, available: 99 }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"), { params: Promise.resolve({ id: variantId }) }, {
+    ...dependencies,
+    fetcher: async () => { invalidCalls += 1; return response({}); },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalidCalls, 0);
+});
+
+test("policy publication requires and forwards the exact reviewed revision and active version", async () => {
+  const session = token();
+  const csrf = token();
+  const activeVersionId = "123e4567-e89b-42d3-a456-426614174000";
+  const body = { expectedRevision: 7, expectedActiveVersionId: activeVersionId, confirm: true };
+  let upstreamBody: unknown;
+  const result = await publishPolicyRoute(request("/api/admin/policies/publish", body, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf), {
+    ...dependencies,
+    fetcher: async (_input, init) => {
+      upstreamBody = JSON.parse(String(init?.body));
+      return response({ data: { version: 8 } });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(upstreamBody, body);
+
+  let invalidCalls = 0;
+  const invalid = await publishPolicyRoute(request("/api/admin/policies/publish", { expectedRevision: 7, expectedActiveVersionId: activeVersionId, confirm: false }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf), {
+    ...dependencies,
+    fetcher: async () => { invalidCalls += 1; return response({}); },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalidCalls, 0);
+});

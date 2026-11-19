@@ -15,11 +15,15 @@ Independent Next.js owner dashboard (port 3001). COD-393 adds product and catego
 
 The backend routes are under `/v1/admin/catalog`: categories (`GET/POST/PUT`), products (`GET/POST/PUT` and `PATCH products/:id/status`), and product variants (`GET/POST/PUT`). Responses wrap records in `data`; product pages include `meta.nextCursor`. Variant `priceKobo` is an integer number in requests and a decimal string in responses.
 
-The current API owner guard intentionally denies access until COD-385 provides verified authentication. Development therefore uses clearly labelled, in-memory sample fixtures. The mock is loaded only when `NODE_ENV=development`; production fails closed and does not expose sample catalogue data. Do not treat mock saves as persistent or as proof of live API integration.
+The authenticated, fixed-route Next.js BFF uses the COD-385 owner session and catalogue contracts. Browser code only calls same-origin `/api/admin/**` routes; API origins, the BFF transport key and client-identity HMAC key stay server-side. Sessions, MFA challenges and recovery grants use Secure, HttpOnly, host-only cookies. Mutations require the browser's exact Origin and the CSRF token from the readable host-only CSRF cookie in `X-CSRF-Token`. Production fails closed when configuration or an API integration is unavailable. Development may use clearly labelled in-memory fixtures; mock saves are not persistent.
 
-Media upload is not available in the current API. Variant stock is displayed read-only; full stock management belongs to COD-394. No category, product or variant delete action is exposed.
+Configure the server-only variables listed in `.env.example` through the deployment's secret manager. Keep the API private. The trusted client-address header must be overwritten by the reverse proxy from the actual client connection before the request reaches the admin app; never trust a browser-supplied value or pass through `X-Forwarded-For`. The BFF HMAC-pseudonymizes that address for auth rate limiting. If the trusted proxy chain is not configured, sign-in fails closed.
 
-The policy UI follows the COD-407 API contract for expected draft revisions, expected active-version IDs, explicit publication confirmation, immutable history and 50-version cursor pages. The COD-404 authenticated fixed-route BFF is not yet integrated here, so development uses clearly labelled in-memory sample policy data and production fails closed without policy data or writes. The preview renders only a small Markdown subset as React text and elements; supplied HTML is never executed.
+Media upload is not available in the current API, so production media controls fail closed. Variant stock reads and writes use the verified variant contract, with stock-only payloads and authoritative `onHand`; inventory reservations remain owned by the API. No category, product or variant delete action is exposed.
+
+The policy UI follows the COD-407 API contract for expected draft revisions, expected active-version IDs, explicit publication confirmation, immutable history and 50-version cursor pages. It uses the authenticated fixed-route BFF in production. The preview renders only a small Markdown subset as React text and elements; supplied HTML is never executed.
+
+Order management has no verified admin API controller yet, so production order reads and corrections fail closed. Store/support settings remain unavailable until the COD-432 API contract is implemented. Do not add guessed routes; integrate those capabilities after their backend contracts are available.
 
 ## Design references
 
