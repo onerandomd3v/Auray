@@ -1,0 +1,332 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
+
+export const adminCookieNames = {
+  session: "__Host-auray-admin",
+  challenge: "__Host-auray-admin-challenge",
+  recovery: "__Host-auray-admin-recovery",
+  csrf: "__Host-auray-admin-csrf",
+} as const;
+export const ADMIN_SESSION_IDLE_TIMEOUT_SECONDS = 12 * 60 * 60;
+
+export type AdminCredentialKind = "none" | "challenge" | "session" | "recovery";
+export type AdminBffDependencies = Readonly<{
+  env?: NodeJS.ProcessEnv;
+  fetcher?: typeof fetch;
+}>;
+
+const allowedRoutes = [
+  /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout)$/,
+  /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
+  /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
+  /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
+  /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
+  /^\/v1\/admin\/refunds\/review$/i,
+  /^\/v1\/admin\/refunds(?:\/[0-9a-f-]{36}(?:\/reconcile)?)?$/i,
+  /^\/v1\/policies\/current$/,
+];
+
+export function isAllowedAdminApiPath(path: string): boolean {
+  const [pathname, query, ...extra] = path.split("?");
+  if (!pathname || extra.length > 0 || path.includes("\\") || path.includes("#") || !allowedRoutes.some((route) => route.test(pathname))) return false;
+  if (query === undefined) return true;
+  if (!query || query.length > 16_384) return false;
+  const params = new URLSearchParams(query);
+  const allowed = pathname === "/v1/admin/catalog/products"
+    ? new Set(["limit", "cursor", "q", "categoryId", "status"])
+    : pathname === "/v1/admin/policies/history"
+      ? new Set(["beforeVersion"])
+      : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
+        ? new Set(["cursor"])
+      : new Set<string>();
+  const keys = [...params.keys()];
+  const uniqueAllowed = keys.every((key, index) => allowed.has(key) && params.getAll(key).length === 1 && keys.indexOf(key) === index);
+  if (!uniqueAllowed) return false;
+  if (pathname === "/v1/admin/policies/history") return /^[1-9]\d{0,15}$/.test(params.get("beforeVersion") ?? "") && Number.isSafeInteger(Number(params.get("beforeVersion")));
+  if (pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)) {
+    const cursor = params.get("cursor");
+    return cursor === null || cursor.length <= 80 && /^[A-Za-z0-9_-]+$/.test(cursor);
+  }
+  for (const [key, value] of params) {
+    if (key === "limit" && (!/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > 100)) return false;
+    if (key === "q" && (value.length > 120 || value.includes("\0"))) return false;
+    if (key === "categoryId" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) return false;
+    if (key === "status" && !["draft", "published", "archived"].includes(value)) return false;
+    if (key === "cursor" && (value.length > 16_384 || !/^[A-Za-z0-9_-]+$/.test(value))) return false;
+  }
+  return true;
+}
+
+function decodeKey(value: string | undefined): Buffer | null {
+  if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value)) return null;
+  const bytes = Buffer.from(value, "base64url");
+  return bytes.length === 32 && bytes.toString("base64url") === value ? bytes : null;
+}
+
+function exactOrigin(value: string | undefined, production: boolean): string | null {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.origin !== value || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") return null;
+    if (production && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("cookie");
+  if (!header) return null;
+  for (const item of header.split(";")) {
+    const separator = item.indexOf("=");
+    if (separator < 0 || item.slice(0, separator).trim() !== name) continue;
+    const value = item.slice(separator + 1).trim();
+    try { return decodeURIComponent(value); } catch { return null; }
+  }
+  return null;
+}
+
+function cookie(name: string, value: string, maxAge: number, httpOnly: boolean): string {
+  return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; Secure; SameSite=Strict${httpOnly ? "; HttpOnly" : ""}`;
+}
+
+export function setAdminCookies(response: Response, changes: ReadonlyArray<Readonly<{ name: keyof typeof adminCookieNames; value: string | null; maxAge?: number }>>): Response {
+  for (const change of changes) {
+    const httpOnly = change.name !== "csrf";
+    response.headers.append("set-cookie", cookie(adminCookieNames[change.name], change.value ?? "", change.value ? change.maxAge ?? 43_200 : 0, httpOnly));
+  }
+  return response;
+}
+
+export function adminJson(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+export function adminError(status: number, code: string, message = "The owner request could not be completed."): Response {
+  return adminJson({ error: { code, message } }, status);
+}
+
+export async function readJsonObject(request: Request, maximumBytes = 16_384): Promise<Record<string, unknown> | Response> {
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") return adminError(415, "CONTENT_TYPE_UNSUPPORTED", "Send a JSON request.");
+  const declaredLength = request.headers.get("content-length");
+  if (declaredLength && (!/^\d+$/.test(declaredLength) || Number(declaredLength) > maximumBytes)) return adminError(413, "REQUEST_TOO_LARGE");
+  const reader = request.body?.getReader();
+  if (!reader) return adminError(400, "REQUEST_INVALID");
+  const chunks: Uint8Array[] = [];
+  let bytesRead = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytesRead += value.byteLength;
+      if (bytesRead > maximumBytes) {
+        await reader.cancel();
+        return adminError(413, "REQUEST_TOO_LARGE");
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return adminError(400, "REQUEST_INVALID");
+  }
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))); }
+  catch { return adminError(400, "REQUEST_INVALID"); }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return adminError(400, "REQUEST_INVALID");
+    return parsed as Record<string, unknown>;
+  } catch {
+    return adminError(400, "REQUEST_INVALID");
+  }
+}
+
+function exactKeys(body: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(body).every((key) => allowed.includes(key));
+}
+
+function validCsrf(request: Request): string | null {
+  const cookieToken = readCookie(request, adminCookieNames.csrf);
+  const headerToken = request.headers.get("x-csrf-token");
+  if (!cookieToken || !headerToken || !/^[A-Za-z0-9_-]{43}$/.test(cookieToken) || !/^[A-Za-z0-9_-]{43}$/.test(headerToken)) return null;
+  const cookieBytes = Buffer.from(cookieToken);
+  const headerBytes = Buffer.from(headerToken);
+  if (cookieBytes.length !== headerBytes.length || !timingSafeEqual(cookieBytes, headerBytes)) return null;
+  return headerToken;
+}
+
+function credentialFor(request: Request, kind: AdminCredentialKind): string | null {
+  if (kind === "none") return null;
+  const name = kind === "session" ? adminCookieNames.session : kind === "challenge" ? adminCookieNames.challenge : adminCookieNames.recovery;
+  return readCookie(request, name);
+}
+
+export type AdminApiResult = Readonly<{ status: number; payload: unknown }>;
+
+export async function callAdminApi(
+  request: Request,
+  path: string,
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  credentialKind: AdminCredentialKind,
+  body?: unknown,
+  dependencies: AdminBffDependencies = {},
+): Promise<AdminApiResult | Response> {
+  const env = dependencies.env ?? process.env;
+  const production = env.NODE_ENV === "production";
+  const apiOrigin = exactOrigin(env.ADMIN_API_ORIGIN, production);
+  const publicOrigin = exactOrigin(env.ADMIN_PUBLIC_ORIGIN, production);
+  if (!apiOrigin || !publicOrigin) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The authenticated owner service is not configured.");
+  if (production && env.ADMIN_API_PRIVATE_NETWORK_VERIFIED !== "true")
+    return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The private owner API network has not been verified.");
+  if (!isAllowedAdminApiPath(path)) return adminError(404, "ADMIN_ROUTE_UNAVAILABLE", "The requested owner operation is unavailable.");
+  if (method !== "GET" && request.headers.get("origin") !== publicOrigin) return adminError(403, "ORIGIN_INVALID", "Refresh the page and try again.");
+
+  let csrf: string | null = null;
+  if (method !== "GET") {
+    if (path !== "/v1/admin/auth/login") {
+      csrf = validCsrf(request);
+      if (!csrf) return adminError(403, "CSRF_INVALID", "Refresh the page and try again.");
+    }
+  }
+
+  const bffKeyId = env.ADMIN_BFF_KEY_ID;
+  const bffKey = decodeKey(env.ADMIN_BFF_KEY);
+  const clientHmacKey = decodeKey(env.ADMIN_CLIENT_ID_HMAC_KEY);
+  if (!bffKeyId || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(bffKeyId) || !bffKey || !clientHmacKey)
+    return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The authenticated owner service is not configured.");
+
+  const headers = new Headers({
+    accept: "application/json",
+    "x-auray-bff-key-id": bffKeyId,
+    "x-auray-bff-key": bffKey.toString("base64url"),
+  });
+  const credential = credentialFor(request, credentialKind);
+  if (credentialKind !== "none" && (!credential || !/^[A-Za-z0-9_-]{43}$/.test(credential))) return adminError(401, "OWNER_SESSION_REQUIRED", "Sign in again to continue.");
+  if (credentialKind === "session" && credential) headers.set("authorization", `Bearer ${credential}`);
+  if (credentialKind === "challenge" && credential && body && typeof body === "object" && !Array.isArray(body))
+    body = { ...(body as Record<string, unknown>), challengeToken: credential };
+  if (credentialKind === "recovery" && credential) headers.set("authorization", `Recovery ${credential}`);
+  if (csrf) headers.set("x-csrf-token", csrf);
+
+  if (method !== "GET") {
+    const origin = request.headers.get("origin");
+    if (origin) headers.set("origin", origin);
+  }
+
+  const requiresClientIdentity = /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment(?:\/confirm)?|mfa\/recovery-codes\/rotate)$/.test(path);
+  if (requiresClientIdentity) {
+    const addressHeader = env.ADMIN_TRUSTED_CLIENT_ADDRESS_HEADER ?? "x-auray-client-address";
+    const normalizedAddressHeader = addressHeader.trim().toLowerCase();
+    if (!/^x-[a-z0-9-]+$/.test(normalizedAddressHeader) || ["x-forwarded-for", "x-real-ip", "x-auray-client-id", "x-auray-bff-key", "x-auray-bff-key-id", "authorization"].includes(normalizedAddressHeader))
+      return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
+    const address = request.headers.get(normalizedAddressHeader) ?? (env.NODE_ENV === "development" ? "127.0.0.1" : null);
+    if (!address || isIP(address) === 0) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
+    if (production) {
+      const proxyKey = decodeKey(env.ADMIN_TRUSTED_PROXY_HMAC_KEY);
+      const signature = request.headers.get("x-auray-client-address-signature");
+      if (!proxyKey || !signature || !/^[A-Za-z0-9_-]{43}$/.test(signature))
+        return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
+      const expected = createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${address.toLowerCase()}`).digest();
+      const supplied = Buffer.from(signature, "base64url");
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+        return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
+    }
+    const clientId = createHmac("sha256", clientHmacKey).update(`auray-admin-client-v1\0${address.toLowerCase()}`).digest("base64url");
+    headers.set("x-auray-client-id", clientId);
+  }
+
+  const multipart = typeof FormData !== "undefined" && body instanceof FormData;
+  const contentHeaders: Record<string, string> = method === "GET" || method === "DELETE" || multipart ? {} : { "content-type": "application/json" };
+  let upstream: Response;
+  try {
+    upstream = await (dependencies.fetcher ?? fetch)(new URL(path, `${apiOrigin}/`), {
+      method,
+      headers: new Headers({ ...Object.fromEntries(headers), ...contentHeaders }),
+      body: method === "GET" || method === "DELETE" ? undefined : multipart ? body as FormData : JSON.stringify(body ?? {}),
+      cache: "no-store",
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return adminError(503, "ADMIN_SERVICE_UNAVAILABLE", "The owner service is temporarily unavailable.");
+  }
+
+  let payload: unknown;
+  try { payload = await upstream.json(); }
+  catch { payload = null; }
+  if (upstream.status >= 200 && upstream.status < 300) return { status: upstream.status, payload };
+  const bodyRecord = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+  const errorRecord = typeof bodyRecord.error === "object" && bodyRecord.error !== null ? bodyRecord.error as Record<string, unknown> : bodyRecord;
+  const candidateCode = typeof errorRecord.code === "string" && /^[A-Z0-9_]{1,64}$/.test(errorRecord.code) ? errorRecord.code : "OWNER_REQUEST_FAILED";
+  const safeMessages: Record<number, string> = {
+    400: "Review the entered information and try again.",
+    401: "Your owner session could not be verified. Sign in again.",
+    403: "This request could not be verified. Refresh the page and try again.",
+    404: "The requested owner record could not be found.",
+    409: "This change conflicts with current data. Refresh and review the latest values.",
+    422: "Review the entered information and try again.",
+    429: "Too many requests. Wait a moment and try again.",
+  };
+  return { status: upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, payload: { error: { code: candidateCode, message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable." } } };
+}
+
+export function isAdminApiResult(value: AdminApiResult | Response): value is AdminApiResult {
+  return !(value instanceof Response);
+}
+
+export function apiPayloadData(payload: unknown): unknown {
+  if (typeof payload === "object" && payload !== null && Object.hasOwn(payload, "data")) return (payload as Record<string, unknown>).data;
+  return payload;
+}
+
+export function appendAdminCookies(response: Response, changes: ReadonlyArray<Readonly<{ name: keyof typeof adminCookieNames; value: string | null; maxAge?: number }>>): Response {
+  return setAdminCookies(response, changes);
+}
+
+export function clearAdminCookies(response: Response): Response {
+  return setAdminCookies(response, [
+    { name: "session", value: null },
+    { name: "challenge", value: null },
+    { name: "recovery", value: null },
+    { name: "csrf", value: null },
+  ]);
+}
+
+/** Refresh the browser credential pair only after an authenticated API call succeeds. */
+export function refreshAdminSessionCookies(response: Response, request: Request, upstreamStatus: number): Response {
+  if (upstreamStatus < 200 || upstreamStatus >= 300) return response;
+  const session = readCookie(request, adminCookieNames.session);
+  const csrf = readCookie(request, adminCookieNames.csrf);
+  if (!session || !/^[A-Za-z0-9_-]{43}$/.test(session) || !csrf || !/^[A-Za-z0-9_-]{43}$/.test(csrf)) return response;
+  return setAdminCookies(response, [
+    { name: "session", value: session, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS },
+    { name: "csrf", value: csrf, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS },
+  ]);
+}
+
+export function jsonValue(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+export function onlyKeys(body: Record<string, unknown>, keys: readonly string[]): boolean {
+  return exactKeys(body, keys);
+}
+
+export function csrfToken(request: Request): string | null {
+  return validCsrf(request);
+}
+
+export function readAdminCookie(request: Request, name: keyof typeof adminCookieNames): string | null {
+  return readCookie(request, adminCookieNames[name]);
+}

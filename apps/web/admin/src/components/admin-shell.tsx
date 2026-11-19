@@ -3,22 +3,25 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, LayoutDashboard, Menu, Package, ShoppingBag, Tags, X, type LucideIcon } from "lucide-react";
+import { FileText, LayoutDashboard, Menu, Package, RotateCcw, ShoppingBag, Tags, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "./button";
+import { SignOutControl } from "../auth/sign-out-control";
+import { AdminSessionRefresh } from "../auth/admin-session-refresh";
 
 const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
   { label: "Products", href: "/products", icon: Package },
   { label: "Categories", href: "/categories", icon: Tags },
   { label: "Orders", href: "/orders", icon: ShoppingBag },
+  { label: "Refunds", href: "/refunds", icon: RotateCcw },
   { label: "Policies", href: "/policies", icon: FileText },
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/";
-  return <AdminShellView pathname={pathname}>{children}</AdminShellView>;
+  return <><AdminSessionRefresh pathname={pathname} /><AdminShellView pathname={pathname}>{children}</AdminShellView></>;
 }
 
 /** The layout view is exported so its responsive keyboard behavior can be tested without a Next router. */
@@ -65,6 +68,7 @@ export function Sidebar({ pathname }: { pathname: string }) {
   return <aside className="fixed inset-y-0 left-0 z-10 hidden w-[240px] flex-col bg-action px-6 pb-5 pt-7 text-text-inverse lg:flex">
     <BrandLink />
     <nav aria-label="Main navigation"><NavigationLinks pathname={pathname} /></nav>
+    <SignOutControl />
   </aside>;
 }
 
@@ -82,6 +86,7 @@ export function MobileNavigation({ open, pathname, firstMenuLinkRef, onNavigate,
     }
   }}>
     <nav aria-label="Main navigation"><NavigationLinks pathname={pathname} firstMenuLinkRef={firstMenuLinkRef} onNavigate={onNavigate} /></nav>
+    <SignOutControl />
   </aside>;
 }
 

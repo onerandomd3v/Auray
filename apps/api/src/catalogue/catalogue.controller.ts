@@ -1,9 +1,12 @@
-import { BadRequestException, Body, Controller, Get, Inject, Param, Patch, Post, Put, Query, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
+import { UseInterceptors } from "@nestjs/common";
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
 import { CatalogueService } from "./catalogue.service.js";
 import { CatalogueOwnerGuard } from "./owner-auth.js";
 import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
+import { ProductMediaService } from "./product-media.service.js";
 
 class CreateCategoryDto {
   @IsString() @MinLength(1) @MaxLength(160) name!: string;
@@ -91,7 +94,7 @@ export class CatalogueController {
 @Controller("admin/catalog")
 @UseGuards(AdminBffGuard, CatalogueOwnerGuard)
 export class AdminCatalogueController {
-  constructor(@Inject(CatalogueService) private readonly catalogue: CatalogueService) {}
+  constructor(@Inject(CatalogueService) private readonly catalogue: CatalogueService, @Inject(ProductMediaService) private readonly media: ProductMediaService) {}
 
   @Get("categories") async categories() { return { data: await this.catalogue.adminCategories() }; }
   @Post("categories") async createCategory(@Body(dtoBody(CreateCategoryDto)) body: CreateCategoryDto) { return { data: await this.catalogue.adminCategoryCreate(bodyRecord(body)) }; }
@@ -105,6 +108,14 @@ export class AdminCatalogueController {
   @Patch("products/:id/status") async productStatus(@Param("id") id: string,@Body(dtoBody(ProductStatusDto)) body: ProductStatusDto) { return { data: await this.catalogue.adminProductStatus(requirePathUuid(id),body.status) }; }
 
   @Get("products/:productId/variants") async variants(@Param("productId") id: string) { return { data: await this.catalogue.adminVariants(requirePathUuid(id)) }; }
+  @Get("products/:productId/media") async productMedia(@Param("productId") id: string) { return { data: await this.media.list(requirePathUuid(id)) }; }
+  @Post("products/:productId/media") @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 10 * 1024 * 1024, files: 1 } }))
+  async uploadProductMedia(@Param("productId") id: string, @UploadedFile() file: { buffer: Buffer; size: number; mimetype: string } | undefined, @Body() body: { altText?: unknown }) {
+    if (!file) throw new BadRequestException("IMAGE_FILE_REQUIRED");
+    return { data: await this.media.upload(requirePathUuid(id), file, body?.altText) };
+  }
+  @Put("media/:id") async updateProductMedia(@Param("id") id: string, @Body() body: { altText?: unknown; position?: unknown }) { return { data: await this.media.update(requirePathUuid(id), body) }; }
+  @Delete("media/:id") async deleteProductMedia(@Param("id") id: string) { await this.media.delete(requirePathUuid(id)); return { data: { deleted: true } }; }
   @Post("products/:productId/variants") async createVariant(@Param("productId") id: string,@Body(dtoBody(CreateVariantDto)) body: CreateVariantDto) { return { data: await this.catalogue.adminVariantCreate(requirePathUuid(id),bodyRecord(body)) }; }
   @Get("variants/:id") async variant(@Param("id") id: string) { return { data: await this.catalogue.adminVariant(requirePathUuid(id)) }; }
   @Put("variants/:id") async updateVariant(@Param("id") id: string,@Body(dtoBody(UpdateVariantDto)) body: UpdateVariantDto) { return { data: await this.catalogue.adminVariantUpdate(requirePathUuid(id),bodyRecord(body)) }; }

@@ -1,12 +1,13 @@
 export { Accordion } from "./accordion";
 export { Alert } from "./alert";
 export { Badge, StatusBadge } from "./badge";
-export { Button, ButtonLink, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
+export { ArrowDisc, Button, ButtonLink, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
 export { Checkbox } from "./checkbox";
 export { cx } from "./cx";
 export { Dialog } from "./dialog";
 export { EmptyState } from "./empty-state";
 export { FieldShell, SelectField, TextareaField, TextField } from "./field";
+export { BagIcon, BookmarkIcon, SearchIcon } from "./icons";
 export { Logo } from "./logo";
 export { LogoMark } from "./logo-mark";
 export { OptionGroup, type Option } from "./option-group";

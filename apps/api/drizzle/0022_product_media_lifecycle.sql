@@ -1,0 +1,2 @@
+ALTER TABLE "product_media" ADD COLUMN "storage_state" varchar(16) DEFAULT 'ready' NOT NULL;--> statement-breakpoint
+ALTER TABLE "product_media" ADD CONSTRAINT "product_media_storage_state_check" CHECK ("product_media"."storage_state" in ('uploading', 'ready', 'deleting'));

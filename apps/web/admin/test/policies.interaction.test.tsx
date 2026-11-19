@@ -149,7 +149,7 @@ test("workspace read failure is sanitized and retry reloads policy data", async 
   assert.equal(attempts, 2);
 });
 
-test("production policy adapter fails closed without the COD-404 authenticated BFF", async () => {
+test("the server-side production policy adapter fails closed without browser session context", async () => {
   let mockLoads = 0;
   const adapter = await getPolicyAdapterForEnvironment("production", async () => {
     mockLoads += 1;
