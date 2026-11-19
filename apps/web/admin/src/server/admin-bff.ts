@@ -23,6 +23,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/settings\/business$/i,
+  /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/(?:fulfilment(?:\/history)?|delivery-quotes(?:\/[0-9a-f-]{36}\/status)?|delivery-payment-events)$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
   /^\/v1\/admin\/refunds(?:\/[0-9a-f-]{36}(?:\/reconcile)?)?$/i,
@@ -299,6 +300,9 @@ export async function callAdminApi(
   };
   if (path === "/v1/admin/settings/business" && candidateCode === "BUSINESS_SETTINGS_VERSION_CONFLICT" &&
       (errorRecord.currentVersion === null || Number.isSafeInteger(errorRecord.currentVersion) && Number(errorRecord.currentVersion) >= 1))
+    error.currentVersion = errorRecord.currentVersion;
+  if (/^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/fulfilment$/i.test(path) && candidateCode === "ORDER_VERSION_CONFLICT" &&
+      typeof errorRecord.currentVersion === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(errorRecord.currentVersion))
     error.currentVersion = errorRecord.currentVersion;
   if (path === "/v1/admin/settings/business" && upstream.status === 422 && candidateCode === "VALIDATION_FAILED") {
     const fieldErrors = safeBusinessSettingsFieldErrors(errorRecord.fieldErrors);

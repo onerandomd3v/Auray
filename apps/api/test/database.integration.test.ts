@@ -18,6 +18,7 @@ import { PolicyService, type PolicyTransaction } from "../src/policies/policy.se
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
+import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -1249,6 +1250,32 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "insert into orders (checkout_attempt_id, order_reference, customer_name, customer_email, customer_phone, delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at) values ($1, 'TEST-ORDER-1', 'Test buyer', 'buyer@example.invalid', '+2340000000000', '{}'::jsonb, 2500, $2, 'test policy', now()) returning id",
     [checkoutRows[0]!.id, policyId],
   );
+  await pool.query("insert into admin_users(id,email,password_hash) values(1,'fulfilment-owner@example.test','test-hash')");
+  const fulfilment = new FulfilmentService(pool);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "unpaid orders cannot enter fulfilment");
+  const firstQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 125000, notes: "Courier" }, 1);
+  const secondQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 150000 }, 1);
+  assert.equal((await pool.query("select status from delivery_quotes where id=$1", [firstQuote.id])).rows[0]!.status, "superseded");
+  await fulfilment.updateQuote("TEST-ORDER-1", secondQuote.id, "accepted", 1);
+  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
+  const eventCountBeforeDuplicate = Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count);
+  const duplicatePayment = await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
+  assert.equal(duplicatePayment.unchanged, true);
+  assert.equal(Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count), eventCountBeforeDuplicate,
+    "replaying a manual delivery observation does not duplicate its append-only event");
+  await pool.query(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+    values($1,'fulfilment-authoritative-payment','bachs','succeeded',2500,'25.00','25.00','NGN','decimal_ngn','verified-reference','verified-session',clock_timestamp())`, [orderRows[0]!.id]);
+  await pool.query("update orders set order_status='paid' where id=$1", [orderRows[0]!.id]);
+  const transitions = await Promise.all([
+    fulfilment.transition("TEST-ORDER-1", "processing", 1),
+    fulfilment.transition("TEST-ORDER-1", "processing", 1),
+  ]);
+  assert.equal(transitions.filter((row) => row.unchanged).length, 1, "concurrent identical state requests commit one transition and one idempotent replay");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='order.fulfilment.processing'", [orderRows[0]!.id])).rows[0]!.count), 1);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "dispatched", 999), { code: "23503" }, "audit FK failure rolls the state update back");
+  assert.equal((await pool.query("select fulfilment_status from orders where id=$1", [orderRows[0]!.id])).rows[0]!.fulfilment_status, "processing");
   const { rows: itemRows } = await pool.query<{ id: string }>(
     "insert into order_items (order_id, product_id, variant_id, product_name_snapshot, sku_snapshot, size_snapshot, color_snapshot, unit_price_kobo, quantity, line_total_kobo) values ($1, $2, $3, 'Test product', 'TEST-1', 'M', 'Black', 2500, 1, 2500) returning id",
     [orderRows[0]!.id, productRows[0]!.id, variantRows[0]!.id],
