@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { ApiError, isProblem, parseRetryAfter } from "./errors";
 import type {
   CartLine,
@@ -23,6 +24,9 @@ type FetchOptions = {
   revalidate?: number;
 };
 
+/** A request that takes longer than this is abandoned and reported as a network error. */
+export const API_TIMEOUT_MS = 10_000;
+
 /** Typed fetch against the NestJS API. Unwraps `{ data }` envelopes and throws ApiError on failure. */
 export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetch) {
   const root = baseUrl.replace(/\/+$/, "");
@@ -45,9 +49,11 @@ export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetc
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
         ...cacheOptions,
       });
     } catch {
+      // Includes timeouts. Writes are safe to retry: checkout is idempotent by key, payment start by token.
       throw new ApiError({ status: 0, code: "NETWORK_ERROR", message: "Network request failed" });
     }
 
@@ -105,14 +111,11 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
     async previewCheckout(items: CartLine[]) {
       return (await request<CheckoutPreview>("/checkouts/preview", { method: "POST", body: { items } })).data;
     },
-    async createCheckout(body: CheckoutRequest, idempotencyKey: string) {
-      return (
-        await request<CheckoutCreated | CheckoutReplay>("/checkouts", {
-          method: "POST",
-          body,
-          headers: { "Idempotency-Key": idempotencyKey },
-        })
-      ).data;
+    async createCheckout(body: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string }) {
+      const headers: Record<string, string> = { "Idempotency-Key": idempotencyKey };
+      // The API rate-limits checkout by the shopper's address, read from CF-Connecting-IP.
+      if (options?.clientIp && isIP(options.clientIp) !== 0) headers["CF-Connecting-IP"] = options.clientIp;
+      return (await request<CheckoutCreated | CheckoutReplay>("/checkouts", { method: "POST", body, headers })).data;
     },
     async initiatePayment(orderReference: string, paymentInitiationToken: string) {
       // Empty body by contract; the bearer is the only credential and never appears in the URL.

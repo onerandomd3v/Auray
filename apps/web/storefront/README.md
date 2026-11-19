@@ -17,6 +17,31 @@ Public Next.js app (port 3000). Design rules are in the root `DESIGN.md`, and br
 Server components call `api()` from `src/lib/api`:
 
 - **Live:** used when `AURAY_API_URL` is set. It calls the NestJS public API (`/v1`), unwraps `{ data }` envelopes and throws `ApiError` for RFC 9457 problems.
+
+### Live mode
+
+| Variable | Purpose |
+| --- | --- |
+| `AURAY_API_URL` | API origin, server-side only (for example `http://localhost:4000`). Never exposed to the browser. |
+| `AURAY_MEDIA_ORIGIN` | Public R2 media origin, so `next/image` can load product photos (for example `https://media.example.com`). |
+| `NEXT_PUBLIC_SITE_URL` | Public storefront origin, for absolute social preview URLs. |
+
+How the live client behaves:
+- **Caching:** categories are cached for 5 minutes, and products and the current policy for 60 seconds. The policies page also re-renders every minute, so a new publication appears without a deploy. Preview, checkout, payment start and guest orders are never cached.
+- **Timeouts:** every API call is abandoned after 10 seconds and shown as a retryable error. Retrying writes is safe: checkout is idempotent by key, and payment start is idempotent by token.
+- **Shopper address:** the API rate-limits checkout per shopper using `CF-Connecting-IP`. The checkout action forwards that header from the incoming request when it is a valid IP, which Cloudflare sets at the edge. The API must only accept that header from the storefront or the edge.
+- **Real-data gaps:** a product may have no images yet (cards keep an empty image well), and `colorCode` is omitted when unset.
+- **Payment:** the server follows only an `https:` Bachs checkout URL. The local stand-in page (`/checkout/mock-payment`) returns 404 in live mode.
+
+**Check a running API (read-only):**
+
+```bash
+AURAY_API_URL=http://localhost:4000 pnpm --filter @auray/storefront smoke:live
+```
+
+It lists categories and products, opens a product, reads the current policy and prices one in-stock variant with the advisory preview. It never creates an order or starts a payment.
+
+The contract test (`test/live-contract.test.tsx`) runs the live client and the bag, checkout, receipt and policy flows against the official fixtures in `docs/fixtures/public-commerce.json` on every `pnpm test`.
 - **Mock (default):** used when `AURAY_API_URL` is unset, or when `AURAY_API_MODE=mock`. It's an in-memory version of the contract in `docs/public-commerce-api.md`, with a small synthetic catalogue using the `@auray/brand` placeholder images. It supports filters, sorting, opaque cursors, server-side totals, idempotent checkout and private guest orders.
 
 Set `AURAY_MOCK_LATENCY_MS=600` to see the loading states.

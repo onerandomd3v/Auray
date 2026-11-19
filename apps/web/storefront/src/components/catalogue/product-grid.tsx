@@ -38,7 +38,7 @@ export function ProductGrid({
             name={product.name}
             fromPriceKobo={priceRange(product).min}
             priceFrom={priceRange(product).min !== priceRange(product).max}
-            image={{ src: product.images[0]?.url ?? "", alt: product.images[0]?.altText ?? product.name }}
+            image={product.images[0] ? { src: product.images[0].url, alt: product.images[0].altText || product.name } : null}
             hoverImage={product.images[1] ? { src: product.images[1].url, alt: "" } : undefined}
             soldOut={isSoldOut(product)}
             priority={i < priorityCount}

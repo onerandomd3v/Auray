@@ -10,7 +10,8 @@ type ProductCardProps = {
   name: string;
   /** Lowest active-variant price, from the API. */
   fromPriceKobo: number;
-  image: CardImage;
+  /** Null when the product has no images yet: the card keeps its shape with an empty image well. */
+  image: CardImage | null;
   /** Optional second view, revealed on hover (desktop). */
   hoverImage?: CardImage;
   /** Prefix the price with "From" when variants are priced differently. */
@@ -43,6 +44,7 @@ export function ProductCard({
   return (
     <Link href={href} className={cx("group flex flex-col gap-4", className)}>
       <div className="sheen relative aspect-[3/4] overflow-hidden bg-surface-sunken">
+        {image ? (
         <Image
           src={image.src}
           alt={image.alt}
@@ -55,6 +57,7 @@ export function ProductCard({
             soldOut && "opacity-75 grayscale-[35%]",
           )}
         />
+        ) : null}
         {soldOut ? (
           <span aria-hidden="true" className="glass-dark absolute left-3 top-3 z-[2] rounded-pill px-3 py-1 text-caption">
             Sold out
