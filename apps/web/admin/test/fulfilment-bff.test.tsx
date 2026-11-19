@@ -12,7 +12,9 @@ test("fulfilment routes are narrowly admitted by the admin BFF", () => {
   assert.equal(isAllowedAdminApiPath(`/v1/admin/orders/${reference}/delivery-quotes/${quoteId}/status`), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/orders/${reference}/delivery-payment-events`), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/orders/${reference}/payment`), false);
-  assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=1&pageSize=20"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=0"), false);
 });
 
 test("BFF rejects malformed fulfilment and off-platform payment inputs before forwarding", async () => {

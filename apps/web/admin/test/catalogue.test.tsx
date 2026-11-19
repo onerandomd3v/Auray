@@ -260,4 +260,5 @@ test("admin shell renders catalogue navigation and uses a development-only mock 
   assert.match(markup, /Products/);
   assert.match(markup, /Categories/);
   assert.match(markup, /aria-label="Main navigation"/);
+  assert.match(markup, /href="\/settings"/);
 });

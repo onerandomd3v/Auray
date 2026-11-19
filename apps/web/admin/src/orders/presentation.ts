@@ -20,8 +20,8 @@ export function getOrderBadges(order: Pick<OrderRecord, "orderStatus" | "product
 }
 
 export function badgeTone(value: string): "success" | "neutral" | "warning" | "danger" {
-  if (["paid", "delivered", "confirmed"].includes(value)) return "success";
-  if (["pending", "processing", "unpaid", "on_hold"].includes(value)) return "warning";
-  if (["failed", "cancelled"].includes(value)) return "danger";
+  if (["paid", "delivered", "confirmed", "completed"].includes(value)) return "success";
+  if (["pending", "processing", "unpaid", "on_hold", "refund_pending", "underpaid", "disputed"].includes(value)) return "warning";
+  if (["failed", "cancelled", "refunded"].includes(value)) return "danger";
   return "neutral";
 }

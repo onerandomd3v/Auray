@@ -19,6 +19,7 @@ import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
 import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
+import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -261,6 +262,160 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
     products, provider_webhook_events, refund_attempts, refund_events, refund_requests,
     stock_reservations, store_settings, variant_stock CASCADE`);
+
+  await context.test("admin order reads execute against migrated PostgreSQL and derive owner projections", async () => {
+    const suffix = randomUUID();
+    const referencePrefix = `AO-${suffix.slice(0, 8).toUpperCase()}`;
+    let policyId: string | undefined;
+    let categoryId: string | undefined;
+    let productId: string | undefined;
+    let variantId: string | undefined;
+    const ownerId = 1;
+
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("insert into admin_users(id,email,password_hash) values($1,$2,$3)", [ownerId, `${suffix}@admin.example.test`, "integration-test-password-hash"]);
+      policyId = (await client.query<{ id: string }>(
+        "insert into policy_versions(version_number,content,content_sha256) values($1,'integration policy',$2) returning id",
+        [Math.floor(Date.now() / 1000), createHash("sha256").update(suffix).digest("hex")],
+      )).rows[0]!.id;
+      categoryId = (await client.query<{ id: string }>(
+        "insert into product_categories(slug,name) values($1,'Admin order integration') returning id", [`admin-orders-${suffix}`],
+      )).rows[0]!.id;
+      productId = (await client.query<{ id: string }>(
+        "insert into products(category_id,slug,name) values($1,$2,'Current product name') returning id", [categoryId, `admin-order-${suffix}`],
+      )).rows[0]!.id;
+      variantId = (await client.query<{ id: string }>(
+        "insert into product_variants(product_id,sku,size,color,price_kobo) values($1,$2,'S','Current colour',1200) returning id",
+        [productId, `ADMIN-${suffix.slice(0, 12)}`],
+      )).rows[0]!.id;
+
+      const createOrder = async (label: string, orderStatus: string, fulfilmentStatus = "unfulfilled") => {
+        const checkoutId = (await client.query<{ id: string }>(
+          "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'ordered',$2,1200) returning id",
+          [`admin-orders:${suffix}:${label}`, policyId],
+        )).rows[0]!.id;
+        const reference = `${referencePrefix}-${label.toUpperCase()}`;
+        const orderId = (await client.query<{ id: string }>(
+          `insert into orders(checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,
+             customer_phone,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+           values($1,$2,$3,$4,$5,$6,'+2348012345678',$7::jsonb,1200,$8,'Accepted integration policy',clock_timestamp()) returning id`,
+          [checkoutId, reference, orderStatus, fulfilmentStatus, `Customer ${referencePrefix}`, `${referencePrefix.toLowerCase()}@buyer.example.test`,
+            JSON.stringify({ line1: "Private street 1", line2: null, city: "Lagos", state: "Lagos", postalCode: null, country: "NG" }), policyId],
+        )).rows[0]!.id;
+        return { id: orderId, reference };
+      };
+      const createPaymentAttempt = async (orderId: string, label: string, status: "pending" | "failed" | "succeeded") => {
+        const key = `admin-orders:${suffix}:${label}`;
+        const result = status === "succeeded"
+          ? await client.query<{ id: string }>(
+            `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,
+               provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+             values($1,$2,'bachs','succeeded',1200,'12.00','12.00','NGN','decimal_ngn',$3,$4,clock_timestamp()) returning id`,
+            [orderId, key, `provider-ref-${label}`, `provider-session-${label}`],
+          )
+          : await client.query<{ id: string }>(
+            `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_currency,provider_amount_unit)
+             values($1,$2,'bachs',$3,1200,'12.00','NGN','decimal_ngn') returning id`,
+            [orderId, key, status],
+          );
+        const id = result.rows[0]!.id;
+        return id;
+      };
+
+      const pending = await createOrder("pending", "pending_payment");
+      await createPaymentAttempt(pending.id, "pending-first", "failed");
+      await createPaymentAttempt(pending.id, "pending-current", "pending");
+
+      const paid = await createOrder("paid", "paid", "dispatched");
+      const paidAttempt = await createPaymentAttempt(paid.id, "paid", "succeeded");
+      await client.query(
+        "insert into order_items(order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,unit_price_kobo,quantity,line_total_kobo) values($1,$2,$3,'Snapshot product name','SNAPSHOT-SKU','XS','Snapshot colour',1200,1,1200)",
+        [paid.id, productId, variantId],
+      );
+      const quoteId = (await client.query<{ id: string }>(
+        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,accepted_at) values($1,500,'accepted',$2,clock_timestamp()) returning id",
+        [paid.id, ownerId],
+      )).rows[0]!.id;
+      await client.query(
+        "insert into delivery_payment_events(order_id,quote_id,status,recorded_by) values($1,$2,'paid',$3)", [paid.id, quoteId, ownerId],
+      );
+      await client.query("insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'orders.guest_created','order',$2,$3::jsonb)",
+        [ownerId, paid.id, JSON.stringify({ orderReference: paid.reference, privateMarker: `never-return-${suffix}`, providerReference: `hidden-ref-${suffix}` })]);
+      await client.query("insert into payment_events(payment_attempt_id,event_type,next_status) values($1,'collection.succeeded','succeeded')", [paidAttempt]);
+      await client.query("update products set name='Mutated current product name' where id=$1", [productId]);
+      await client.query("update product_variants set color='Mutated current colour' where id=$1", [variantId]);
+
+      const partial = await createOrder("partial", "paid");
+      const partialAttempt = await createPaymentAttempt(partial.id, "partial", "succeeded");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,300,'succeeded',$3)",
+        [partialAttempt, `admin-orders:${suffix}:partial-refund`, ownerId]);
+
+      const refunded = await createOrder("refunded", "paid");
+      const refundedAttempt = await createPaymentAttempt(refunded.id, "refunded", "succeeded");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,1200,'succeeded',$3)",
+        [refundedAttempt, `admin-orders:${suffix}:full-refund`, ownerId]);
+
+      const refundPending = await createOrder("refund-pending", "paid");
+      const refundPendingAttempt = await createPaymentAttempt(refundPending.id, "refund-pending-captured", "succeeded");
+      await createPaymentAttempt(refundPending.id, "refund-pending-retry", "pending");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,300,'pending',$3)",
+        [refundPendingAttempt, `admin-orders:${suffix}:pending-refund`, ownerId]);
+
+      const requoted = await createOrder("requoted", "paid");
+      await createPaymentAttempt(requoted.id, "requoted", "succeeded");
+      const acceptedQuoteId = (await client.query<{ id: string }>(
+        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,accepted_at) values($1,500,'accepted',$2,clock_timestamp()) returning id",
+        [requoted.id, ownerId],
+      )).rows[0]!.id;
+      await client.query("insert into delivery_payment_events(order_id,quote_id,status,recorded_by) values($1,$2,'paid',$3)", [requoted.id, acceptedQuoteId, ownerId]);
+      await client.query("insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by) values($1,700,'quoted',$2)", [requoted.id, ownerId]);
+
+      const service = new AdminOrdersService(client as unknown as Pool);
+      const allFirstPage = await service.list({ q: referencePrefix, page: 1, pageSize: 2 });
+      const allSecondPage = await service.list({ q: referencePrefix, page: 2, pageSize: 2 });
+      const allThirdPage = await service.list({ q: referencePrefix, page: 3, pageSize: 2 });
+      assert.equal(allFirstPage.total, 6);
+      assert.deepEqual([allFirstPage.data.length, allSecondPage.data.length, allThirdPage.data.length], [2, 2, 2]);
+      const allPages = [allFirstPage, allSecondPage, allThirdPage];
+      assert.equal(new Set(allPages.flatMap((page) => page.data).map((order) => order.orderReference)).size, 6,
+        "pages return distinct orders in a deterministic order");
+      assert.equal(JSON.stringify(allPages).includes("+2348012345678"), false, "the owner list excludes phone numbers");
+      assert.equal(JSON.stringify(allPages).includes("Private street 1"), false, "the owner list excludes delivery addresses");
+      assert.equal(JSON.stringify(allPages).includes(`provider-ref-${suffix}`), false, "the owner list excludes provider references");
+
+      for (const expected of ["pending", "paid", "partially_refunded", "refunded", "refund_pending"] as const) {
+        const statusPage = await service.list({ q: referencePrefix, productPaymentStatus: expected, page: 1, pageSize: 10 });
+        assert.equal(statusPage.total, expected === "paid" ? 2 : 1);
+        assert.ok(statusPage.data.every((order) => order.productPaymentStatus === expected));
+      }
+      assert.equal((await service.list({ q: referencePrefix, orderStatus: "confirmed", page: 1, pageSize: 10 })).total, 5,
+        "paid and refund-state orders map to confirmed while the pending checkout remains pending");
+      assert.equal((await service.list({ q: "no-such-order-reference", page: 1, pageSize: 10 })).total, 0);
+
+      const detail = await service.get(paid.reference);
+      assert.equal(detail.productPaymentStatus, "paid");
+      assert.equal(detail.fulfilmentStatus, "dispatched");
+      assert.equal(detail.deliveryPaymentStatus, "paid");
+      assert.equal(detail.customer.phone, "+2348012345678");
+      assert.equal(detail.deliveryAddress.line1, "Private street 1");
+      assert.equal(detail.items[0]?.productName, "Snapshot product name");
+      assert.equal(detail.items[0]?.sku, "SNAPSHOT-SKU");
+      assert.equal(detail.items[0]?.color, "Snapshot colour");
+      assert.deepEqual(detail.history.map((event) => event.kind), ["order_created", "payment_updated"]);
+      assert.equal(JSON.stringify(detail).includes(`never-return-${suffix}`), false, "detail returns fixed audit summaries, not raw audit JSON");
+      assert.equal(JSON.stringify(detail).includes(`hidden-ref-${suffix}`), false, "detail excludes provider references");
+      assert.equal(JSON.stringify(detail).includes("providerSessionId"), false);
+      assert.equal((await service.get(requoted.reference)).deliveryPaymentStatus, "unpaid",
+        "a delivery payment recorded against a superseded quote does not mark its replacement quote paid");
+      await assert.rejects(service.get(`${referencePrefix}-MISSING`), (error: unknown) =>
+        typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
 
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
