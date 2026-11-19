@@ -1,0 +1,4 @@
+ALTER TABLE "refund_requests" ADD COLUMN "provider_merchant_id" varchar(128);--> statement-breakpoint
+ALTER TABLE "refund_requests" ADD COLUMN "provider_environment" varchar(16);--> statement-breakpoint
+ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_provider_merchant_id_format" CHECK ("refund_requests"."provider_merchant_id" is null or "refund_requests"."provider_merchant_id" ~ '^[A-Za-z0-9_-]{1,128}$');--> statement-breakpoint
+ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_provider_environment_check" CHECK ("refund_requests"."provider_environment" is null or "refund_requests"."provider_environment" in ('sandbox','production'));
