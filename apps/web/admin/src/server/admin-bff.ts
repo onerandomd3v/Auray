@@ -7,6 +7,7 @@ export const adminCookieNames = {
   recovery: "__Host-auray-admin-recovery",
   csrf: "__Host-auray-admin-csrf",
 } as const;
+export const ADMIN_SESSION_IDLE_TIMEOUT_SECONDS = 12 * 60 * 60;
 
 export type AdminCredentialKind = "none" | "challenge" | "session" | "recovery";
 export type AdminBffDependencies = Readonly<{
@@ -175,6 +176,8 @@ export async function callAdminApi(
   const apiOrigin = exactOrigin(env.ADMIN_API_ORIGIN, production);
   const publicOrigin = exactOrigin(env.ADMIN_PUBLIC_ORIGIN, production);
   if (!apiOrigin || !publicOrigin) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The authenticated owner service is not configured.");
+  if (production && env.ADMIN_API_PRIVATE_NETWORK_VERIFIED !== "true")
+    return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The private owner API network has not been verified.");
   if (!isAllowedAdminApiPath(path)) return adminError(404, "ADMIN_ROUTE_UNAVAILABLE", "The requested owner operation is unavailable.");
   if (method !== "GET" && request.headers.get("origin") !== publicOrigin) return adminError(403, "ORIGIN_INVALID", "Refresh the page and try again.");
 
@@ -218,6 +221,16 @@ export async function callAdminApi(
       return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
     const address = request.headers.get(normalizedAddressHeader) ?? (env.NODE_ENV === "development" ? "127.0.0.1" : null);
     if (!address || isIP(address) === 0) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
+    if (production) {
+      const proxyKey = decodeKey(env.ADMIN_TRUSTED_PROXY_HMAC_KEY);
+      const signature = request.headers.get("x-auray-client-address-signature");
+      if (!proxyKey || !signature || !/^[A-Za-z0-9_-]{43}$/.test(signature))
+        return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
+      const expected = createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${address.toLowerCase()}`).digest();
+      const supplied = Buffer.from(signature, "base64url");
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+        return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
+    }
     const clientId = createHmac("sha256", clientHmacKey).update(`auray-admin-client-v1\0${address.toLowerCase()}`).digest("base64url");
     headers.set("x-auray-client-id", clientId);
   }
@@ -276,6 +289,14 @@ export function clearAdminCookies(response: Response): Response {
     { name: "recovery", value: null },
     { name: "csrf", value: null },
   ]);
+}
+
+/** Refresh the browser cookie only after an API response proves the owner session was accepted. */
+export function refreshAdminSessionCookie(response: Response, request: Request, upstreamStatus: number): Response {
+  if (upstreamStatus === 401 || upstreamStatus === 403 || upstreamStatus >= 500) return response;
+  const token = readCookie(request, adminCookieNames.session);
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return response;
+  return setAdminCookies(response, [{ name: "session", value: token, maxAge: ADMIN_SESSION_IDLE_TIMEOUT_SECONDS }]);
 }
 
 export function jsonValue(value: unknown, key: string): unknown {

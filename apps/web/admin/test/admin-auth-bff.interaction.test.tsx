@@ -1,26 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
 import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
 import { variantByIdRoute } from "../src/server/catalogue-routes";
 import { publishPolicyRoute } from "../src/server/policy-routes";
+import { parseOwnerSessionPayload } from "../src/server/admin-session-contract";
+import { authorizeOwnerContent } from "../src/server/owner-route-guard";
 
 const token = () => randomBytes(32).toString("base64url");
 const key = token();
+const proxyKey = token();
 const dependencies = {
   env: {
     NODE_ENV: "production",
     ADMIN_API_ORIGIN: "https://api.example.test",
     ADMIN_PUBLIC_ORIGIN: "https://admin.example.test",
+    ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true",
     ADMIN_BFF_KEY_ID: "current",
     ADMIN_BFF_KEY: key,
     ADMIN_CLIENT_ID_HMAC_KEY: token(),
+    ADMIN_TRUSTED_PROXY_HMAC_KEY: proxyKey,
   } as NodeJS.ProcessEnv,
 };
 
 function request(path: string, body: unknown, cookies = "", csrf?: string, method = "POST") {
-  const headers = new Headers({ origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, "content-type": "application/json", "x-auray-client-address": "203.0.113.12" });
+  const address = "203.0.113.12";
+  const signature = createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${address}`).digest("base64url");
+  const headers = new Headers({ origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, "content-type": "application/json", "x-auray-client-address": address, "x-auray-client-address-signature": signature });
   if (cookies) headers.set("cookie", cookies);
   if (csrf) headers.set("x-csrf-token", csrf);
   return new Request(`https://admin.example.test${path}`, { method, headers, body: JSON.stringify(body) });
@@ -42,6 +49,18 @@ test("admin BFF allows only the fixed auth, catalogue, and policy routes", async
   const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "none", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
   assert.ok(result instanceof Response);
   assert.equal(result.status, 404);
+  assert.equal(calls, 0);
+});
+
+test("production BFF fails closed until the private API network is verified", async () => {
+  let calls = 0;
+  const result = await callAdminApi(request("/api/admin/catalog/categories", {}, `${adminCookieNames.session}=${token()}`), "/v1/admin/catalog/categories", "GET", "session", undefined, {
+    ...dependencies,
+    env: { ...dependencies.env, ADMIN_API_PRIVATE_NETWORK_VERIFIED: "" },
+    fetcher: async () => { calls += 1; return response({}); },
+  });
+  assert.ok(result instanceof Response);
+  assert.equal(result.status, 503);
   assert.equal(calls, 0);
 });
 
@@ -68,7 +87,10 @@ test("login keeps challenge credentials in host-only HttpOnly cookies and strips
   const challengeCsrfToken = token();
   let apiHeaders: Headers | undefined;
   let apiBody: unknown;
-  const result = await loginRoute(request("/api/admin/auth/login", { email: "owner@example.test", password: "a long test password" }), {
+  const loginRequest = request("/api/admin/auth/login", { email: "owner@example.test", password: "a long test password" });
+  loginRequest.headers.set("x-auray-client-id", "browser-selected-identity");
+  loginRequest.headers.set("x-forwarded-for", "198.51.100.99");
+  const result = await loginRoute(loginRequest, {
     ...dependencies,
     fetcher: async (input, init) => {
       assert.equal(String(input), "https://api.example.test/v1/admin/auth/login");
@@ -85,6 +107,8 @@ test("login keeps challenge credentials in host-only HttpOnly cookies and strips
   assert.equal(apiHeaders?.get("origin"), "https://admin.example.test");
   assert.match(apiHeaders?.get("x-auray-client-id") ?? "", /^[A-Za-z0-9_-]{43}$/);
   assert.notEqual(apiHeaders?.get("x-auray-client-id"), "203.0.113.12");
+  assert.notEqual(apiHeaders?.get("x-auray-client-id"), "browser-selected-identity");
+  assert.equal(apiHeaders?.get("x-forwarded-for"), null);
   assert.equal(apiHeaders?.get("cookie"), null);
   const cookies = result.headers.getSetCookie();
   assert.ok(cookies.some((value) => value.startsWith(`${adminCookieNames.challenge}=${challengeToken};`) && value.includes("HttpOnly") && value.includes("Path=/") && value.includes("SameSite=Strict")));
@@ -144,6 +168,24 @@ test("same-origin validation and trusted client identity fail closed", async () 
   const clientResult = await loginRoute(noClient, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
   assert.equal(clientResult.status, 503);
   assert.equal(calls, 0);
+
+  const forgedAddress = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { origin: "https://admin.example.test", "content-type": "application/json", "x-auray-client-address": "198.51.100.27", "x-auray-client-address-signature": createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${"203.0.113.12"}`).digest("base64url") },
+    body: JSON.stringify({ email: "owner@example.test", password: "a long test password" }),
+  });
+  const forgedResult = await loginRoute(forgedAddress, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  assert.equal(forgedResult.status, 503);
+  assert.equal(calls, 0);
+
+  const unsignedAddress = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: { origin: "https://admin.example.test", "content-type": "application/json", "x-auray-client-address": "203.0.113.12" },
+    body: JSON.stringify({ email: "owner@example.test", password: "a long test password" }),
+  });
+  const unsignedResult = await loginRoute(unsignedAddress, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  assert.equal(unsignedResult.status, 503);
+  assert.equal(calls, 0);
 });
 
 test("failed logout preserves credentials for retry, while successful logout clears them", async () => {
@@ -168,6 +210,53 @@ test("expired owner sessions clear the browser credentials and never cache sessi
   assert.equal(result.headers.get("referrer-policy"), "no-referrer");
   assert.equal(result.headers.getSetCookie().length, 4);
   assert.ok(result.headers.getSetCookie().every((value) => value.includes("Max-Age=0") && value.includes("HttpOnly") || value.startsWith(`${adminCookieNames.csrf}=`) && value.includes("Max-Age=0")));
+});
+
+test("login, MFA, wrapped Nest session response and protected layout complete one authenticated flow", async () => {
+  const challenge = token();
+  const challengeCsrf = token();
+  const session = token();
+  const sessionCsrf = token();
+  const email = "owner@example.test";
+  const login = await loginRoute(request("/api/admin/auth/login", { email, password: "a long test password" }), {
+    ...dependencies,
+    fetcher: async () => response({ challengeToken: challenge, challengeCsrfToken: challengeCsrf, expiresInSeconds: 300, nextStep: "verify" }),
+  });
+  assert.equal(login.status, 200);
+  assert.deepEqual(await login.json(), { nextStep: "verify", expiresInSeconds: 300 });
+
+  const loginCookies = login.headers.getSetCookie();
+  const challengeCookie = loginCookies.find((value) => value.startsWith(`${adminCookieNames.challenge}=`))!.split(";", 1)[0]!;
+  const challengeCsrfCookie = loginCookies.find((value) => value.startsWith(`${adminCookieNames.csrf}=`))!.split(";", 1)[0]!;
+  const mfa = await verifyMfaRoute(request("/api/admin/auth/mfa/verify", { code: "123456" }, `${challengeCookie}; ${challengeCsrfCookie}`, challengeCsrf), {
+    ...dependencies,
+    fetcher: async (_input, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { code: "123456", challengeToken: challenge });
+      return response({ sessionToken: session, csrfToken: sessionCsrf, idleTimeoutSeconds: 43_200 });
+    },
+  });
+  assert.equal(mfa.status, 200);
+  const sessionCookie = mfa.headers.getSetCookie().find((value) => value.startsWith(`${adminCookieNames.session}=`))!.split(";", 1)[0]!;
+  const sessionRequest = new Request("https://admin.example.test/api/admin/auth/session", { headers: { cookie: sessionCookie } });
+  const checked = await sessionRoute(sessionRequest, {
+    ...dependencies,
+    fetcher: async (input, init) => {
+      assert.equal(String(input), "https://api.example.test/v1/admin/auth/session");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${session}`);
+      return response({ data: { ownerId: 1, email } });
+    },
+  });
+  const checkedPayload = await checked.json();
+  assert.deepEqual(checkedPayload, { data: { ownerId: 1, email } });
+  const owner = parseOwnerSessionPayload(checkedPayload);
+  assert.deepEqual(owner, { ownerId: 1, email });
+  assert.ok(checked.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
+
+  const content = "protected catalogue page";
+  let sessionChecked = false;
+  const rendered = await authorizeOwnerContent(content, async () => { sessionChecked = true; return owner; }, () => { throw new Error("Protected route rejected an authenticated owner."); }, "production");
+  assert.equal(sessionChecked, true);
+  assert.equal(rendered, content);
 });
 
 test("recovery keeps the grant HttpOnly and does not accept a browser-selected credential", async () => {
@@ -221,6 +310,7 @@ test("catalogue stock BFF accepts a stock-only update and forwards the authentic
   assert.deepEqual(upstreamBody, { onHand: 4 });
   assert.equal(upstreamHeaders?.get("authorization"), `Bearer ${session}`);
   assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
+  assert.ok(result.headers.getSetCookie().some((value) => value.startsWith(`${adminCookieNames.session}=${session};`) && value.includes("Max-Age=43200") && value.includes("HttpOnly")));
 
   let invalidCalls = 0;
   const invalid = await variantByIdRoute(request(`/api/admin/catalog/variants/${variantId}`, { onHand: 4, available: 99 }, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"), { params: Promise.resolve({ id: variantId }) }, {

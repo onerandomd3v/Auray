@@ -1,11 +1,11 @@
 "use client";
 
 import Image from "next/image";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, Feedback } from "../components/feedback";
 import { Button } from "../components/button";
 import { TextField } from "../components/form-field";
-import { adminFetch } from "../client/admin-fetch";
+import { AdminHttpError, adminFetch } from "../client/admin-fetch";
 
 type AuthStep = "password" | "verify" | "recovery" | "recover-enroll" | "codes";
 type Challenge = Readonly<{ nextStep: "enroll" | "verify" | "recovery"; provisioningUri?: string; totpSecret?: string }>;
@@ -22,8 +22,8 @@ async function responseData<T>(response: Response): Promise<T> {
   return payload as T;
 }
 
-export function AdminSignIn() {
-  const [step, setStep] = useState<AuthStep>("password");
+export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boolean }) {
+  const [step, setStep] = useState<AuthStep>(resumeRecovery ? "recover-enroll" : "password");
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [enrollment, setEnrollment] = useState<RecoveryEnrollment | null>(null);
   const [email, setEmail] = useState("");
@@ -33,9 +33,40 @@ export function AdminSignIn() {
   const [recoveryCodes, setRecoveryCodes] = useState<readonly string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [recoveryGrantReady, setRecoveryGrantReady] = useState(resumeRecovery);
+  const submissionLock = useRef(false);
+
+  function beginSubmission(): boolean {
+    if (submissionLock.current) return false;
+    submissionLock.current = true;
+    setBusy(true);
+    setError("");
+    return true;
+  }
+
+  function endSubmission() {
+    submissionLock.current = false;
+    setBusy(false);
+  }
+
+  function restartSignIn(message?: string) {
+    setChallenge(null);
+    setEnrollment(null);
+    setRecoveryGrantReady(false);
+    setProof("");
+    setPassword("");
+    setPasswordSetup("");
+    setRecoveryCodes([]);
+    setStep("password");
+    setError(message ?? "");
+  }
+
+  function isChallengeFailure(reason: unknown): boolean {
+    return reason instanceof AdminHttpError && reason.status === 401;
+  }
 
   async function beginSignIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); if (!beginSubmission()) return;
     try {
       const response = await fetch("/api/admin/auth/login", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", cache: "no-store", body: JSON.stringify({ email, password }) });
       const result = await responseData<Challenge>(response);
@@ -44,39 +75,71 @@ export function AdminSignIn() {
       setStep(result.nextStep === "recovery" ? "recovery" : "verify");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Sign-in could not be completed. Try again.");
-    } finally { setBusy(false); }
+    } finally { endSubmission(); }
   }
 
   async function completeTotp(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); if (!beginSubmission()) return;
     try {
       const result = await adminFetch<{ recoveryCodes?: string[] }>("/api/admin/auth/mfa/verify", { method: "POST", body: JSON.stringify({ code: proof }) });
       if (result.recoveryCodes?.length) { setRecoveryCodes(result.recoveryCodes); setStep("codes"); }
       else window.location.replace("/");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "The authenticator code could not be verified."); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (isChallengeFailure(reason)) restartSignIn("This authenticator challenge expired or could not be verified. Sign in again to get a fresh challenge.");
+      else setError(reason instanceof Error ? reason.message : "The authenticator code could not be verified.");
+    } finally { endSubmission(); }
   }
 
   async function beginRecovery(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); if (!beginSubmission()) return;
     try {
       await adminFetch("/api/admin/auth/mfa/recovery", { method: "POST", body: JSON.stringify({ recoveryCode: proof }) });
+      setRecoveryGrantReady(true);
+      setProof("");
+      setStep("recover-enroll");
+      await fetchRecoveryEnrollment();
+    } catch (reason) {
+      if (isChallengeFailure(reason)) restartSignIn("The challenge expired or that recovery code is no longer available. Sign in again and use another unused recovery code.");
+      else setError(reason instanceof Error ? reason.message : "Recovery could not be started.");
+    } finally { endSubmission(); }
+  }
+
+  async function fetchRecoveryEnrollment() {
+    try {
       const data = await adminFetch<RecoveryEnrollment>("/api/admin/auth/mfa/recovery-enrollment", { method: "POST" });
-      setEnrollment(data); setProof(""); setStep("recover-enroll");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Recovery could not be started."); }
-    finally { setBusy(false); }
+      setEnrollment(data);
+      setError("");
+    } catch (reason) {
+      if (isChallengeFailure(reason) || reason instanceof AdminHttpError && reason.status === 403) {
+        restartSignIn("Recovery setup expired or could not be verified. Sign in again and use another unused recovery code to restart.");
+      } else {
+        setError(reason instanceof Error ? reason.message : "Recovery setup could not be loaded. Retry to resume setup.");
+      }
+    }
+  }
+
+  async function resumeRecoveryEnrollment() {
+    if (!recoveryGrantReady || !beginSubmission()) return;
+    try { await fetchRecoveryEnrollment(); }
+    finally { endSubmission(); }
   }
 
   async function finishRecovery(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); if (!beginSubmission()) return;
     try {
       const body: { code: string; password?: string } = { code: proof };
       if (enrollment?.requiresPasswordSetup) body.password = passwordSetup;
       const result = await adminFetch<{ recoveryCodes: string[] }>("/api/admin/auth/mfa/recovery-enrollment/confirm", { method: "POST", body: JSON.stringify(body) });
       setRecoveryCodes(result.recoveryCodes); setStep("codes");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Authenticator recovery could not be completed."); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (isChallengeFailure(reason)) restartSignIn("Recovery enrollment expired or was rejected. Sign in again and use another unused recovery code to restart.");
+      else setError(reason instanceof Error ? reason.message : "Authenticator recovery could not be completed.");
+    } finally { endSubmission(); }
   }
+
+  useEffect(() => {
+    if (resumeRecovery) void resumeRecoveryEnrollment();
+  }, [resumeRecovery]);
 
   function finishAndContinue() { window.location.replace("/"); }
 
@@ -103,21 +166,27 @@ export function AdminSignIn() {
           <Button type="submit" disabled={busy || proof.length !== 6}>{busy ? "Verifying…" : challenge?.nextStep === "enroll" ? "Enable authenticator" : "Sign in"}</Button>
         </form>
         {challenge?.nextStep === "verify" && <Button variant="quiet" disabled={busy} onClick={() => { setProof(""); setError(""); setStep("recovery"); }}>Use a recovery code</Button>}
+        <Button variant="quiet" disabled={busy} onClick={() => restartSignIn()}>Start sign in over</Button>
       </div>}
 
       {step === "recovery" && <form className="grid gap-4" onSubmit={(event) => void beginRecovery(event)}>
         <p className="m-0 text-small text-text-muted">Enter one unused recovery code. Auray will require a new authenticator before restoring access.</p>
         <TextField id="admin-recovery-code" label="Recovery code" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.trim().slice(0, 22))} required minLength={22} maxLength={22} />
         <Button type="submit" disabled={busy || proof.length !== 22}>{busy ? "Starting recovery…" : "Continue recovery"}</Button>
+        <Button type="button" variant="quiet" disabled={busy} onClick={() => restartSignIn()}>Start sign in over</Button>
       </form>}
 
-      {step === "recover-enroll" && enrollment && <div className="grid gap-5">
-        <Feedback title="Register a replacement authenticator">Add Auray using the provisioning link or enter this setup key manually: <strong className="break-all">{enrollment.totpSecret}</strong><br /><a className="mt-2 inline-block underline underline-offset-4" href={enrollment.provisioningUri}>Open authenticator app</a></Feedback>
-        {enrollment.requiresPasswordSetup && <TextField id="admin-new-password" label="New owner password" type="password" autoComplete="new-password" value={passwordSetup} onChange={(event) => setPasswordSetup(event.target.value)} required minLength={12} maxLength={256} />}
-        <form className="grid gap-4" onSubmit={(event) => void finishRecovery(event)}>
-          <TextField id="admin-new-totp" label="Six-digit code from the new authenticator" inputMode="numeric" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
-          <Button type="submit" disabled={busy || proof.length !== 6 || enrollment.requiresPasswordSetup && passwordSetup.length < 12}>{busy ? "Finishing recovery…" : "Confirm new authenticator"}</Button>
-        </form>
+      {step === "recover-enroll" && <div className="grid gap-5">
+        {enrollment ? <>
+          <Feedback title="Register a replacement authenticator">Add Auray using the provisioning link or enter this setup key manually: <strong className="break-all">{enrollment.totpSecret}</strong><br /><a className="mt-2 inline-block underline underline-offset-4" href={enrollment.provisioningUri}>Open authenticator app</a></Feedback>
+          {enrollment.requiresPasswordSetup && <TextField id="admin-new-password" label="New owner password" type="password" autoComplete="new-password" value={passwordSetup} onChange={(event) => setPasswordSetup(event.target.value)} required minLength={12} maxLength={256} />}
+          <form className="grid gap-4" onSubmit={(event) => void finishRecovery(event)}>
+            <TextField id="admin-new-totp" label="Six-digit code from the new authenticator" inputMode="numeric" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
+            <Button type="submit" disabled={busy || proof.length !== 6 || enrollment.requiresPasswordSetup && passwordSetup.length < 12}>{busy ? "Finishing recovery…" : "Confirm new authenticator"}</Button>
+          </form>
+        </> : <Feedback title="Resume authenticator setup">Your recovery code has been accepted. Your recovery grant is private and can be resumed while it remains valid.</Feedback>}
+        {!enrollment && <Button type="button" variant="secondary" disabled={busy} onClick={() => void resumeRecoveryEnrollment()}>{busy ? "Loading setup…" : "Retry setup"}</Button>}
+        <Button type="button" variant="quiet" disabled={busy} onClick={() => restartSignIn("To restart recovery, sign in again and use a different unused recovery code.")}>Start sign in over</Button>
       </div>}
 
       {step === "codes" && <div className="grid gap-4">

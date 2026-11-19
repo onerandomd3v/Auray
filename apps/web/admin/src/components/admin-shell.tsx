@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "./button";
 import { SignOutControl } from "../auth/sign-out-control";
+import { AdminSessionRefresh } from "../auth/admin-session-refresh";
 
 const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
@@ -19,7 +20,7 @@ const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
 
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/";
-  return <AdminShellView pathname={pathname}>{children}</AdminShellView>;
+  return <><AdminSessionRefresh pathname={pathname} /><AdminShellView pathname={pathname}>{children}</AdminShellView></>;
 }
 
 /** The layout view is exported so its responsive keyboard behavior can be tested without a Next router. */

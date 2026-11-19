@@ -2,8 +2,9 @@ import "server-only";
 import { cookies } from "next/headers";
 import { adminCookieNames } from "./admin-bff";
 import { sessionRoute } from "./admin-auth-routes";
+import { parseOwnerSessionPayload, type OwnerSession } from "./admin-session-contract";
 
-export type OwnerSession = Readonly<{ ownerId: 1; email: string }>;
+export type { OwnerSession } from "./admin-session-contract";
 
 export async function getAdminSession(): Promise<OwnerSession | null> {
   const jar = await cookies();
@@ -18,12 +19,7 @@ export async function getAdminSession(): Promise<OwnerSession | null> {
   try {
     const response = await sessionRoute(request);
     if (!response.ok) return null;
-    const payload: unknown = await response.json();
-    if (typeof payload !== "object" || payload === null) return null;
-    const data = (payload as Record<string, unknown>).data;
-    if (typeof data !== "object" || data === null) return null;
-    const owner = data as Record<string, unknown>;
-    return owner.ownerId === 1 && typeof owner.email === "string" ? { ownerId: 1, email: owner.email } : null;
+    return parseOwnerSessionPayload(await response.json());
   } catch {
     return null;
   }

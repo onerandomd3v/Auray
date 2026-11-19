@@ -8,6 +8,7 @@ import {
   isAdminApiResult,
   onlyKeys,
   readJsonObject,
+  refreshAdminSessionCookie,
   type AdminBffDependencies,
 } from "./admin-bff";
 
@@ -52,14 +53,15 @@ async function finishOwnerAuthentication(
 ): Promise<Response> {
   if (result.status < 200 || result.status >= 300) return adminJson(result.payload, result.status);
   const data = dataRecord(result.payload);
-  if (!data || !opaqueToken(data.sessionToken) || !opaqueToken(data.csrfToken))
+  if (!data || !opaqueToken(data.sessionToken) || !opaqueToken(data.csrfToken) ||
+      !Number.isSafeInteger(data.idleTimeoutSeconds) || Number(data.idleTimeoutSeconds) < 1 || Number(data.idleTimeoutSeconds) > 86_400)
     return adminError(502, "OWNER_RESPONSE_INVALID", "The sign-in response could not be verified.");
   const recoveryCodes = Array.isArray(data.recoveryCodes) && data.recoveryCodes.every((value) => typeof value === "string") ? data.recoveryCodes : undefined;
   return appendAdminCookies(adminJson({
     ...(recoveryCodes ? { recoveryCodes } : {}),
-    ...(typeof data.idleTimeoutSeconds === "number" ? { idleTimeoutSeconds: data.idleTimeoutSeconds } : {}),
+    idleTimeoutSeconds: data.idleTimeoutSeconds,
   }), [
-    { name: "session", value: data.sessionToken, maxAge: typeof data.idleTimeoutSeconds === "number" ? data.idleTimeoutSeconds : 43_200 },
+    { name: "session", value: data.sessionToken, maxAge: data.idleTimeoutSeconds as number },
     { name: "challenge", value: null },
     { name: "recovery", value: null },
     { name: "csrf", value: data.csrfToken },
@@ -72,7 +74,7 @@ export async function verifyMfaRoute(request: Request, dependencies: AdminBffDep
   if (!onlyKeys(parsed, ["code"]) || typeof parsed.code !== "string" || !/^\d{6}$/.test(parsed.code))
     return adminError(400, "MFA_CODE_INVALID", "Enter the six-digit code from your authenticator.");
   const result = await callAdminApi(request, "/v1/admin/auth/mfa/verify", "POST", "challenge", { code: parsed.code }, dependencies);
-  if (!isAdminApiResult(result)) return result;
+  if (!isAdminApiResult(result)) return result.status === 401 ? clearAdminCookies(result) : result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
   return finishOwnerAuthentication(result);
 }
@@ -83,7 +85,7 @@ export async function recoverMfaRoute(request: Request, dependencies: AdminBffDe
   if (!onlyKeys(parsed, ["recoveryCode"]) || typeof parsed.recoveryCode !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(parsed.recoveryCode))
     return adminError(400, "RECOVERY_CODE_INVALID", "Enter an unused recovery code.");
   const result = await callAdminApi(request, "/v1/admin/auth/mfa/recovery", "POST", "challenge", { recoveryCode: parsed.recoveryCode }, dependencies);
-  if (!isAdminApiResult(result)) return result;
+  if (!isAdminApiResult(result)) return result.status === 401 ? clearAdminCookies(result) : result;
   if (result.status < 200 || result.status >= 300) {
     return result.status === 401 ? clearAdminCookies(adminJson(result.payload, result.status)) : adminJson(result.payload, result.status);
   }
@@ -101,7 +103,7 @@ export async function recoverMfaRoute(request: Request, dependencies: AdminBffDe
 export async function recoveryEnrollmentRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
   if (request.body !== null) return adminError(400, "REQUEST_INVALID");
   const result = await callAdminApi(request, "/v1/admin/auth/mfa/recovery-enrollment", "POST", "recovery", {}, dependencies);
-  if (!isAdminApiResult(result)) return result;
+  if (!isAdminApiResult(result)) return result.status === 401 ? clearAdminCookies(result) : result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
   return adminJson(result.payload, result.status);
 }
@@ -115,7 +117,7 @@ export async function confirmRecoveryEnrollmentRoute(request: Request, dependenc
   const body: Record<string, unknown> = { code: parsed.code };
   if (parsed.password !== undefined) body.password = parsed.password;
   const result = await callAdminApi(request, "/v1/admin/auth/mfa/recovery-enrollment/confirm", "POST", "recovery", body, dependencies);
-  if (!isAdminApiResult(result)) return result;
+  if (!isAdminApiResult(result)) return result.status === 401 ? clearAdminCookies(result) : result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
   return finishOwnerAuthentication(result);
 }
@@ -129,7 +131,7 @@ export async function rotateRecoveryCodesRoute(request: Request, dependencies: A
   if (!isAdminApiResult(result)) return result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
   const data = dataRecord(result.payload);
-  return adminJson(data && Array.isArray(data.recoveryCodes) ? { recoveryCodes: data.recoveryCodes } : result.payload, result.status);
+  return refreshAdminSessionCookie(adminJson(data && Array.isArray(data.recoveryCodes) ? { recoveryCodes: data.recoveryCodes } : result.payload, result.status), request, result.status);
 }
 
 export async function sessionRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
@@ -137,7 +139,7 @@ export async function sessionRoute(request: Request, dependencies: AdminBffDepen
   const result = await callAdminApi(request, "/v1/admin/auth/session", "GET", "session", undefined, dependencies);
   if (!isAdminApiResult(result)) return result;
   if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
-  return adminJson(apiPayloadData(result.payload), result.status);
+  return refreshAdminSessionCookie(adminJson(result.payload, result.status), request, result.status);
 }
 
 export async function logoutRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
