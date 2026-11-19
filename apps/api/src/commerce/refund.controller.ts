@@ -13,6 +13,9 @@ class CreateRefundDto {
   @IsString() @Matches(/^[A-Za-z0-9_-]{16,160}$/)
   idempotencyKey!: string;
 
+  @ValidateIf((_object, value) => value !== undefined) @IsString() @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
+  retryOfRefundId?: string;
+
   @IsBoolean()
   confirmed!: boolean;
 
@@ -30,6 +33,12 @@ export class RefundController {
   async review(@Query("cursor") cursor?: string) {
     if (cursor !== undefined && (typeof cursor !== "string" || cursor.length > 160)) throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
     return { data: await this.refunds.listReviewPayments(cursor) };
+  }
+
+  @Get("review/:paymentAttemptId/history")
+  async history(@Param("paymentAttemptId") paymentAttemptId: string, @Query("cursor") cursor?: string) {
+    if (cursor !== undefined && (typeof cursor !== "string" || cursor.length > 80)) throw new BadRequestException({ code: "REFUND_AUDIT_CURSOR_INVALID" });
+    return { data: await this.refunds.listReviewHistory(paymentAttemptId, cursor) };
   }
 
   @Post()

@@ -14,5 +14,5 @@ export const mockOrders: OrderRecord[] = [
 export const mockRefundPayments: RefundPaymentReview[] = [{
   paymentAttemptId: "4f19eb47-e960-4af2-8928-6fd2f26b92fd", orderReference: "ARY-2026-00481",
   createdAt: "2026-11-17T10:30:00.000Z", paymentStatus: "succeeded", amountKobo: "2500000",
-  eligible: true, maxRefundAmountKobo: "2500000", currency: "NGN", refund: null, auditHistory: [],
+  eligible: true, canRetry: false, maxRefundAmountKobo: "2500000", currency: "NGN", refund: null,
 }];

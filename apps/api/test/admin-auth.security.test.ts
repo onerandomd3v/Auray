@@ -283,6 +283,13 @@ test("admin authentication routes require the BFF key and a session; auth respon
     },
   });
   assert.equal(unauthenticatedRefundReview.status, 401, "refund eligibility and event history are owner-only even with valid BFF transport credentials");
+  const unauthenticatedRefundAudit = await fetch(`${base}/v1/admin/refunds/review/${randomUUID()}/history`, {
+    headers: {
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    },
+  });
+  assert.equal(unauthenticatedRefundAudit.status, 401, "payment-scoped audit history remains owner-only even with valid BFF transport credentials");
 
   const validKeyButNoSession = await fetch(`${base}/v1/admin/auth/session`, {
     headers: {

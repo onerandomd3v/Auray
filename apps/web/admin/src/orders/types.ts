@@ -29,12 +29,14 @@ export type RefundPaymentReview = Readonly<{
   paymentStatus: string;
   amountKobo: string;
   eligible: boolean;
+  canRetry: boolean;
   maxRefundAmountKobo: string;
   currency: string;
   refund?: Readonly<{ id: string; amountKobo: string; currency: string; status: string; requestedAt: string }> | null;
-  auditHistory: readonly Readonly<{ id: string; at: string; status: string; eventType: string }>[];
 }>;
 export type RefundReviewPageData = Readonly<{ data: readonly RefundPaymentReview[]; nextCursor: string | null }>;
+export type RefundAuditEvent = Readonly<{ id: string; refundRequestId: string; at: string; status: string; eventType: string }>;
+export type RefundAuditPage = Readonly<{ data: readonly RefundAuditEvent[]; nextCursor: string | null }>;
 
 export type OrderRecord = Readonly<{
   orderReference: string;

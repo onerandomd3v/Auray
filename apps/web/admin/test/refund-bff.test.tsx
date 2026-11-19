@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, isAllowedAdminApiPath } from "../src/server/admin-bff";
-import { createRefundRoute, refundByIdRoute, reconcileRefundRoute, reviewRefundsRoute } from "../src/server/refund-routes";
+import { createRefundRoute, refundAuditRoute, refundByIdRoute, reconcileRefundRoute, reviewRefundsRoute } from "../src/server/refund-routes";
 
 const token = () => randomBytes(32).toString("base64url");
 const key = token();
@@ -28,9 +28,10 @@ function request(path: string, body: unknown, method = "POST") {
 }
 
 test("refund BFF allowlist exposes only existing COD-408 refund operations", () => {
-  const cursor = Buffer.from("2026-11-19T10:00:00.000Z|4f19eb47-e960-4af2-8928-6fd2f26b92fd").toString("base64url");
+  const cursor = Buffer.from(paymentAttemptId).toString("base64url");
   assert.equal(isAllowedAdminApiPath("/v1/admin/refunds/review"), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/refunds/review?cursor=${cursor}`), true);
+  assert.equal(isAllowedAdminApiPath(`/v1/admin/refunds/review/${paymentAttemptId}/history?cursor=${cursor}`), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/refunds/review?cursor=a&url=x"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/refunds"), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/refunds/${refundId}`), true);
@@ -41,7 +42,7 @@ test("refund BFF allowlist exposes only existing COD-408 refund operations", () 
 });
 
 test("refund review list forwards only a validated opaque cursor through the owner session", async () => {
-  const cursor = Buffer.from("2026-11-19T10:00:00.000Z|4f19eb47-e960-4af2-8928-6fd2f26b92fd").toString("base64url");
+  const cursor = Buffer.from(paymentAttemptId).toString("base64url");
   let forwardedUrl = "";
   const response = await reviewRefundsRoute(request(`/api/admin/refunds/review?cursor=${cursor}`, {}, "GET"), {
     ...dependencies,
@@ -56,6 +57,20 @@ test("refund review list forwards only a validated opaque cursor through the own
   assert.equal(invalid.status, 400);
 });
 
+test("refund audit BFF binds the route to one payment attempt and forwards only one bounded cursor", async () => {
+  const cursor = Buffer.from("4f19eb47-e960-4af2-8928-6fd2f26b92fd").toString("base64url");
+  let forwarded = "";
+  const context = { params: Promise.resolve({ paymentAttemptId }) };
+  const response = await refundAuditRoute(request(`/api/admin/refunds/review/${paymentAttemptId}/history?cursor=${cursor}`, {}, "GET"), context, {
+    ...dependencies,
+    fetcher: async (input) => { forwarded = String(input); return new Response(JSON.stringify({ data: { data: [], nextCursor: null } }), { status: 200 }); },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(forwarded, `https://api.example.test/v1/admin/refunds/review/${paymentAttemptId}/history?cursor=${cursor}`);
+  const duplicate = await refundAuditRoute(request(`/api/admin/refunds/review/${paymentAttemptId}/history?cursor=${cursor}&cursor=${cursor}`, {}, "GET"), context, dependencies);
+  assert.equal(duplicate.status, 400);
+});
+
 test("refund BFF rejects missing explicit confirmation and malformed values before forwarding", async () => {
   let calls = 0;
   const response = await createRefundRoute(request("/api/admin/refunds", { paymentAttemptId, amountKobo: "2500000", idempotencyKey: token(), confirmed: false }), {
@@ -66,7 +81,7 @@ test("refund BFF rejects missing explicit confirmation and malformed values befo
 });
 
 test("refund create forwards only confirmed COD-408 fields through the authenticated BFF", async () => {
-  const body = { paymentAttemptId, amountKobo: "2500000", idempotencyKey: token(), confirmed: true, reason: "Owner approved" };
+  const body = { paymentAttemptId, amountKobo: "2500000", idempotencyKey: token(), confirmed: true, reason: "Owner approved", retryOfRefundId: refundId };
   let forwardedUrl = "";
   let forwardedBody = "";
   let forwardedAuthorization = "";

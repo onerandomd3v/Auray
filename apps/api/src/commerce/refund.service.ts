@@ -22,6 +22,7 @@ interface CreateRefundInput {
   paymentAttemptId: string;
   amountKobo: string;
   idempotencyKey: string;
+  retryOfRefundId?: string;
   reason?: string;
   confirmed: boolean;
   adminId: number;
@@ -35,10 +36,14 @@ export type RefundReviewPayment = Readonly<{
   maxRefundAmountKobo: string;
   currency: string;
   eligible: boolean;
+  canRetry: boolean;
   refund: Readonly<{ id: string; amountKobo: string; currency: string; status: RefundStatus; requestedAt: Date }> | null;
-  auditHistory: readonly Readonly<{ id: string; eventType: string; status: RefundStatus; at: Date }>[];
 }>;
 export type RefundReviewPage = Readonly<{ data: readonly RefundReviewPayment[]; nextCursor: string | null }>;
+export type RefundAuditPage = Readonly<{
+  data: readonly Readonly<{ id: string; refundRequestId: string; eventType: string; status: RefundStatus; at: Date }>[];
+  nextCursor: string | null;
+}>;
 interface RefundRecord {
   requestId: string;
   paymentAttemptId: string;
@@ -94,7 +99,13 @@ export class RefundService {
     if (input.reason !== undefined && (typeof input.reason !== "string" || input.reason.length < 1 || input.reason.length > 500)) {
       throw new BadRequestException({ code: "REFUND_REASON_INVALID" });
     }
-    const requestHash = sha256(JSON.stringify({ paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null }));
+    if (input.retryOfRefundId !== undefined && !UUID_PATTERN.test(input.retryOfRefundId)) {
+      throw new BadRequestException({ code: "REFUND_RETRY_REFERENCE_INVALID" });
+    }
+    const requestIntent = { paymentAttemptId, amountKobo: amountKobo.toString(), reason: input.reason ?? null };
+    const requestHash = sha256(JSON.stringify(input.retryOfRefundId === undefined
+      ? requestIntent
+      : { ...requestIntent, retryOfRefundId: input.retryOfRefundId.toLowerCase() }));
     const intent = await this.transaction(async (client) => {
       await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [input.idempotencyKey]);
       const prior = await this.findByIdempotencyKey(client, input.idempotencyKey, true);
@@ -128,6 +139,17 @@ export class RefundService {
       if (priorAfterPaymentLock) return this.assertSameIntent(priorAfterPaymentLock, requestHash);
       assertStoredEligibility(payment, amountKobo);
 
+      const latest = (await client.query<{ id: string; status: RefundStatus }>(
+        `select id,status from refund_requests where payment_attempt_id=$1 order by requested_at desc,id desc limit 1 for update`, [payment.id],
+      )).rows[0];
+      if (latest && ["failed", "cancelled"].includes(latest.status)) {
+        if (input.retryOfRefundId?.toLowerCase() !== latest.id) {
+          throw new ConflictException({ code: "REFUND_RETRY_CONFIRMATION_REQUIRED" });
+        }
+      } else if (input.retryOfRefundId !== undefined) {
+        throw new ConflictException({ code: "REFUND_RETRY_NOT_ALLOWED" });
+      }
+
       const existingActive = (await client.query<{ id: string }>(
         `select id from refund_requests where payment_attempt_id=$1 and status=any($2::text[]) for update`,
         [payment.id, [...ACTIVE_REFUND_STATUSES]],
@@ -160,6 +182,7 @@ export class RefundService {
       );
       await this.appendRefundEvent(client, requestId, attemptId, "refund.requested", "requested", {
         paymentAttemptId: payment.id, chargeId: payment.providerReference, amountKobo: amountKobo.toString(), currency: "NGN",
+        ...(input.retryOfRefundId ? { retryOfRefundId: input.retryOfRefundId.toLowerCase() } : {}),
       });
       await client.query(
         `insert into audit_events (actor_admin_id,action,entity_type,entity_id,details)
@@ -180,6 +203,10 @@ export class RefundService {
   /** Lists recent Bachs payment attempts and refund evidence for the authenticated owner review screen. */
   async listReviewPayments(cursor?: string): Promise<RefundReviewPage> {
     const before = decodeReviewCursor(cursor);
+    if (before) {
+      const anchor = await this.poolOrThrow().query("select 1 from payment_attempts where id=$1", [before]);
+      if (anchor.rowCount !== 1) throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
+    }
     const rows = (await this.poolOrThrow().query<{
       paymentAttemptId: string; orderReference: string; createdAt: Date; paymentStatus: string; provider: string;
       orderCurrency: string; amountKobo: string; providerCurrency: string | null; providerAmountPaid: string | null;
@@ -203,26 +230,12 @@ export class RefundService {
          from refund_requests rr where rr.payment_attempt_id=pa.id order by rr.requested_at desc,rr.id desc limit 1
        ) latest on true
        where (pa.status in ('succeeded','on_hold') or latest.id is not null)
-         and ($2::timestamptz is null or (pa.created_at,pa.id)<($2::timestamptz,$3::uuid))
+         and ($2::uuid is null or (pa.created_at,pa.id)<(select anchor.created_at,anchor.id from payment_attempts anchor where anchor.id=$2))
        order by pa.created_at desc,pa.id desc limit 101`,
-      [[...ACTIVE_REFUND_STATUSES], before?.createdAt ?? null, before?.paymentAttemptId ?? null],
+      [[...ACTIVE_REFUND_STATUSES], before],
     )).rows;
     const hasMore = rows.length > 100;
     const pageRows = rows.slice(0, 100);
-    const paymentIds = pageRows.map((row) => row.paymentAttemptId);
-    const auditRows = paymentIds.length
-      ? (await this.poolOrThrow().query<{ paymentAttemptId: string; id: string; eventType: string; status: RefundStatus; at: Date }>(
-        `select rr.payment_attempt_id as "paymentAttemptId",re.id::text as id,re.event_type as "eventType",re.status,re.recorded_at as at
-         from refund_events re join refund_requests rr on rr.id=re.refund_request_id
-         where rr.payment_attempt_id=any($1::uuid[]) order by rr.payment_attempt_id,re.recorded_at,re.id`, [paymentIds],
-      )).rows
-      : [];
-    const historyByPayment = new Map<string, Array<{ id: string; eventType: string; status: RefundStatus; at: Date }>>();
-    for (const event of auditRows) {
-      const history = historyByPayment.get(event.paymentAttemptId) ?? [];
-      history.push({ id: event.id, eventType: event.eventType, status: event.status, at: event.at });
-      historyByPayment.set(event.paymentAttemptId, history);
-    }
     const data = pageRows.map((payment): RefundReviewPayment => {
       const storedEligible = isStoredRefundEligible(payment);
       const eligible = storedEligible && !payment.activeRefundExists;
@@ -235,12 +248,40 @@ export class RefundService {
         paymentAttemptId: payment.paymentAttemptId, orderReference: payment.orderReference, createdAt: payment.createdAt,
         paymentStatus: payment.paymentStatus, amountKobo: payment.amountKobo, maxRefundAmountKobo: maximum,
         currency: payment.orderCurrency, eligible,
+        canRetry: eligible && (payment.refundStatus === "failed" || payment.refundStatus === "cancelled"),
         refund: payment.refundId ? { id: payment.refundId, amountKobo: payment.refundAmountKobo!, currency: payment.refundCurrency!, status: payment.refundStatus!, requestedAt: payment.refundRequestedAt! } : null,
-        auditHistory: historyByPayment.get(payment.paymentAttemptId) ?? [],
       };
     });
     const last = hasMore ? pageRows.at(-1) : undefined;
-    return { data, nextCursor: last ? encodeReviewCursor(last.createdAt, last.paymentAttemptId) : null };
+    return { data, nextCursor: last ? encodeReviewCursor(last.paymentAttemptId) : null };
+  }
+
+  /** Returns one bounded audit page, with both the cursor anchor and event rows scoped to one payment attempt. */
+  async listReviewHistory(paymentAttemptId: string, cursor?: string): Promise<RefundAuditPage> {
+    const paymentId = paymentAttemptId.toLowerCase();
+    if (!UUID_PATTERN.test(paymentAttemptId)) throw new BadRequestException({ code: "REFUND_AUDIT_PAYMENT_INVALID" });
+    const beforeEventId = decodeUuidCursor(cursor, "REFUND_AUDIT_CURSOR_INVALID");
+    if (beforeEventId) {
+      const anchor = await this.poolOrThrow().query(
+        `select 1 from refund_events re join refund_requests rr on rr.id=re.refund_request_id
+         where re.id=$1 and rr.payment_attempt_id=$2`, [beforeEventId, paymentId],
+      );
+      if (anchor.rowCount !== 1) throw new BadRequestException({ code: "REFUND_AUDIT_CURSOR_INVALID" });
+    }
+    const rows = (await this.poolOrThrow().query<{ id: string; refundRequestId: string; eventType: string; status: RefundStatus; at: Date }>(
+      `select re.id::text as id,rr.id::text as "refundRequestId",re.event_type as "eventType",re.status,re.recorded_at as at
+       from refund_events re join refund_requests rr on rr.id=re.refund_request_id
+       where rr.payment_attempt_id=$1
+         and ($2::uuid is null or (re.recorded_at,re.id)<(
+           select anchor.recorded_at,anchor.id from refund_events anchor
+           join refund_requests anchor_request on anchor_request.id=anchor.refund_request_id
+           where anchor.id=$2 and anchor_request.payment_attempt_id=$1))
+       order by re.recorded_at desc,re.id desc limit 51`, [paymentId, beforeEventId],
+    )).rows;
+    const hasMore = rows.length > 50;
+    const data = rows.slice(0, 50);
+    const last = hasMore ? data.at(-1) : undefined;
+    return { data, nextCursor: last ? encodeReviewCursor(last.id) : null };
   }
 
   async get(requestId: string): Promise<Record<string, unknown>> {
@@ -249,25 +290,40 @@ export class RefundService {
       id: string; paymentAttemptId: string; amountKobo: string; currency: string; status: RefundStatus;
       requestedAt: Date; updatedAt: Date; providerReference: string | null; providerRefundId: string | null;
       providerAmount: string | null; providerCurrency: string | null; refundedAmount: string | null; failureCode: string | null;
+      paymentStatus: string; provider: string; orderCurrency: string; paymentAmountKobo: string; providerCurrencyPaid: string | null;
+      providerAmountPaid: string | null; providerPaymentMethod: string | null; providerRefundable: boolean | null;
+      providerChargeId: string | null; providerSessionId: string | null; confirmedAt: Date | null; productAmountKobo: string;
+      latestRefundId: string; hasActiveRefund: boolean;
     }>(
       `select rr.id,rr.payment_attempt_id as "paymentAttemptId",rr.amount_kobo::text as "amountKobo",rr.currency,rr.status,
               rr.requested_at as "requestedAt",rr.updated_at as "updatedAt",ra.provider_reference as "providerReference",
               ra.provider_refund_id as "providerRefundId",ra.provider_amount as "providerAmount",ra.provider_currency as "providerCurrency",
-              ra.refunded_amount as "refundedAmount",ra.failure_code as "failureCode"
-       from refund_requests rr join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1`, [requestId],
+              ra.refunded_amount as "refundedAmount",ra.failure_code as "failureCode",
+              pa.status as "paymentStatus",pa.provider,pa.order_currency as "orderCurrency",pa.amount_kobo::text as "paymentAmountKobo",
+              pa.provider_currency as "providerCurrencyPaid",pa.provider_amount_paid as "providerAmountPaid",
+              pa.provider_payment_method as "providerPaymentMethod",pa.provider_is_refundable as "providerRefundable",
+              pa.provider_reference as "providerChargeId",pa.provider_session_id as "providerSessionId",pa.confirmed_at as "confirmedAt",
+              o.product_total_kobo::text as "productAmountKobo",
+              (select latest.id from refund_requests latest where latest.payment_attempt_id=pa.id order by latest.requested_at desc,latest.id desc limit 1) as "latestRefundId",
+              exists(select 1 from refund_requests active where active.payment_attempt_id=pa.id and active.status=any($2::text[])) as "hasActiveRefund"
+       from refund_requests rr join refund_attempts ra on ra.refund_request_id=rr.id
+       join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id where rr.id=$1`, [requestId, [...ACTIVE_REFUND_STATUSES]],
     );
     const row = result.rows[0];
     if (!row) throw new NotFoundException({ code: "REFUND_NOT_FOUND" });
-    const audit = await this.poolOrThrow().query<{ id: string; eventType: string; status: RefundStatus; recordedAt: Date }>(
-      `select id::text as id,event_type as "eventType",status,recorded_at as "recordedAt"
-       from refund_events where refund_request_id=$1 order by recorded_at,id`, [requestId],
-    );
+    const canRetry = row.latestRefundId === row.id && !row.hasActiveRefund && ["failed", "cancelled"].includes(row.status) &&
+      isStoredRefundEligible({
+        paymentStatus: row.paymentStatus, provider: row.provider, orderCurrency: row.orderCurrency, amountKobo: row.paymentAmountKobo,
+        providerCurrency: row.providerCurrencyPaid, providerAmountPaid: row.providerAmountPaid, providerPaymentMethod: row.providerPaymentMethod,
+        providerRefundable: row.providerRefundable, providerReference: row.providerChargeId, providerSessionId: row.providerSessionId,
+        confirmedAt: row.confirmedAt, productAmountKobo: row.productAmountKobo,
+      });
     return { id: row.id, paymentAttemptId: row.paymentAttemptId, amountKobo: row.amountKobo, currency: row.currency,
       status: row.status, requestedAt: row.requestedAt, updatedAt: row.updatedAt,
       providerReference: row.providerReference, providerRefundId: row.providerRefundId,
       providerAmount: row.providerAmount, providerCurrency: row.providerCurrency, refundedAmount: row.refundedAmount,
       failureCode: row.failureCode,
-      auditHistory: audit.rows.map((event) => ({ id: event.id, eventType: event.eventType, status: event.status, at: event.recordedAt })) };
+      canRetry };
   }
 
   async reconcile(requestId: string, adminId: number | null): Promise<boolean> {
@@ -844,23 +900,23 @@ export class RefundService {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9_-]{16,160}$/;
 
-function decodeReviewCursor(cursor: string | undefined): { createdAt: Date; paymentAttemptId: string } | null {
+function decodeReviewCursor(cursor: string | undefined): string | null {
   if (cursor === undefined) return null;
-  if (cursor.length > 160 || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
-  let decoded: string;
-  try { decoded = Buffer.from(cursor, "base64url").toString("utf8"); }
-  catch { throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" }); }
-  const separator = decoded.lastIndexOf("|");
-  const createdAtText = decoded.slice(0, separator);
-  const paymentAttemptId = decoded.slice(separator + 1);
-  const createdAt = new Date(createdAtText);
-  if (separator < 1 || !Number.isFinite(createdAt.getTime()) || createdAt.toISOString() !== createdAtText || !UUID_PATTERN.test(paymentAttemptId))
-    throw new BadRequestException({ code: "REFUND_REVIEW_CURSOR_INVALID" });
-  return { createdAt, paymentAttemptId: paymentAttemptId.toLowerCase() };
+  return decodeUuidCursor(cursor, "REFUND_REVIEW_CURSOR_INVALID");
 }
 
-function encodeReviewCursor(createdAt: Date, paymentAttemptId: string): string {
-  return Buffer.from(`${createdAt.toISOString()}|${paymentAttemptId}`).toString("base64url");
+function decodeUuidCursor(cursor: string | undefined, code: string): string | null {
+  if (cursor === undefined) return null;
+  if (cursor.length > 80 || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new BadRequestException({ code });
+  let decoded: string;
+  try { decoded = Buffer.from(cursor, "base64url").toString("utf8"); }
+  catch { throw new BadRequestException({ code }); }
+  if (!UUID_PATTERN.test(decoded) || Buffer.from(decoded).toString("base64url") !== cursor) throw new BadRequestException({ code });
+  return decoded.toLowerCase();
+}
+
+function encodeReviewCursor(id: string): string {
+  return Buffer.from(id).toString("base64url");
 }
 
 function safePositiveKobo(value: string): bigint | null {

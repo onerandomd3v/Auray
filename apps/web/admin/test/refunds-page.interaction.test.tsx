@@ -7,7 +7,7 @@ import { BareShell, deferred, testing } from "./interaction-test-setup";
 const payment = {
   paymentAttemptId: "4f19eb47-e960-4af2-8928-6fd2f26b92fd", orderReference: "ARY-2026-00481",
   createdAt: "2026-11-17T10:30:00.000Z", paymentStatus: "succeeded", amountKobo: "2500000",
-  eligible: true, maxRefundAmountKobo: "2500000", currency: "NGN", refund: null, auditHistory: [],
+  eligible: true, canRetry: false, maxRefundAmountKobo: "2500000", currency: "NGN", refund: null,
 } as const;
 const refund: RefundRecord = { id: "ba049ef7-ac71-47a1-bd69-8a859db84f1e", paymentAttemptId: payment.paymentAttemptId, amountKobo: "2000000", currency: "NGN", status: "pending", requestedAt: "2026-11-19T10:00:00.000Z", updatedAt: "2026-11-19T10:00:00.000Z", failureCode: null };
 
@@ -23,6 +23,7 @@ test("refund review page exposes loading, retries failed reads, and appends the 
       if (cursor) return { data: [], nextCursor: null };
       return { data: [payment], nextCursor: "next-page-cursor" };
     },
+    async listRefundHistory() { return { data: [], nextCursor: null }; },
     async createRefund() { return refund; }, async getRefund() { return refund; }, async reconcileRefund() { return refund; },
   };
   testing.render(<RefundsPage adapter={adapter} Shell={BareShell} />);

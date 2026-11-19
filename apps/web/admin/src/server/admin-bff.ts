@@ -20,6 +20,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
   /^\/v1\/admin\/refunds(?:\/[0-9a-f-]{36}(?:\/reconcile)?)?$/i,
   /^\/v1\/policies\/current$/,
@@ -35,16 +36,16 @@ export function isAllowedAdminApiPath(path: string): boolean {
     ? new Set(["limit", "cursor", "q", "categoryId", "status"])
     : pathname === "/v1/admin/policies/history"
       ? new Set(["beforeVersion"])
-      : pathname === "/v1/admin/refunds/review"
+      : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
         ? new Set(["cursor"])
       : new Set<string>();
   const keys = [...params.keys()];
   const uniqueAllowed = keys.every((key, index) => allowed.has(key) && params.getAll(key).length === 1 && keys.indexOf(key) === index);
   if (!uniqueAllowed) return false;
   if (pathname === "/v1/admin/policies/history") return /^[1-9]\d{0,15}$/.test(params.get("beforeVersion") ?? "") && Number.isSafeInteger(Number(params.get("beforeVersion")));
-  if (pathname === "/v1/admin/refunds/review") {
+  if (pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)) {
     const cursor = params.get("cursor");
-    return cursor === null || cursor.length <= 160 && /^[A-Za-z0-9_-]+$/.test(cursor);
+    return cursor === null || cursor.length <= 80 && /^[A-Za-z0-9_-]+$/.test(cursor);
   }
   for (const [key, value] of params) {
     if (key === "limit" && (!/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > 100)) return false;

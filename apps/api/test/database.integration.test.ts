@@ -2294,6 +2294,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           assert.equal(eligiblePayment?.amountKobo, "10000");
           assert.equal(eligiblePayment?.maxRefundAmountKobo, "10000", "the backend caps the review amount at its immutable product total");
           assert.equal(eligiblePayment?.currency, "NGN");
+          assert.equal(eligiblePayment?.canRetry, false, "new eligible payments do not advertise a retry capability");
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
           const input = { paymentAttemptId, amountKobo: "10000", idempotencyKey, reason: "owner approved product refund", confirmed: true, adminId: 1 };
           await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-product-cap-${randomUUID()}`, amountKobo: "10001" }),
@@ -2309,8 +2310,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            const reviewWithActiveRequest = (await refunds.listReviewPayments()).data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
            assert.equal(reviewWithActiveRequest?.eligible, false, "an active refund intent disables a second owner request");
            assert.equal(reviewWithActiveRequest?.refund?.status, "requested");
-           assert.ok(reviewWithActiveRequest?.auditHistory.some((event) => event.eventType === "refund.requested"),
-             "the owner review contract returns read-only refund audit events");
+           assert.equal(reviewWithActiveRequest?.canRetry, false, "active refund state disables replacement attempts");
+           const preflightRequestId = String((await pool.query("select id from refund_requests where idempotency_key=$1", [idempotencyKey])).rows[0]!.id);
+           const initialAudit = await refunds.listReviewHistory(paymentAttemptId);
+           assert.ok(initialAudit.data.some((event) => event.eventType === "refund.requested" && event.refundRequestId === preflightRequestId),
+             "payment-scoped audit reads include request identity and only events for this payment attempt");
            assert.equal(providerRefundCalls, 0, "a failed preflight never calls the refund endpoint");
            const persistedPreflight = await pool.query(
              "select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1) and status='requested' and dispatched_at is null",
@@ -2344,9 +2348,26 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const createdRefund = await firstRefund;
           assert.equal((createdRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1);
-          const refundAudit = await refunds.get(String((createdRefund as { id: string }).id)) as { auditHistory: Array<{ eventType: string; status: string }> };
-          assert.ok(refundAudit.auditHistory.some((event) => event.eventType === "refund.requested" && event.status === "requested"),
-            "refund status reads expose the durable, read-only audit history without event detail payloads");
+          const createdRequestId = String((createdRefund as { id: string }).id);
+          const createdAttemptId = String((await pool.query("select id from refund_attempts where refund_request_id=$1", [createdRequestId])).rows[0]!.id);
+          await pool.query(
+            `with event_time as (select clock_timestamp() as at)
+             insert into refund_events (refund_request_id,refund_attempt_id,event_type,status,details,recorded_at)
+             select $1,$2,'refund.pagination_test','pending','{}'::jsonb,event_time.at from event_time cross join generate_series(1,55)`,
+            [createdRequestId, createdAttemptId],
+          );
+          const firstAuditPage = await refunds.listReviewHistory(paymentAttemptId);
+          assert.equal(firstAuditPage.data.length, 50, "one audit response is bounded to fifty events");
+          assert.ok(firstAuditPage.nextCursor);
+          assert.ok(firstAuditPage.data.every((event) => event.refundRequestId === createdRequestId), "every page remains attached to its refund request");
+          const secondAuditPage = await refunds.listReviewHistory(paymentAttemptId, firstAuditPage.nextCursor!);
+          assert.equal(secondAuditPage.data.length, 6, "the continuation returns the remaining bounded event set");
+          const firstIds = new Set(firstAuditPage.data.map((event) => event.id));
+          assert.ok(secondAuditPage.data.every((event) => !firstIds.has(event.id)), "same-timestamp keyset pages do not skip or duplicate events");
+          await assert.rejects(() => refunds.listReviewHistory(randomUUID(), firstAuditPage.nextCursor!),
+            (error: unknown) => statusCode(error) === 400, "a cursor from one payment cannot be used to read another payment's audit history");
+          const refundStatus = await refunds.get(createdRequestId) as { auditHistory?: unknown; canRetry?: boolean };
+          assert.equal("auditHistory" in refundStatus, false, "refund status reads never leak an unbounded audit array");
           const dispatchFeeEvidence = await pool.query<{ dispatch_fee_bearer: string; mismatch_count: number }>(
             `select ra.dispatch_fee_bearer, count(re.id)::int as mismatch_count from refund_attempts ra
              left join refund_events re on re.refund_attempt_id=ra.id and re.event_type='provider.refund_fee_policy_mismatch'
@@ -2644,13 +2665,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await pool.query("update refund_requests set status='failed' where id=$1", [activeRequestId]);
           await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [activeRequestId]);
           const insufficientBalanceKey = `refund-insufficient-balance-${randomUUID()}`;
-          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey });
+          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey, retryOfRefundId: activeRequestId });
           assert.equal((insufficientBalanceResult as { status: string }).status, "failed",
             "a provider 400 INSUFFICIENT_BALANCE response marks the service request failed");
           assert.equal((insufficientBalanceResult as { failureCode: string }).failureCode, "bachs_insufficient_balance");
+          const failedRetryId = String((insufficientBalanceResult as { id: string }).id);
+          assert.equal((insufficientBalanceResult as { canRetry: boolean }).canRetry, true,
+            "a terminal, no-payout failure exposes a backend-owned retry capability");
+          await assert.rejects(() => insufficientBalanceRequest.create({ ...input, idempotencyKey: `refund-retry-unbound-${randomUUID()}` }),
+            (error: unknown) => statusCode(error) === 409, "a failed request cannot be retried without its reviewed predecessor ID");
 
           let retriedRefundCalls = 0;
           let acceptedRetryReference: string | undefined;
+          let activeProviderRefundId: string | undefined;
           const retryAfterInsufficientBalance = new RefundService(pool, new BachsPaymentGateway({
             apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
           }, async (input, init) => {
@@ -2667,21 +2694,43 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             }), { status: 200 });
             if (url.pathname === "/v1/refunds" && init?.method === "POST") {
               retriedRefundCalls += 1;
+              activeProviderRefundId = `rf_after_insufficient_balance_${retriedRefundCalls}`;
               const body = JSON.parse(String(init.body)) as { reference: string };
               acceptedRetryReference = body.reference;
-              return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance", charge_id: "ch_payment_integration",
+              return new Response(JSON.stringify({ refund_id: activeProviderRefundId, charge_id: "ch_payment_integration",
                 reference: body.reference, status: "processing", requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 201 });
             }
-            if (url.pathname === "/v1/refunds/rf_after_insufficient_balance") return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance",
+            if (url.pathname === `/v1/refunds/${activeProviderRefundId}`) return new Response(JSON.stringify({ refund_id: activeProviderRefundId,
               charge_id: "ch_payment_integration", reference: acceptedRetryReference, status: "processing", requested_amount: "100.00",
               refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 200 });
             throw new Error(`Unexpected Bachs request: ${url.pathname}`);
           }));
-          const retryAfterInsufficientBalanceResult = await retryAfterInsufficientBalance.create({ ...input,
-            idempotencyKey: `refund-retry-after-insufficient-balance-${randomUUID()}` });
-          assert.equal((retryAfterInsufficientBalanceResult as { status: string }).status, "pending",
-            "a new refund request for the same payment is accepted after a definite no-payout rejection");
-          assert.equal(retriedRefundCalls, 1, "the new refund request reaches the Bachs refund endpoint once");
+          const firstAllowedRetry = { ...input, retryOfRefundId: failedRetryId, idempotencyKey: `refund-retry-after-insufficient-balance-${randomUUID()}` };
+          const competingRetry = { ...firstAllowedRetry, idempotencyKey: `refund-competing-retry-${randomUUID()}` };
+          const concurrentRetries = await Promise.allSettled([
+            retryAfterInsufficientBalance.create(firstAllowedRetry),
+            retryAfterInsufficientBalance.create(competingRetry),
+          ]);
+          const successfulRetries = concurrentRetries.filter((result) => result.status === "fulfilled");
+          const rejectedRetries = concurrentRetries.filter((result) => result.status === "rejected");
+          assert.equal(successfulRetries.length, 1, "concurrent retries of one failed request create only one replacement intent");
+          assert.equal(rejectedRetries.length, 1, "a stale competing retry is rejected under the payment row lock");
+          assert.equal(retriedRefundCalls, 1, "only the winning retry reaches the Bachs refund endpoint");
+          const firstRetryResult = successfulRetries[0]!.status === "fulfilled" ? successfulRetries[0]!.value as { id: string; status: string; canRetry: boolean } : null;
+          assert.equal(firstRetryResult?.status, "pending");
+          assert.equal(firstRetryResult?.canRetry, false, "pending retries cannot be replaced with a new intent");
+          await assert.rejects(() => retryAfterInsufficientBalance.create({ ...input, retryOfRefundId: failedRetryId,
+            idempotencyKey: `refund-retry-while-pending-${randomUUID()}` }), (error: unknown) => statusCode(error) === 409,
+          "a failed predecessor no longer authorizes another retry once a replacement is pending");
+          await pool.query("update refund_requests set status='cancelled' where id=$1", [firstRetryResult!.id]);
+          await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [firstRetryResult!.id]);
+          const cancelledReview = (await retryAfterInsufficientBalance.listReviewPayments()).data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+          assert.equal(cancelledReview?.canRetry, true, "a terminal cancelled request exposes the backend retry capability");
+          const cancelledRetryResult = await retryAfterInsufficientBalance.create({ ...input, retryOfRefundId: firstRetryResult!.id,
+            idempotencyKey: `refund-retry-after-cancelled-${randomUUID()}` });
+          assert.equal((cancelledRetryResult as { status: string }).status, "pending",
+            "a new refund request is accepted after an explicitly bound terminal cancellation");
+          assert.equal(retriedRefundCalls, 2, "the explicitly confirmed cancelled retry reaches Bachs once");
           t.after(() => { releaseProviderCall(); });
         });
 

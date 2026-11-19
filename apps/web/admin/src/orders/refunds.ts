@@ -1,8 +1,7 @@
 import { AdminHttpError, adminFetch, apiData } from "../client/admin-fetch";
-import type { RefundReviewPageData } from "./types";
+import type { RefundAuditPage, RefundReviewPageData } from "./types";
 
 export type RefundStatus = "requested" | "pending" | "ambiguous" | "succeeded" | "failed" | "cancelled";
-export type RefundAuditEvent = Readonly<{ id: string; at: string; status: RefundStatus; eventType: string }>;
 export type RefundRecord = Readonly<{
   id: string;
   paymentAttemptId: string;
@@ -12,12 +11,13 @@ export type RefundRecord = Readonly<{
   requestedAt: string;
   updatedAt: string;
   failureCode: string | null;
-  auditHistory?: readonly RefundAuditEvent[];
+  canRetry?: boolean;
 }>;
-export type RefundRequest = Readonly<{ paymentAttemptId: string; amountKobo: string; idempotencyKey: string; confirmed: true; reason?: string }>;
+export type RefundRequest = Readonly<{ paymentAttemptId: string; amountKobo: string; idempotencyKey: string; confirmed: true; reason?: string; retryOfRefundId?: string }>;
 
 export interface RefundAdapter {
   listRefundPayments(cursor?: string): Promise<RefundReviewPageData>;
+  listRefundHistory(paymentAttemptId: string, cursor?: string): Promise<RefundAuditPage>;
   createRefund(input: RefundRequest): Promise<RefundRecord>;
   getRefund(refundId: string): Promise<RefundRecord>;
   reconcileRefund(refundId: string): Promise<RefundRecord>;
@@ -29,6 +29,12 @@ export const apiRefundAdapter: RefundAdapter = {
     if (cursor) params.set("cursor", cursor);
     const suffix = params.size ? `?${params.toString()}` : "";
     return apiData<RefundReviewPageData>(await adminFetch(`/api/admin/refunds/review${suffix}`));
+  },
+  async listRefundHistory(paymentAttemptId, cursor) {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    const suffix = params.size ? `?${params.toString()}` : "";
+    return apiData<RefundAuditPage>(await adminFetch(`/api/admin/refunds/review/${encodeURIComponent(paymentAttemptId)}/history${suffix}`));
   },
   async createRefund(input) { return apiData<RefundRecord>(await adminFetch("/api/admin/refunds", { method: "POST", body: JSON.stringify(input) })); },
   async getRefund(refundId) { return apiData<RefundRecord>(await adminFetch(`/api/admin/refunds/${encodeURIComponent(refundId)}`)); },
