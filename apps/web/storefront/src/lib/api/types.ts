@@ -14,7 +14,8 @@ export type Variant = {
   id: string;
   size: string;
   color: string;
-  colorCode: string | null;
+  /** Omitted by the API when the variant has no swatch colour. */
+  colorCode?: string | null;
   price: Money;
   availability: { status: Availability };
 };
@@ -152,7 +153,11 @@ export interface StorefrontApi {
   getProduct(slug: string): Promise<Product | null>;
   getCurrentPolicy(): Promise<Policy>;
   previewCheckout(items: CartLine[]): Promise<CheckoutPreview>;
-  createCheckout(request: CheckoutRequest, idempotencyKey: string): Promise<CheckoutCreated | CheckoutReplay>;
+  /**
+   * `clientIp` is the shopper's address (from the edge), forwarded so the API rate-limits per shopper
+   * rather than per storefront server.
+   */
+  createCheckout(request: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string }): Promise<CheckoutCreated | CheckoutReplay>;
   /** Starts or resumes the order's single Bachs payment attempt. Safe to repeat with the same token. */
   initiatePayment(orderReference: string, paymentInitiationToken: string): Promise<PaymentInitiation>;
   getGuestOrder(orderReference: string, guestAccessToken: string): Promise<GuestOrder>;

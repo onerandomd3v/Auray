@@ -45,7 +45,7 @@ export function LoadMore({ query, category, initialCursor, headingLevel = "h2" }
                 name={product.name}
                 fromPriceKobo={min}
                 priceFrom={min !== max}
-                image={{ src: product.images[0]?.url ?? "", alt: product.images[0]?.altText ?? product.name }}
+                image={product.images[0] ? { src: product.images[0].url, alt: product.images[0].altText || product.name } : null}
                 soldOut={isSoldOut(product)}
                 headingLevel={headingLevel}
               />

@@ -1,6 +1,7 @@
 "use server";
 
-import { cookies } from "next/headers";
+import { isIP } from "node:net";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { api, mockApi, resolveApiMode } from "../../../lib/api";
 import { MOCK_PAYMENT_PATH, type MockPaymentOutcome } from "../../../lib/api/mock/api";
@@ -26,11 +27,15 @@ async function readSession() {
 /** Places the order and starts payment. Tokens go into the HttpOnly cookie and are never returned. */
 export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrderResult> {
   const jar = await cookies();
+  // Cloudflare sets CF-Connecting-IP to the shopper's address at the edge; forward it so the API can
+  // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
+  const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
   return placeOrder(
     api(),
     input,
     (session) => jar.set(CHECKOUT_COOKIE, encodeSession(session), sessionCookieOptions(process.env.NODE_ENV === "production")),
     isAllowedCheckoutUrl,
+    edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
   );
 }
 

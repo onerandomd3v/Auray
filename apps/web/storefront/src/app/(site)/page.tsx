@@ -57,8 +57,8 @@ export default async function HomePage() {
               href={`/products/${heroProduct.slug}`}
               className="glass-dark group hidden animate-fade-in items-center gap-4 rounded-pill py-2 pl-2 pr-6 transition-colors duration-500 ease-soft [animation-delay:1100ms] hover:bg-ivory/25 lg:flex"
             >
-              <span className="relative size-12 overflow-hidden rounded-pill">
-                <Image src={heroProduct.images[0].url} alt="" fill sizes="48px" className="object-cover" />
+              <span className="relative size-12 overflow-hidden rounded-pill bg-ivory/20">
+                {heroProduct.images[0] ? <Image src={heroProduct.images[0].url} alt="" fill sizes="48px" className="object-cover" /> : null}
               </span>
               <span className="flex flex-col">
                 <span className="text-small">{heroProduct.name}</span>
