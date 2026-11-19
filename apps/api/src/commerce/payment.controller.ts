@@ -1,5 +1,8 @@
 import { Controller, Headers, HttpCode, Inject, NotFoundException, Param, Post, Req, Res } from "@nestjs/common";
+import { PAYMENT_GATEWAY } from "../providers/providers.module.js";
+import type { PaymentGateway } from "../providers/contracts.js";
 import { PaymentService } from "./payment.service.js";
+import { RefundService } from "./refund.service.js";
 
 interface Request {
   rawBody?: Buffer;
@@ -14,7 +17,11 @@ function privateResponseHeaders(response: Response): void {
 
 @Controller()
 export class PaymentController {
-  constructor(@Inject(PaymentService) private readonly payments: PaymentService) {}
+  constructor(
+    @Inject(PaymentService) private readonly payments: PaymentService,
+    @Inject(RefundService) private readonly refunds: RefundService,
+    @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
+  ) {}
 
   @Post("guest/orders/:orderReference/payment")
   @HttpCode(200)
@@ -39,6 +46,15 @@ export class PaymentController {
     if ((contentEncoding && contentEncoding !== "identity") || !Buffer.isBuffer(request.rawBody)) {
       throw new NotFoundException({ code: "WEBHOOK_NOT_FOUND" });
     }
+    if (!this.gateway.verifyWebhook(request.rawBody, signature, timestamp)) throw new NotFoundException({ code: "WEBHOOK_NOT_FOUND" });
+    let eventType = "";
+    try {
+      const payload = JSON.parse(request.rawBody.toString("utf8")) as { type?: unknown };
+      eventType = typeof payload.type === "string" ? payload.type : "";
+    } catch {
+      // The payment receiver returns the established generic invalid-payload response.
+    }
+    if (eventType.startsWith("refund.")) return this.refunds.receiveWebhook(request.rawBody, signature, timestamp);
     return this.payments.receiveWebhook(request.rawBody, signature, timestamp);
   }
 }
