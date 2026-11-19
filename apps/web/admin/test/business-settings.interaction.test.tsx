@@ -81,13 +81,63 @@ test("version conflicts preserve edits until explicit reload of current values",
 });
 
 test("keeps edits after expired-session and recoverable write errors", async () => {
-  const adapter: BusinessSettingsAdapter = { async get() { return record(); }, async save() { throw new AdminHttpError("expired", 401, "OWNER_SESSION_REQUIRED"); } };
+  let reads = 0;
+  const adapter: BusinessSettingsAdapter = { async get() { reads += 1; return record(); }, async save() { throw new AdminHttpError("expired", 401, "OWNER_SESSION_REQUIRED"); } };
   render(adapter);
   const name = await testing.screen.findByLabelText(/^Business display name/) as HTMLInputElement;
   testing.fireEvent.change(name, { target: { value: "Edited while offline" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
   await testing.screen.findByText(/session expired/);
   assert.equal(name.value, "Edited while offline");
+  assert.equal(reads, 1, "a write failure must not trigger another settings read");
+  assert.equal(testing.screen.queryByRole("button", { name: "Try again" }), null, "write recovery must not offer a read retry");
+  assert.equal(testing.screen.queryByRole("button", { name: "Retry save" }), null, "an expired session is not a recoverable save failure");
+});
+
+test("retrying a recoverable save sends the current unsaved draft without reloading", async () => {
+  let reads = 0;
+  const writes: BusinessSettingsInput[] = [];
+  const adapter: BusinessSettingsAdapter = {
+    async get() { reads += 1; return record(); },
+    async save(input) {
+      writes.push(input);
+      if (writes.length === 1) throw new Error("temporary network failure");
+      return record({ businessName: input.businessName, version: 4 });
+    },
+  };
+  render(adapter);
+  const name = await testing.screen.findByLabelText(/^Business display name/) as HTMLInputElement;
+  testing.fireEvent.change(name, { target: { value: "Draft before failure" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
+  await testing.screen.findByText(/Check your connection and try again/);
+  assert.equal(name.value, "Draft before failure");
+
+  testing.fireEvent.change(name, { target: { value: "Updated draft for retry" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Retry save" }));
+  await testing.screen.findByText("Business settings saved.");
+  assert.equal(reads, 1, "write retry must not reload and replace the draft");
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1]?.businessName, "Updated draft for retry");
+  assert.equal(name.value, "Updated draft for retry");
+});
+
+test("read retry reloads settings without repeating a failed write", async () => {
+  let reads = 0;
+  let writes = 0;
+  const adapter: BusinessSettingsAdapter = {
+    async get() {
+      reads += 1;
+      if (reads === 1) throw new Error("temporary read failure");
+      return record({ businessName: "Loaded after read retry" });
+    },
+    async save() { writes += 1; return record(); },
+  };
+  render(adapter);
+  await testing.screen.findByText("Business settings could not be loaded. Try again.");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Try again" }));
+  await testing.screen.findByDisplayValue("Loaded after read retry");
+  assert.equal(reads, 2);
+  assert.equal(writes, 0, "read retry must never repeat or start a write");
 });
 
 test("a synchronous save guard prevents duplicate writes and a response preserves edits made while saving", async () => {
@@ -131,4 +181,31 @@ test("a stale settings read cannot replace a newer adapter response", async () =
   stale.resolve(record({ businessName: "Stale Auray", version: 2 }));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(name.value, "Latest Auray");
+});
+
+test("a save response from a replaced adapter cannot overwrite the new adapter values or version", async () => {
+  const staleSave = deferred<BusinessSettings>();
+  const first: BusinessSettingsAdapter = {
+    async get() { return record({ businessName: "First adapter", version: 3 }); },
+    save() { return staleSave.promise; },
+  };
+  const latestWrites: BusinessSettingsInput[] = [];
+  const latest: BusinessSettingsAdapter = {
+    async get() { return record({ businessName: "Latest adapter", version: 9 }); },
+    async save(input) { latestWrites.push(input); return record({ businessName: input.businessName, version: 10 }); },
+  };
+  const view = render(first);
+  const name = await testing.screen.findByDisplayValue("First adapter") as HTMLInputElement;
+  testing.fireEvent.change(name, { target: { value: "Old pending draft" } });
+  testing.fireEvent.submit(testing.screen.getByRole("form", { name: "Business settings" }));
+
+  view.rerender(<BusinessSettingsPage adapter={latest} Shell={BareShell} />);
+  await testing.screen.findByDisplayValue("Latest adapter");
+  staleSave.resolve(record({ businessName: "Stale save response", version: 4 }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((testing.screen.getByLabelText(/^Business display name/) as HTMLInputElement).value, "Latest adapter");
+
+  testing.fireEvent.submit(testing.screen.getByRole("form", { name: "Business settings" }));
+  await testing.screen.findByText("Business settings saved.");
+  assert.equal(latestWrites[0]?.expectedVersion, 9, "the replaced adapter's stale version must not be applied");
 });

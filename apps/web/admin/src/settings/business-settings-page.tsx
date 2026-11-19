@@ -20,20 +20,24 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [saveRetryable, setSaveRetryable] = useState(false);
   const [validation, setValidation] = useState("");
   const [success, setSuccess] = useState("");
   const [conflict, setConflict] = useState(false);
-  const [reloadAttempt, setReloadAttempt] = useState(0);
+  const [readRetryAttempt, setReadRetryAttempt] = useState(0);
   const valuesRef = useRef(values);
   const draftRevisionRef = useRef(0);
   const saveInFlightRef = useRef(false);
   const saveRequestRef = useRef(0);
   const loadRequestRef = useRef(0);
+  const adapterRef = useRef(adapter);
+  adapterRef.current = adapter;
 
   const load = useCallback(async () => {
     const requestId = ++loadRequestRef.current;
-    setLoading(true); setError(""); setSuccess(""); setConflict(false);
+    setLoading(true); setLoadError(""); setSuccess("");
     try {
       const record = await adapter.get();
       if (requestId !== loadRequestRef.current) return;
@@ -44,17 +48,27 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
       setInitialized(Boolean(record));
       setValues(nextValues);
       setVersion(record?.version ?? null);
+      setSaveError("");
+      setSaveRetryable(false);
+      setConflict(false);
     } catch {
-      if (requestId === loadRequestRef.current) setError("Business settings could not be loaded. Try again.");
+      if (requestId === loadRequestRef.current) setLoadError("Business settings could not be loaded. Try again.");
     } finally {
       if (requestId === loadRequestRef.current) setLoading(false);
     }
-  }, [adapter, reloadAttempt]);
+  }, [adapter, readRetryAttempt]);
   useEffect(() => {
     void load();
     return () => { loadRequestRef.current += 1; };
   }, [load]);
-  useEffect(() => () => { saveRequestRef.current += 1; }, []);
+  useEffect(() => {
+    saveInFlightRef.current = false;
+    setSaving(false);
+    return () => {
+      saveRequestRef.current += 1;
+      saveInFlightRef.current = false;
+    };
+  }, [adapter]);
 
   function change<K extends keyof Values>(key: K, value: Values[K]) {
     const next = { ...valuesRef.current, [key]: value };
@@ -65,17 +79,22 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    await saveDraft();
+  }
+
+  async function saveDraft() {
     if (saveInFlightRef.current || loading) return;
     const submittedValues = { ...valuesRef.current };
     const issue = validateBusinessSettings(submittedValues);
     if (issue) { setValidation(issue); return; }
     saveInFlightRef.current = true;
     const requestId = ++saveRequestRef.current;
+    const requestAdapter = adapterRef.current;
     const submittedRevision = draftRevisionRef.current;
-    setSaving(true); setError(""); setSuccess(""); setConflict(false);
+    setSaving(true); setSaveError(""); setSaveRetryable(false); setSuccess(""); setConflict(false);
     try {
-      const saved = await adapter.save({ expectedVersion: version, businessName: submittedValues.businessName.trim(), supportEmail: blankToNull(submittedValues.supportEmail), supportPhone: blankToNull(submittedValues.supportPhone), whatsappUrl: blankToNull(submittedValues.whatsappUrl), businessAddress: blankToNull(submittedValues.businessAddress) });
-      if (requestId !== saveRequestRef.current) return;
+      const saved = await requestAdapter.save({ expectedVersion: version, businessName: submittedValues.businessName.trim(), supportEmail: blankToNull(submittedValues.supportEmail), supportPhone: blankToNull(submittedValues.supportPhone), whatsappUrl: blankToNull(submittedValues.whatsappUrl), businessAddress: blankToNull(submittedValues.businessAddress) });
+      if (requestId !== saveRequestRef.current || requestAdapter !== adapterRef.current) return;
       const savedValues = toValues(saved);
       setVersion(saved.version); setInitialized(true);
       if (draftRevisionRef.current === submittedRevision || valuesEqual(valuesRef.current, savedValues)) {
@@ -86,11 +105,13 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
         setSuccess("Business settings saved. Your newer edits are still unsaved.");
       }
     } catch (reason) {
-      if (requestId !== saveRequestRef.current) return;
-      setError(settingsErrorMessage(reason));
-      setConflict(reason instanceof Error && "status" in reason && reason.status === 409);
+      if (requestId !== saveRequestRef.current || requestAdapter !== adapterRef.current) return;
+      setSaveError(settingsErrorMessage(reason));
+      const status = reason instanceof Error && "status" in reason ? reason.status : undefined;
+      setConflict(status === 409);
+      setSaveRetryable(status !== 401 && status !== 409);
     } finally {
-      if (requestId === saveRequestRef.current) {
+      if (requestId === saveRequestRef.current && requestAdapter === adapterRef.current) {
         saveInFlightRef.current = false;
         setSaving(false);
       }
@@ -100,8 +121,11 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
   return <Shell>
     <PageHeader eyebrow="Store" title="Business settings" description="Manage the name and support details customers see on Auray." />
     {loading && <LoadingState label="Loading business settings" />}
-    {!loading && error && <Feedback title="Settings need attention" action={<>{conflict && <Button variant="secondary" onClick={() => setReloadAttempt((count) => count + 1)}>Reload latest values</Button>}{!conflict && <Button variant="quiet" onClick={() => setReloadAttempt((count) => count + 1)}>Try again</Button>}</>}>{error}</Feedback>}
+    {!loading && loadError && !loaded && <Feedback title="Settings could not be loaded" action={<Button variant="quiet" onClick={() => setReadRetryAttempt((count) => count + 1)}>Try again</Button>}>{loadError}</Feedback>}
+    {!loading && conflict && saveError && <Feedback title="Settings need attention" action={<Button variant="secondary" onClick={() => setReadRetryAttempt((count) => count + 1)}>Reload latest values</Button>}>{saveError}</Feedback>}
     {!loading && loaded && <form className="grid max-w-2xl gap-5" onSubmit={(event) => void submit(event)} aria-label="Business settings">
+      {!conflict && saveError && <Feedback title="Settings were not saved" action={saveRetryable ? <Button type="button" variant="secondary" disabled={saving} onClick={() => void saveDraft()}>Retry save</Button> : undefined}>{saveError}</Feedback>}
+      {loadError && <Feedback title="Settings could not be loaded" action={<Button type="button" variant="quiet" onClick={() => setReadRetryAttempt((count) => count + 1)}>Try loading again</Button>}>{loadError}</Feedback>}
       {success && <p role="status" className="m-0 border border-border p-3 text-small">{success}</p>}
       {validation && <p role="alert" className="m-0 border border-danger p-3 text-small">{validation}</p>}
       {!initialized && <p className="m-0 text-small text-text-muted">Set up the customer-facing business details for the first time.</p>}
