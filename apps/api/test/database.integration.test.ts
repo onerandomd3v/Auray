@@ -2674,7 +2674,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
                chargeId: "ch_payment_integration", reference: malformedRefundReference, requestedAmount: "invalid", refundedAmount: "NaN",
                amount: "invalid", currency: "NGN", feeAmount: "not-money", feeBearer: malformedFeeBearer }),
            } as never);
-           const malformedAmountsResult = await malformedProviderAmounts.create({ ...input, idempotencyKey: `refund-malformed-${randomUUID()}` });
+           const malformedAmountsResult = await malformedProviderAmounts.create({ ...input, idempotencyKey: `refund-malformed-${randomUUID()}`, retryOfRefundId: activeRequestId });
            assert.equal((malformedAmountsResult as { status: string }).status, "ambiguous",
              `malformed provider money remains ambiguous instead of failing the database transaction: ${JSON.stringify(malformedAmountsResult)}`);
            const malformedStored = (await pool.query<{ status: string; requested_amount: string; provider_amount: string | null; refunded_amount: string | null; provider_fee_amount: string | null; provider_fee_bearer: string | null }>(
@@ -2713,7 +2713,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await pool.query("update refund_requests set status='failed' where id=$1", [activeRequestId]);
           await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [activeRequestId]);
           const insufficientBalanceKey = `refund-insufficient-balance-${randomUUID()}`;
-          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey, retryOfRefundId: activeRequestId });
+          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey,
+            retryOfRefundId: String((malformedAmountsResult as { id: string }).id) });
           assert.equal((insufficientBalanceResult as { status: string }).status, "failed",
             "a provider 400 INSUFFICIENT_BALANCE response marks the service request failed");
           assert.equal((insufficientBalanceResult as { failureCode: string }).failureCode, "bachs_insufficient_balance");
