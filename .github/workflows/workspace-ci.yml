@@ -85,5 +85,5 @@ jobs:
             caddy:2.11.9-alpine \
             caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile --pretty \
             > "$RUNNER_TEMP/caddy-rendered.json"
-          rg -q 'admin-proxy:3002' "$RUNNER_TEMP/caddy-rendered.json"
-          rg -q 'X-Auray-Client-Address' "$RUNNER_TEMP/caddy-rendered.json"
+          grep -q 'admin-proxy:3002' "$RUNNER_TEMP/caddy-rendered.json"
+          grep -q 'X-Auray-Client-Address' "$RUNNER_TEMP/caddy-rendered.json"
