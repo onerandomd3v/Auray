@@ -27,6 +27,8 @@ test("local API environment is development-only and caller values take precedenc
 test("local API environment is never loaded in production, tests, or CI", () => {
   assert.equal(shouldLoadLocalApiEnv({ NODE_ENV: "production" } as NodeJS.ProcessEnv), false);
   assert.equal(shouldLoadLocalApiEnv({ NODE_ENV: "test" } as NodeJS.ProcessEnv), false);
+  assert.equal(shouldLoadLocalApiEnv({ NODE_TEST_CONTEXT: "child-v8" } as NodeJS.ProcessEnv), false);
   assert.equal(shouldLoadLocalApiEnv({ CI: "true" } as NodeJS.ProcessEnv), false);
   assert.equal(shouldLoadLocalApiEnv({ NODE_ENV: "development" } as NodeJS.ProcessEnv), true);
+  assert.equal(shouldLoadLocalApiEnv(process.env), false, "the API package test command must be recognized by its runner environment");
 });

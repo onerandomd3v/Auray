@@ -6,7 +6,10 @@ import { config as loadEnv } from "dotenv";
 const API_PACKAGE = "@auray/api";
 
 export function shouldLoadLocalApiEnv(env: NodeJS.ProcessEnv): boolean {
-  return env.NODE_ENV !== "production" && env.NODE_ENV !== "test" && env.CI !== "true";
+  return env.NODE_ENV !== "production"
+    && env.NODE_ENV !== "test"
+    && env.NODE_TEST_CONTEXT === undefined
+    && env.CI !== "true";
 }
 
 export function resolveApiPackageRoot(startDirectory = dirname(fileURLToPath(import.meta.url))): string {
