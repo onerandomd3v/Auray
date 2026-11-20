@@ -1,7 +1,31 @@
 # Development
 
 ## Local prerequisites
-Node.js 24, pnpm 10.20.0, and PostgreSQL 18. Put API-only local settings in the ignored `apps/api/.env.local`; supplied process environment values take precedence. Local settings load only outside production, test, and CI environments. Create a dedicated `auray_dev` database/user and separate disposable `auray_test` database/user only after verifying the local PostgreSQL instance and ownership. Never point integration tests at the persistent development database: the API integration harness clears application tables in `auray_test`.
+Node.js 24, pnpm 10.20.0, and PostgreSQL 18. Put API-only local settings in the ignored `apps/api/.env.local`; supplied process environment values take precedence. Local settings load only outside production, test, and CI environments. For a dedicated Docker development database, set a unique random `AURAY_LOCAL_DB_PASSWORD` and matching `DATABASE_URL` / `AURAY_TEST_DATABASE_URL` values in that ignored file, then start only the isolated database service:
+
+Start the database and create `auray_test` once:
+
+```bash
+docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose.local-db.yml up -d --wait postgres
+docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose.local-db.yml exec -T postgres createdb -U auray_dev -O auray_dev auray_test
+```
+
+This uses a separate `auray_local_db_data` volume and binds PostgreSQL only to loopback port `5433`. It does not start or reuse the production-like Compose stack. The API database role is `auray_dev`; the persistent development database is `auray_dev`, while destructive integration tests must use the separate `auray_test` database. Never point integration tests at the persistent development database: the API integration harness clears application tables in `auray_test`.
+
+For local Admin-to-API authentication, keep `ADMIN_AUTH_ORIGIN` in `apps/api/.env.local` equal to `ADMIN_PUBLIC_ORIGIN` in `apps/web/admin/.env.local`. The `ADMIN_BFF_KEY_ID` and 32-byte base64url `ADMIN_BFF_KEY` in the Admin file must identify the same key in the API's `ADMIN_BFF_KEYS` JSON keyring. Configure a separate active 32-byte base64url key in `ADMIN_AUTH_ENCRYPTION_KEYS` / `ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID` for local TOTP secret encryption. Generate the Admin client-ID and trusted-proxy HMAC keys separately. Keep these values in ignored local files only. Set `ADMIN_API_PRIVATE_NETWORK_VERIFIED=false` for localhost; loopback development does not verify the production private-network boundary.
+
+The fresh local database has no owner account, business settings, active policy, categories or products. Do not invent owner credentials or business content. When the actual owner supplies an initial email and password, the single-owner bootstrap procedure is:
+
+```powershell
+$env:ADMIN_BOOTSTRAP_EMAIL = Read-Host 'Owner email'
+$securePassword = Read-Host 'Initial owner password' -AsSecureString
+$env:ADMIN_BOOTSTRAP_PASSWORD = [System.Net.NetworkCredential]::new('', $securePassword).Password
+pnpm --filter @auray/api admin:bootstrap
+Remove-Item Env:ADMIN_BOOTSTRAP_EMAIL, Env:ADMIN_BOOTSTRAP_PASSWORD
+Remove-Variable securePassword
+```
+
+The owner must complete mandatory TOTP enrollment at first sign-in. Initial policy activation separately requires approved policy text and the explicit `pnpm --filter @auray/api policy:activate-initial` command.
 
 ## Start applications
 
