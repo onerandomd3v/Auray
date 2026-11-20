@@ -365,6 +365,36 @@ test("same-origin validation and trusted client identity fail closed", async () 
   assert.equal(calls, 0);
 });
 
+test("trusted IPv6 identity is canonical before signature verification and pseudonymization", async () => {
+  const canonicalIds: string[] = [];
+  for (const address of ["2001:0DB8:0:0:0:0:0:1", "2001:db8::1"]) {
+    const signature = createHmac("sha256", Buffer.from(proxyKey, "base64url"))
+      .update(`auray-admin-proxy-address-v1\0${"2001:db8::1"}`)
+      .digest("base64url");
+    const req = new Request("https://admin.example.test/api/admin/auth/login", {
+      method: "POST",
+      headers: {
+        origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!,
+        "content-type": "application/json",
+        "x-auray-client-address": address,
+        "x-auray-client-address-signature": signature,
+        "x-forwarded-for": "198.51.100.99",
+      },
+      body: JSON.stringify({ email: "owner@example.test", password: "example" }),
+    });
+    const result = await callAdminApi(req, "/v1/admin/auth/login", "POST", "none", { email: "owner@example.test", password: "example" }, {
+      ...dependencies,
+      fetcher: async (_input, init) => {
+        canonicalIds.push(new Headers(init?.headers).get("x-auray-client-id") ?? "");
+        return response({});
+      },
+    });
+    assert.equal(result.status, 200);
+  }
+  assert.equal(canonicalIds.length, 2);
+  assert.equal(canonicalIds[0], canonicalIds[1]);
+});
+
 test("failed logout preserves credentials for retry, while successful logout clears them", async () => {
   const session = token();
   const csrf = token();

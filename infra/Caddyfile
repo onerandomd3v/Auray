@@ -22,7 +22,10 @@ https://{$ADMIN_HOST} {
 		Cache-Control "private, no-store"
 		Referrer-Policy "no-referrer"
 	}
-	reverse_proxy admin:3001
+	reverse_proxy admin-proxy:3002 {
+		header_up X-Auray-Client-Address {client_ip}
+		header_up -X-Auray-Client-Address-Signature
+	}
 }
 
 https://{$API_HOST} {
