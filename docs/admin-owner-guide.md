@@ -45,7 +45,18 @@ This guide describes the owner screens available on the current reviewed applica
 
 ## Delivery and fulfilment limitation
 
-The COD-403 backend supports owner fulfilment records, but the COD-405 admin frontend is still awaiting review and merge in PR #52 at the time this guide was prepared. Until the released admin build includes that work, do not record delivery quotes or manual delivery-payment observations through the admin UI. Follow the separately approved operational process and retain its evidence. Once COD-405 is released, replace this limitation with its verified screen-by-screen instructions.
+The COD-405 fulfilment and delivery workflow is merged into the admin application. Use an approved owner deployment and a non-production order for the first walkthrough.
+
+- The order detail page shows product payment, order, fulfilment and delivery-payment states separately. Fulfilment and delivery controls remain read-only until the API verifies the product payment as succeeded.
+- Use **Mark processing**, then **Mark dispatched**, **Mark delivered** and **Mark returned** in sequence. Confirm each change in the dialog. A successful change reloads the order summary and audit history.
+- Create a delivery quote by entering a positive amount in NGN. A new quote replaces any still-open quote. Accept or decline a quote through its confirmation dialog; an accepted quote is required before recording **Paid** or **Refunded** delivery statuses.
+- Delivery payment records are manual owner observations of an off-site payment. They do not contact Bachs, verify a transaction, or change product payment status. Record only what has been checked through the separately approved process.
+- A replacement quote starts with no payment observation. The previous quote's payment history stays attached to that older quote and does not count toward the replacement.
+- If a stale-record or quote conflict appears, the page reloads the authoritative records. Review the latest quote/status and submit again only if the intended action is still valid; the page does not automatically retry a write.
+- Use the history section to review recorded fulfilment transitions, quote changes and delivery-payment observations. It is an audit view, not a correction tool.
+- The current contract permits delivery-payment transitions `unpaid → paid → refunded` or `unpaid → waived`; a quote must be accepted before `paid`/`refunded`. There is no UI to correct or replay an earlier quote's payment. Refunds are historical status observations and do not reverse funds or prove a refund transaction.
+
+These instructions describe the merged application behavior, not owner acceptance or production verification. Record actual owner UAT separately on the intended deployment.
 
 ## Recover from errors
 
@@ -67,7 +78,7 @@ Run this checklist with an approved non-production account and synthetic records
 - [ ] Edit a non-production business support field, save, reload and confirm the saved value; trigger a stale version conflict if the test environment supports it.
 - [ ] Edit and preview a policy draft. Publish only a deliberately approved test policy in the non-production environment.
 - [ ] Review refund eligibility and history in the approved sandbox; do not issue a live refund as a walkthrough step.
-- [ ] Confirm that the released build’s delivery workflow matches the approved process. If COD-405 has not shipped, record this item as blocked.
+- [ ] In non-production, walk through an eligible fulfilment transition, a declined and replacement quote, and a manual delivery-payment observation. Verify the new quote has no inherited payment and inspect the audit history. Do not represent manual observations as gateway verification.
 - [ ] Repeat navigation at phone and desktop widths and confirm keyboard focus is visible, dialogs can be dismissed, and no content is clipped.
 
 Automated unit, integration and browser test results are recorded in the PR/CI and [admin QA coverage matrix](admin-qa-matrix.md). They are not owner UAT evidence. Owner acceptance is established only when the owner completes this checklist on the intended deployment and records the outcome separately.
