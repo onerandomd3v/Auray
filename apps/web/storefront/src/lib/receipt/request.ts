@@ -26,7 +26,8 @@ export async function requestGuestOrder(
     const value: unknown = await response.json().catch(() => null);
     if (typeof value !== "object" || value === null || !("status" in value)) return unavailable();
 
-    if (value.status === "link_invalid" || value.status === "unavailable") return value;
+    if (value.status === "link_invalid") return { status: "link_invalid" };
+    if (value.status === "unavailable") return { status: "unavailable" };
     if (
       value.status === "rate_limited" &&
       "retryAfterSeconds" in value &&
