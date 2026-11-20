@@ -106,16 +106,32 @@ test("checkout: errors are summarised and focused, the review shows the details 
 
 test("a private link opens the receipt, strips the token from the address bar and offers print and download", async () => {
   window.history.replaceState(null, "", "/receipt/AUR-MOCK-PAID#t=mock-guest-token-for-preset-orders");
-  const { ReceiptView } = await loadComponents();
-  testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
-  assert.equal(window.location.hash, "", "token removed from the address bar on load");
-  assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "Order AUR-MOCK-PAID" }));
-  assert.ok(testing.screen.getByText("Payment confirmed"));
-  assert.ok(testing.screen.getByRole("button", { name: "Print" }));
-  assert.ok(testing.screen.getByRole("button", { name: "Download" }));
+  const { ReceiptView, api } = await loadComponents();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), window.location.origin);
+    const reference = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+    const authorization = new Headers(init?.headers).get("authorization");
+    const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1] ?? null;
+    const { loadGuestOrder } = await import("../src/lib/receipt/access");
+    const result = await loadGuestOrder(api(), reference, token);
+    return Response.json(result);
+  };
 
-  testing.cleanup();
-  window.history.replaceState(null, "", "/receipt/AUR-MOCK-PAID#t=this-token-is-long-enough-but-wrong-000");
-  testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
-  assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "This private link isn't working" }));
+  try {
+    testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
+    assert.equal(window.location.hash, "", "token removed from the address bar on load");
+    assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "Order AUR-MOCK-PAID" }));
+    assert.ok(testing.screen.getByText("Payment confirmed"));
+    assert.ok(testing.screen.getByRole("button", { name: "Print" }));
+    assert.ok(testing.screen.getByRole("button", { name: "Download" }));
+
+    testing.cleanup();
+    window.history.replaceState(null, "", "/receipt/AUR-MOCK-PAID#t=this-token-is-long-enough-but-wrong-000");
+    testing.render(<ReceiptView reference="AUR-MOCK-PAID" store={null} />);
+    assert.ok(await testing.screen.findByRole("heading", { level: 1, name: "This private link isn't working" }));
+  } finally {
+    testing.cleanup();
+    globalThis.fetch = originalFetch;
+  }
 });
