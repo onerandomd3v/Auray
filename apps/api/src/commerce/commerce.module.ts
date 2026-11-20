@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { DatabaseModule } from "../database/database.module.js";
+import { AdminAuthModule } from "../admin-auth/admin-auth.module.js";
 import { InventoryModule } from "../inventory/inventory.module.js";
 import { PoliciesModule } from "../policies/policies.module.js";
 import { ProvidersModule } from "../providers/providers.module.js";
@@ -9,14 +10,20 @@ import { PaymentController } from "./payment.controller.js";
 import { PaymentService } from "./payment.service.js";
 import { RefundController } from "./refund.controller.js";
 import { RefundService } from "./refund.service.js";
+import { AdminFulfilmentController } from "./fulfilment.controller.js";
+import { FulfilmentService } from "./fulfilment.service.js";
+import { AdminOrdersController } from "./admin-orders.controller.js";
+import { AdminOrdersService } from "./admin-orders.service.js";
 
 @Module({
-  imports: [DatabaseModule, InventoryModule, PoliciesModule, ProvidersModule],
-  controllers: [CheckoutController, PaymentController, RefundController],
+  imports: [DatabaseModule, AdminAuthModule, InventoryModule, PoliciesModule, ProvidersModule],
+  controllers: [CheckoutController, PaymentController, RefundController, AdminFulfilmentController, AdminOrdersController],
   providers: [
     CommerceService,
     PaymentService,
     RefundService,
+    FulfilmentService,
+    AdminOrdersService,
     { provide: DENY_ORDER_OPERATOR_AUTHORIZER, useValue: { authorize: async () => null } },
   ],
   exports: [CommerceService],

@@ -91,6 +91,7 @@ Each Next.js app has `output: "standalone"` and sets `outputFileTracingRoot` to 
 - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `DATABASE_URL` using the private `postgres:5432` Compose address.
 - `ADMIN_BFF_KEYS`, `ADMIN_AUTH_ENCRYPTION_KEYS`, and `ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID`. Use independently generated 32-byte base64url keys; plan key rotation and keep the previous key only during its documented rotation window.
 - Bachs (`BACHS_ENVIRONMENT`, API key, webhook secret and refund fee-bearer selection), SendByte API/webhook/from values, and R2 endpoint, bucket and credentials when the associated provider feature is configured.
+- R2 product media additionally uses `PRODUCT_MEDIA_PUBLIC_ORIGIN`, the exact HTTPS origin of its custom media domain (for example `https://media.<client-domain>`). Keep the R2 endpoint, bucket, access key and secret in the API runtime only; never prefix these values with `NEXT_PUBLIC_` or pass them to either web container.
 - Caddy origin certificate/key paths and current `CADDY_TRUSTED_PROXY_CIDRS`.
 - `HTTPS_BIND_ADDRESS` and `HTTPS_HOST_PORT`; production should bind port 443 on the intended VPS interface, while local checks should bind loopback on an unprivileged port.
 
@@ -114,6 +115,12 @@ docker compose --env-file infra/.env -f infra/compose.production.yml \
 The Caddy admin API is bound inside the container and is not published to the host. Check the `trusted_proxies` entries in the returned active server configuration against Cloudflare's current ranges before considering the update complete.
 
 Admin responses and API admin, guest-order, checkout and payment routes are marked `private, no-store`; private API responses also receive `no-referrer`. Caddy itself has no caching layer. Product media delivery through R2 is a separate public-media path.
+
+### R2 product media setup (when the client domain is available)
+
+Create a dedicated R2 bucket for public product images. Do not store private uploads or documents in this bucket: a bucket custom domain can expose every object in the bucket. Create an API token scoped to this bucket with only object read, write and delete permissions needed by the API. Configure `R2_ENDPOINT` as the account S3 endpoint, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `PRODUCT_MEDIA_PUBLIC_ORIGIN` as the custom-domain origin without a trailing slash. Pass these through the private API container environment only.
+
+Attach the custom domain to the dedicated bucket and verify that only product images are present before enabling it. The API generates opaque keys below `products/<product UUID>/`; callers cannot submit object keys. Uploads use detected JPEG, PNG or WebP content types and `public, max-age=31536000, immutable`. Replacements always receive a new random key; update product metadata to the new URL, then remove the old image. Deletion first hides the row from catalogue responses and then removes the object. If R2 deletion fails, the row stays in `deleting` state and remains available for an idempotent retry from the owner media screen. Upload rows stay hidden until R2 and PostgreSQL both confirm completion. Failed or ambiguous uploads remain in `uploading` state for owner removal; do not race an uncertain provider write with a compensating delete. Unique URLs avoid stale replacement content; deletion may remain in browser/CDN caches until the advertised cache lifetime expires, so use Cloudflare URL purge where immediate edge invalidation is needed. A public custom domain and green tests do not verify the client's live R2 permissions or DNS; perform that check with an isolated sandbox object after domain/account access is available.
 
 ## Migrations and database operations
 
@@ -158,32 +165,9 @@ Use `docker compose restart <service>` for a process restart. Use `docker compos
 
 ## Backup and restore requirements
 
-COD-414 documents requirements; backup readiness is **not verified** until an encrypted backup and restore drill has completed. Before launch, configure daily encrypted PostgreSQL backups to storage separate from the VPS, retain at least seven daily and four weekly copies, monitor backup failures, and define RPO/RTO with the owner. Keep encryption keys outside the VPS and backups. Determine whether and how R2 media needs independent backup; R2 alone is not a backup plan.
+COD-414 backup tooling and the isolated restore procedure are documented in [the backup/restore operator guide](backup/README.md). The reusable scripts stream a custom-format PostgreSQL dump into `age`, publish only after successful dump/encryption/upload/checksum validation, and retain seven daily plus four weekly encrypted artifacts on the configured SSH destination. The restore command requires a separately created empty `_restore` or `_drill` database and never drops or cleans a database.
 
-An operator with `age` and the authorized recipient key can stream a custom-format dump into encryption without writing an unencrypted dump to the host:
-
-```bash
-set -o pipefail
-umask 077
-backup_file="auray-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
-temporary_file="$(mktemp "${backup_file}.tmp.XXXXXX")"
-trap 'rm -f -- "$temporary_file"' EXIT
-
-if docker compose --env-file infra/.env -f infra/compose.production.yml exec -T postgres \
-  sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-  | age -r "$BACKUP_AGE_RECIPIENT" > "$temporary_file"; then
-  mv -- "$temporary_file" "$backup_file" || {
-    printf 'Could not publish the completed encrypted backup.\n' >&2
-    exit 1
-  }
-  trap - EXIT
-else
-  printf 'Backup pipeline failed; the temporary file will be removed.\n' >&2
-  exit 1
-fi
-```
-
-Transfer the encrypted artifact to separately controlled storage and apply retention there. Restore drills must decrypt into a separate isolated PostgreSQL database/volume, verify schema and representative integrity checks, and document timing and outcome. Never test restore over the active database. Keep recipient/private keys separate from the encrypted backup. No backup has been made by this implementation work.
+The systemd daily timer is a template and remains inactive in this repository. Production activation still requires the owner's RPO/RTO, an independently controlled off-server destination, verified SSH/age key custody, monitoring delivery for backup failure/staleness, and a production-like restore rehearsal. Keep encryption keys outside the VPS and backups. Determine whether and how R2 media needs independent backup; R2 alone is not a backup plan. A local restore does not prove production retention, schedule execution, alert delivery, or RPO/RTO.
 
 ## First deployment checklist
 

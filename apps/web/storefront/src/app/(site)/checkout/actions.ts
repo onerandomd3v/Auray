@@ -5,10 +5,10 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { api, mockApi, resolveApiMode } from "../../../lib/api";
 import { MOCK_PAYMENT_PATH, type MockPaymentOutcome } from "../../../lib/api/mock/api";
-import { paymentState, type PaymentState } from "../../../lib/checkout/payment-state";
-import { placeOrder, startPayment, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
-import { receiptHref } from "../../../lib/checkout/receipt-link";
-import { CHECKOUT_COOKIE, decodeSession, encodeSession, sessionCookieOptions } from "../../../lib/checkout/session";
+import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
+import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
+
+export type { PaymentCheck } from "../../../lib/checkout/place-order";
 
 /** Only a secure hosted-payment URL is followed (plus the local stand-in in mock mode). */
 function isAllowedCheckoutUrl(url: string): boolean {
@@ -30,10 +30,15 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
   // Cloudflare sets CF-Connecting-IP to the shopper's address at the edge; forward it so the API can
   // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
   const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
+  const issuedAt = Date.now();
   return placeOrder(
     api(),
     input,
-    (session) => jar.set(CHECKOUT_COOKIE, encodeSession(session), sessionCookieOptions(process.env.NODE_ENV === "production")),
+    (session) => {
+      const secure = process.env.NODE_ENV === "production";
+      jar.set(CHECKOUT_COOKIE, encodeSession(session), sessionCookieOptions(secure));
+      establishReceiptCookie((name, value, options) => jar.set(name, value, options), session, secure, issuedAt);
+    },
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
   );
@@ -46,27 +51,19 @@ export async function resumePaymentAction(): Promise<Extract<PlaceOrderResult, {
   return startPayment(api(), session.orderReference, session.paymentInitiationToken, isAllowedCheckoutUrl);
 }
 
-export type PaymentCheck =
-  | { ok: true; state: PaymentState; orderReference: string; receiptHref: string | null }
-  | { ok: false; reason: "no_session" | "not_found" | "error" };
-
 /** Reads the private order with the guest token from the cookie. Used for polling on the return page. */
 export async function checkPaymentAction(): Promise<PaymentCheck> {
   const session = await readSession();
   if (!session) return { ok: false, reason: "no_session" };
-  try {
-    const order = await api().getGuestOrder(session.orderReference, session.guestAccessToken);
-    const state = paymentState(order);
-    return {
-      ok: true,
-      state,
-      orderReference: order.orderReference,
-      receiptHref: state === "paid" ? receiptHref(order.orderReference, session.guestAccessToken) : null,
-    };
-  } catch (error) {
-    const notFound = error instanceof Error && "code" in error && (error as { code: string }).code === "GUEST_ORDER_NOT_FOUND";
-    return { ok: false, reason: notFound ? "not_found" : "error" };
-  }
+  const jar = await cookies();
+  return checkPayment(api(), session, (validatedSession) =>
+    establishReceiptCookieIfMissing(
+      (name) => jar.get(name)?.value,
+      (name, value, options) => jar.set(name, value, options),
+      validatedSession,
+      process.env.NODE_ENV === "production",
+    ),
+  );
 }
 
 /** Mock mode only: the stand-in Bachs page settles the payment, then returns like Bachs would. */

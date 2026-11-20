@@ -14,6 +14,8 @@ Each PR requires applicable lint, TypeScript checks, focused tests and builds. A
 - **Admin media and stock interactions:** deterministic tests for a stale inventory refresh completing after a newer stock save; metadata and stock saves sharing a per-variant exclusion window; stock Enter submitting only the stock form; an initial media read completing after an upload; upload/reorder/delete serialization; alt-text edits made during a pending save; delete failure feedback remaining visible in its confirmation dialog; and preview/object URL ownership across list, remount, metadata update and delete. These UI tests do not replace API authorization, R2 validation or PostgreSQL reservation concurrency tests.
 - **Operations:** independent deploy rollback/smoke checks, backup restore evidence, origin restriction and reconciliation recovery.
 
+The COD-414 synthetic PostgreSQL restore fixture and integrity assertions are under `infra/backup/fixtures/`. Apply them only to the disposable backup-drill stack in `infra/compose.backup-drill.yml`; do not reuse development, integration-test or production databases.
+
 ## Required test environment discipline
 Use a real isolated PostgreSQL instance for transaction/concurrency/migration integration tests. Bachs and SendByte tests start in sandboxes with synthetic customer data. Production credentials and customer data are not test fixtures.
 

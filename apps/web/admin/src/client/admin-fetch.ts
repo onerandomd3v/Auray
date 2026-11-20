@@ -21,7 +21,7 @@ export async function adminFetch<T>(path: string, init: RequestInit = {}): Promi
     const csrf = csrfCookie();
     if (!csrf) throw new AdminHttpError("Your owner session could not be verified. Sign in again.", 401, "OWNER_SESSION_REQUIRED");
     headers.set("x-csrf-token", csrf);
-    headers.set("content-type", "application/json");
+    if (!(typeof FormData !== "undefined" && init.body instanceof FormData)) headers.set("content-type", "application/json");
   }
   let response: Response;
   try {

@@ -15,7 +15,7 @@ export class R2ObjectStorage implements ObjectStorage {
   async upload(object: StoredObject): Promise<void> {
     const client = this.requireClient(); const key = validateKey(object.key);
     if (!object.contentType || object.contentType.length > 255 || !Buffer.isBuffer(object.body)) throw new ProviderError("R2", "validation", false);
-    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, Metadata: normalizeMetadata(object.metadata) });
+    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, CacheControl: object.cacheControl, Metadata: normalizeMetadata(object.metadata) });
     try { await client.send(command); }
     catch (error) { throw normalizeR2Error(error); }
   }

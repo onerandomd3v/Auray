@@ -6,7 +6,7 @@ export function orderApiErrorMessage(error: unknown, action: "read" | "correctio
   const status = error instanceof CatalogueError ? error.status : readStatus(error);
 
   if (code === "ADMIN_INTEGRATION_UNAVAILABLE") {
-    return "Order management is unavailable until the authenticated owner order service is connected.";
+    return "The authenticated owner order service is not available right now. Try again shortly.";
   }
   if (status === 401 || status === 403) {
     return "Your owner session could not be verified. Sign in again before viewing or changing order details.";

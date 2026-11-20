@@ -19,9 +19,32 @@ const allowedRoutes = [
   /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout)$/,
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
+  /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
+  /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/settings\/business$/i,
+  /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/(?:fulfilment(?:\/history)?|delivery-quotes(?:\/[0-9a-f-]{36}\/status)?|delivery-payment-events)$/i,
+  /^\/v1\/admin\/orders$/i,
+  /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}$/i,
+  /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
+  /^\/v1\/admin\/refunds\/review$/i,
+  /^\/v1\/admin\/refunds(?:\/[0-9a-f-]{36}(?:\/reconcile)?)?$/i,
   /^\/v1\/policies\/current$/,
 ];
+const businessSettingsFields = new Set(["expectedVersion", "businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"]);
+
+function safeBusinessSettingsFieldErrors(value: unknown): Array<{ path: string; code: string; message: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 16).flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const candidate = entry as Record<string, unknown>;
+    if (typeof candidate.path !== "string" || !businessSettingsFields.has(candidate.path)) return [];
+    const code = typeof candidate.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate.code)
+      ? candidate.code
+      : "INVALID_VALUE";
+    return [{ path: candidate.path, code, message: "Invalid value." }];
+  });
+}
 
 export function isAllowedAdminApiPath(path: string): boolean {
   const [pathname, query, ...extra] = path.split("?");
@@ -33,11 +56,28 @@ export function isAllowedAdminApiPath(path: string): boolean {
     ? new Set(["limit", "cursor", "q", "categoryId", "status"])
     : pathname === "/v1/admin/policies/history"
       ? new Set(["beforeVersion"])
+      : pathname === "/v1/admin/orders"
+        ? new Set(["page", "pageSize", "q", "orderStatus", "productPaymentStatus"])
+      : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
+        ? new Set(["cursor"])
       : new Set<string>();
   const keys = [...params.keys()];
   const uniqueAllowed = keys.every((key, index) => allowed.has(key) && params.getAll(key).length === 1 && keys.indexOf(key) === index);
   if (!uniqueAllowed) return false;
   if (pathname === "/v1/admin/policies/history") return /^[1-9]\d{0,15}$/.test(params.get("beforeVersion") ?? "") && Number.isSafeInteger(Number(params.get("beforeVersion")));
+  if (pathname === "/v1/admin/orders") {
+    const page = params.get("page"); const pageSize = params.get("pageSize"); const q = params.get("q");
+    const orderStatus = params.get("orderStatus"); const paymentStatus = params.get("productPaymentStatus");
+    return (page === null || /^[1-9]\d{0,6}$/.test(page) && Number(page) <= 1_000_000) &&
+      (pageSize === null || /^[1-9]\d{0,2}$/.test(pageSize) && Number(pageSize) <= 100) &&
+      (q === null || q.length <= 120 && !q.includes("\0")) &&
+      (orderStatus === null || ["pending", "confirmed", "completed", "on_hold", "cancelled"].includes(orderStatus)) &&
+      (paymentStatus === null || ["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"].includes(paymentStatus));
+  }
+  if (pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)) {
+    const cursor = params.get("cursor");
+    return cursor === null || cursor.length <= 80 && /^[A-Za-z0-9_-]+$/.test(cursor);
+  }
   for (const [key, value] of params) {
     if (key === "limit" && (!/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > 100)) return false;
     if (key === "q" && (value.length > 120 || value.includes("\0"))) return false;
@@ -166,7 +206,7 @@ export type AdminApiResult = Readonly<{ status: number; payload: unknown }>;
 export async function callAdminApi(
   request: Request,
   path: string,
-  method: "GET" | "POST" | "PUT" | "PATCH",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   credentialKind: AdminCredentialKind,
   body?: unknown,
   dependencies: AdminBffDependencies = {},
@@ -235,13 +275,14 @@ export async function callAdminApi(
     headers.set("x-auray-client-id", clientId);
   }
 
-  const contentHeaders: Record<string, string> = method === "GET" ? {} : { "content-type": "application/json" };
+  const multipart = typeof FormData !== "undefined" && body instanceof FormData;
+  const contentHeaders: Record<string, string> = method === "GET" || method === "DELETE" || multipart ? {} : { "content-type": "application/json" };
   let upstream: Response;
   try {
     upstream = await (dependencies.fetcher ?? fetch)(new URL(path, `${apiOrigin}/`), {
       method,
       headers: new Headers({ ...Object.fromEntries(headers), ...contentHeaders }),
-      body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+      body: method === "GET" || method === "DELETE" ? undefined : multipart ? body as FormData : JSON.stringify(body ?? {}),
       cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),
@@ -266,7 +307,21 @@ export async function callAdminApi(
     422: "Review the entered information and try again.",
     429: "Too many requests. Wait a moment and try again.",
   };
-  return { status: upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, payload: { error: { code: candidateCode, message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable." } } };
+  const error: Record<string, unknown> = {
+    code: candidateCode,
+    message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable.",
+  };
+  if (path === "/v1/admin/settings/business" && candidateCode === "BUSINESS_SETTINGS_VERSION_CONFLICT" &&
+      (errorRecord.currentVersion === null || Number.isSafeInteger(errorRecord.currentVersion) && Number(errorRecord.currentVersion) >= 1))
+    error.currentVersion = errorRecord.currentVersion;
+  if (/^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/fulfilment$/i.test(path) && candidateCode === "ORDER_VERSION_CONFLICT" &&
+      typeof errorRecord.currentVersion === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(errorRecord.currentVersion))
+    error.currentVersion = errorRecord.currentVersion;
+  if (path === "/v1/admin/settings/business" && upstream.status === 422 && candidateCode === "VALIDATION_FAILED") {
+    const fieldErrors = safeBusinessSettingsFieldErrors(errorRecord.fieldErrors);
+    if (fieldErrors.length > 0) error.fieldErrors = fieldErrors;
+  }
+  return { status: upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502, payload: { error } };
 }
 
 export function isAdminApiResult(value: AdminApiResult | Response): value is AdminApiResult {

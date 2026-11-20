@@ -10,6 +10,20 @@ jobs:
   workspace-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: auray_test
+          POSTGRES_PASSWORD: auray_test
+          POSTGRES_DB: auray_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U auray_test -d auray_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -23,6 +37,31 @@ jobs:
           node-version: '24'
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Install age CLI for backup script verification
+        run: sudo apt-get update && sudo apt-get install --yes age
+      - name: Prepare large isolated PostgreSQL archive fixture
+        run: |
+          postgres_id="$(docker ps --filter 'ancestor=postgres:18' --format '{{.ID}}' | head -n 1)"
+          test -n "$postgres_id"
+          docker exec "$postgres_id" psql -U auray_test -d auray_test -v ON_ERROR_STOP=1 \
+            -c 'CREATE TABLE backup_preflight_payload (id bigint PRIMARY KEY, payload text NOT NULL)'
+          docker exec "$postgres_id" psql -U auray_test -d auray_test -v ON_ERROR_STOP=1 \
+            -c 'INSERT INTO backup_preflight_payload SELECT n, md5(random()::text || clock_timestamp()::text || n::text) FROM generate_series(1, 300000) AS n'
+          docker_binary="$(command -v docker)"
+          printf '#!/usr/bin/env bash\nexec %q exec -e "PGPASSWORD=${FAKE_DUMP_PASSWORD:?}" %q pg_dump "$@"\n' \
+            "$docker_binary" "$postgres_id" >"$RUNNER_TEMP/pg_dump"
+          printf '#!/usr/bin/env bash\nexec %q exec -i %q pg_restore "$@"\n' \
+            "$docker_binary" "$postgres_id" >"$RUNNER_TEMP/pg_restore"
+          chmod 700 "$RUNNER_TEMP/pg_dump" "$RUNNER_TEMP/pg_restore"
+          echo "$RUNNER_TEMP" >>"$GITHUB_PATH"
+      - name: Verify encrypted backup and retention scripts
+        env:
+          FAKE_DUMP_HOST: 127.0.0.1
+          FAKE_DUMP_PORT: 5432
+          FAKE_DUMP_USER: auray_test
+          FAKE_DUMP_PASSWORD: auray_test
+          FAKE_DUMP_DATABASE: auray_test
+        run: bash infra/backup/test-backup-scripts.sh
       - name: Verify monorepo packages and lockfile
         run: pnpm verify:workspace
       - name: Validate public commerce API contract and fixtures

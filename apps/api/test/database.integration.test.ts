@@ -10,6 +10,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { Pool, type PoolClient } from "pg";
 import { test } from "node:test";
+import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
@@ -17,6 +18,8 @@ import { PolicyService, type PolicyTransaction } from "../src/policies/policy.se
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
+import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
+import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -26,6 +29,8 @@ import { AppModule } from "../src/app.module.js";
 import { createApiApplication } from "../src/main.js";
 import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-auth/admin-auth.service.js";
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
+import { ProductMediaService } from "../src/catalogue/product-media.service.js";
+import type { ObjectStorage } from "../src/providers/contracts.js";
 
 loadEnv({ path: resolve(process.cwd(), "../../.env.local") });
 
@@ -102,6 +107,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  await pool.query("truncate store_settings");
+  const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
+  const businessSettingsMigrationClient = await pool.connect();
+  await businessSettingsMigrationClient.query("begin");
+  try {
+    await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
+    await businessSettingsMigrationClient.query("commit");
+  } catch (error) {
+    await businessSettingsMigrationClient.query("rollback");
+    throw error;
+  } finally {
+    businessSettingsMigrationClient.release();
+  }
+  await migrate(db, { migrationsFolder });
+  assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 0,
+    "the isolated pre-0023 migration creates no placeholder business settings");
   const deliveryProbe = randomUUID();
   const deliveryProbeRow = (await pool.query<{ id: string }>(
     "insert into email_outbox (idempotency_key,event_type,recipient,payload) values ($1,'guest_order.status','review@example.test','{}') returning id",
@@ -128,6 +150,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const refundWebhookClaimMigrationHash = await hashFor("0019_refund_webhook_claim_token.sql");
     const sendByteDeliveryTrackingMigrationHash = await hashFor("0020_sendbyte_delivery_tracking.sql");
     const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
+    const productMediaLifecycleMigrationHash = await hashFor("0022_product_media_lifecycle.sql");
+    const businessSettingsMigrationHash = await hashFor("0023_business_settings_owner_contract.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
       await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
       await migrationClient.query("drop function if exists auray_enqueue_order_email()");
@@ -150,6 +174,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        // Rewind the current head migration before removing older entries so Drizzle
+        // can replay the intentionally simulated legacy schema in order.
+        await migrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
+        await migrationClient.query("alter table product_media drop constraint if exists product_media_storage_state_check, drop column if exists storage_state");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [productMediaLifecycleMigrationHash]);
         await revertRefundMigrations(migrationClient);
         // Rewind later migrations too; Drizzle only reapplies versions after its latest ledger entry.
         await migrationClient.query("alter table policy_drafts drop constraint policy_drafts_revision_positive");
@@ -177,7 +207,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await pool.query("update admin_users set totp_secret_encrypted='encrypted-key:v1',totp_enabled_at=clock_timestamp() where id=2");
     await pool.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.bootstrap_completed','admin_user','1','{}'),(1,'admin.mfa_recovery_started','admin_auth_challenge','legacy-grant','{}'),(2,'admin.bootstrap_completed','admin_user','2','{}'),(2,'admin.mfa_enrolled','admin_user','2','{}'),(3,'admin.bootstrap_completed','admin_user','3','{}'),(null,'admin.operator_recovery','admin_user','3','{}')");
     await pool.query("insert into admin_sessions (admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at) values (1,$1,$2,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(2,$3,$4,1,clock_timestamp(),clock_timestamp()+interval '1 hour'),(3,$5,$6,1,clock_timestamp(),clock_timestamp()+interval '1 hour')", ["a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64), "f".repeat(64)]);
+    await pool.query("insert into store_settings(id,business_name) values(1,'   ')");
     await migrate(db, { migrationsFolder });
+    assert.equal((await pool.query("select business_name from store_settings where id=1")).rows[0]!.business_name, "   ",
+      "migration preserves a blank legacy business name without inventing a replacement");
+    assert.equal((await pool.query<{ convalidated: boolean }>("select convalidated from pg_constraint where conname='store_settings_business_name_nonempty'")).rows[0]!.convalidated, false,
+      "the nonempty name constraint is staged until legacy data is corrected");
+    await pool.query("update store_settings set business_name='Auray Legacy' where id=1");
+    await assert.rejects(pool.query("update store_settings set business_name='   ' where id=1"), { code: "23514" },
+      "the staged check still rejects new invalid values");
     assert.equal((await pool.query("select revision from policy_drafts where id=1")).rows[0]!.revision, 1,
       "the new draft revision migration backfills a populated older draft");
     const migratedOwners = await pool.query<{ id: number; mfa_state: string }>("select id,mfa_state from admin_users order by id");
@@ -225,10 +263,204 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     products, provider_webhook_events, refund_attempts, refund_events, refund_requests,
     stock_reservations, store_settings, variant_stock CASCADE`);
 
+  await context.test("admin order reads execute against migrated PostgreSQL and derive owner projections", async () => {
+    const suffix = randomUUID();
+    const referencePrefix = `AO-${suffix.slice(0, 8).toUpperCase()}`;
+    let policyId: string | undefined;
+    let categoryId: string | undefined;
+    let productId: string | undefined;
+    let variantId: string | undefined;
+    const ownerId = 1;
+
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("insert into admin_users(id,email,password_hash) values($1,$2,$3)", [ownerId, `${suffix}@admin.example.test`, "integration-test-password-hash"]);
+      policyId = (await client.query<{ id: string }>(
+        "insert into policy_versions(version_number,content,content_sha256) values($1,'integration policy',$2) returning id",
+        [Math.floor(Date.now() / 1000), createHash("sha256").update(suffix).digest("hex")],
+      )).rows[0]!.id;
+      categoryId = (await client.query<{ id: string }>(
+        "insert into product_categories(slug,name) values($1,'Admin order integration') returning id", [`admin-orders-${suffix}`],
+      )).rows[0]!.id;
+      productId = (await client.query<{ id: string }>(
+        "insert into products(category_id,slug,name) values($1,$2,'Current product name') returning id", [categoryId, `admin-order-${suffix}`],
+      )).rows[0]!.id;
+      variantId = (await client.query<{ id: string }>(
+        "insert into product_variants(product_id,sku,size,color,price_kobo) values($1,$2,'S','Current colour',1200) returning id",
+        [productId, `ADMIN-${suffix.slice(0, 12)}`],
+      )).rows[0]!.id;
+
+      const createOrder = async (label: string, orderStatus: string, fulfilmentStatus = "unfulfilled") => {
+        const checkoutId = (await client.query<{ id: string }>(
+          "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'ordered',$2,1200) returning id",
+          [`admin-orders:${suffix}:${label}`, policyId],
+        )).rows[0]!.id;
+        const reference = `${referencePrefix}-${label.toUpperCase()}`;
+        const orderId = (await client.query<{ id: string }>(
+          `insert into orders(checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,
+             customer_phone,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+           values($1,$2,$3,$4,$5,$6,'+2348012345678',$7::jsonb,1200,$8,'Accepted integration policy',clock_timestamp()) returning id`,
+          [checkoutId, reference, orderStatus, fulfilmentStatus, `Customer ${referencePrefix}`, `${referencePrefix.toLowerCase()}@buyer.example.test`,
+            JSON.stringify({ line1: "Private street 1", line2: null, city: "Lagos", state: "Lagos", postalCode: null, country: "NG" }), policyId],
+        )).rows[0]!.id;
+        return { id: orderId, reference };
+      };
+      const createPaymentAttempt = async (orderId: string, label: string, status: "pending" | "failed" | "succeeded") => {
+        const key = `admin-orders:${suffix}:${label}`;
+        const result = status === "succeeded"
+          ? await client.query<{ id: string }>(
+            `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,
+               provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+             values($1,$2,'bachs','succeeded',1200,'12.00','12.00','NGN','decimal_ngn',$3,$4,clock_timestamp()) returning id`,
+            [orderId, key, `provider-ref-${label}`, `provider-session-${label}`],
+          )
+          : await client.query<{ id: string }>(
+            `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_currency,provider_amount_unit)
+             values($1,$2,'bachs',$3,1200,'12.00','NGN','decimal_ngn') returning id`,
+            [orderId, key, status],
+          );
+        const id = result.rows[0]!.id;
+        return id;
+      };
+
+      const pending = await createOrder("pending", "pending_payment");
+      await createPaymentAttempt(pending.id, "pending-first", "failed");
+      await createPaymentAttempt(pending.id, "pending-current", "pending");
+
+      const paid = await createOrder("paid", "paid", "dispatched");
+      const paidAttempt = await createPaymentAttempt(paid.id, "paid", "succeeded");
+      await client.query(
+        "insert into order_items(order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,unit_price_kobo,quantity,line_total_kobo) values($1,$2,$3,'Snapshot product name','SNAPSHOT-SKU','XS','Snapshot colour',1200,1,1200)",
+        [paid.id, productId, variantId],
+      );
+      const quoteId = (await client.query<{ id: string }>(
+        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,accepted_at) values($1,500,'accepted',$2,clock_timestamp()) returning id",
+        [paid.id, ownerId],
+      )).rows[0]!.id;
+      await client.query(
+        "insert into delivery_payment_events(order_id,quote_id,status,recorded_by) values($1,$2,'paid',$3)", [paid.id, quoteId, ownerId],
+      );
+      await client.query("insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'orders.guest_created','order',$2,$3::jsonb)",
+        [ownerId, paid.id, JSON.stringify({ orderReference: paid.reference, privateMarker: `never-return-${suffix}`, providerReference: `hidden-ref-${suffix}` })]);
+      await client.query("insert into payment_events(payment_attempt_id,event_type,next_status) values($1,'collection.succeeded','succeeded')", [paidAttempt]);
+      await client.query("update products set name='Mutated current product name' where id=$1", [productId]);
+      await client.query("update product_variants set color='Mutated current colour' where id=$1", [variantId]);
+
+      const partial = await createOrder("partial", "paid");
+      const partialAttempt = await createPaymentAttempt(partial.id, "partial", "succeeded");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,300,'succeeded',$3)",
+        [partialAttempt, `admin-orders:${suffix}:partial-refund`, ownerId]);
+
+      const refunded = await createOrder("refunded", "paid");
+      const refundedAttempt = await createPaymentAttempt(refunded.id, "refunded", "succeeded");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,1200,'succeeded',$3)",
+        [refundedAttempt, `admin-orders:${suffix}:full-refund`, ownerId]);
+
+      const refundPending = await createOrder("refund-pending", "paid");
+      const refundPendingAttempt = await createPaymentAttempt(refundPending.id, "refund-pending-captured", "succeeded");
+      await createPaymentAttempt(refundPending.id, "refund-pending-retry", "pending");
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,300,'pending',$3)",
+        [refundPendingAttempt, `admin-orders:${suffix}:pending-refund`, ownerId]);
+
+      const requoted = await createOrder("requoted", "paid");
+      await createPaymentAttempt(requoted.id, "requoted", "succeeded");
+      const acceptedQuoteId = (await client.query<{ id: string }>(
+        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,quoted_at,accepted_at) values($1,500,'accepted',$2,clock_timestamp()-interval '1 minute',clock_timestamp()) returning id",
+        [requoted.id, ownerId],
+      )).rows[0]!.id;
+      await client.query("insert into delivery_payment_events(order_id,quote_id,status,recorded_by) values($1,$2,'paid',$3)", [requoted.id, acceptedQuoteId, ownerId]);
+      await client.query("insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,quoted_at) values($1,700,'quoted',$2,clock_timestamp())", [requoted.id, ownerId]);
+
+      const service = new AdminOrdersService(client as unknown as Pool);
+      const allFirstPage = await service.list({ q: referencePrefix, page: 1, pageSize: 2 });
+      const allSecondPage = await service.list({ q: referencePrefix, page: 2, pageSize: 2 });
+      const allThirdPage = await service.list({ q: referencePrefix, page: 3, pageSize: 2 });
+      assert.equal(allFirstPage.total, 6);
+      assert.deepEqual([allFirstPage.data.length, allSecondPage.data.length, allThirdPage.data.length], [2, 2, 2]);
+      const allPages = [allFirstPage, allSecondPage, allThirdPage];
+      assert.equal(new Set(allPages.flatMap((page) => page.data).map((order) => order.orderReference)).size, 6,
+        "pages return distinct orders in a deterministic order");
+      assert.equal(JSON.stringify(allPages).includes("+2348012345678"), false, "the owner list excludes phone numbers");
+      assert.equal(JSON.stringify(allPages).includes("Private street 1"), false, "the owner list excludes delivery addresses");
+      assert.equal(JSON.stringify(allPages).includes(`provider-ref-${suffix}`), false, "the owner list excludes provider references");
+
+      for (const expected of ["pending", "paid", "partially_refunded", "refunded", "refund_pending"] as const) {
+        const statusPage = await service.list({ q: referencePrefix, productPaymentStatus: expected, page: 1, pageSize: 10 });
+        assert.equal(statusPage.total, expected === "paid" ? 2 : 1);
+        assert.ok(statusPage.data.every((order) => order.productPaymentStatus === expected));
+      }
+      assert.equal((await service.list({ q: referencePrefix, orderStatus: "confirmed", page: 1, pageSize: 10 })).total, 5,
+        "paid and refund-state orders map to confirmed while the pending checkout remains pending");
+      assert.equal((await service.list({ q: "no-such-order-reference", page: 1, pageSize: 10 })).total, 0);
+
+      const detail = await service.get(paid.reference);
+      assert.equal(detail.productPaymentStatus, "paid");
+      assert.equal(detail.fulfilmentStatus, "dispatched");
+      assert.equal(detail.deliveryPaymentStatus, "paid");
+      assert.equal(detail.customer.phone, "+2348012345678");
+      assert.equal(detail.deliveryAddress.line1, "Private street 1");
+      assert.equal(detail.items[0]?.productName, "Snapshot product name");
+      assert.equal(detail.items[0]?.sku, "SNAPSHOT-SKU");
+      assert.equal(detail.items[0]?.color, "Snapshot colour");
+      assert.deepEqual(detail.history.map((event) => event.kind), ["order_created", "payment_updated"]);
+      assert.equal(JSON.stringify(detail).includes(`never-return-${suffix}`), false, "detail returns fixed audit summaries, not raw audit JSON");
+      assert.equal(JSON.stringify(detail).includes(`hidden-ref-${suffix}`), false, "detail excludes provider references");
+      assert.equal(JSON.stringify(detail).includes("providerSessionId"), false);
+      assert.equal((await service.get(requoted.reference)).deliveryPaymentStatus, "unpaid",
+        "a delivery payment recorded against a superseded quote does not mark its replacement quote paid");
+      await assert.rejects(service.get(`${referencePrefix}-MISSING`), (error: unknown) =>
+        typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
   assert.equal(Number(tables[0]?.count), 33, "expected all commerce and admin-auth tables in public schema");
+  const businessSettingsColumns = await pool.query<{ column_name: string }>(
+    "select column_name from information_schema.columns where table_schema='public' and table_name='store_settings'",
+  );
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "whatsapp_url"));
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "version"));
+  assert.ok(businessSettingsColumns.rows.some((column) => column.column_name === "created_at"));
+
+  const previousMediaOrigin = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
+  process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  const mediaKeySet: string[] = []; let rejectMediaDelete = true;
+  const mediaStorage: ObjectStorage = {
+    upload: async (object) => { mediaKeySet.push(object.key); },
+    get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/png" }),
+    delete: async (key) => { mediaKeySet.push(`deleted:${key}`); if (rejectMediaDelete) throw new ProviderError("R2", "retryable", true); },
+  };
+  const mediaCategoryId = randomUUID(); const mediaProductId = randomUUID();
+  await pool.query("insert into product_categories(id,name,slug) values($1,'Media tests',$2)", [mediaCategoryId, `media-${mediaCategoryId}`]);
+  await pool.query("insert into products(id,category_id,slug,name) values($1,$2,$3,'Media test product')", [mediaProductId, mediaCategoryId, `media-${mediaProductId}`]);
+  const mediaService = new ProductMediaService(db as never, mediaStorage);
+  try {
+    const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 30, g: 50, b: 90 } } }).png().toBuffer();
+    const uploadedMedia = await mediaService.upload(mediaProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Media test product front");
+    const persistedMedia = await pool.query<{ storage_key: string; public_url: string; content_type: string; byte_size: number; storage_state: string }>("select storage_key,public_url,content_type,byte_size,storage_state from product_media where id=$1", [uploadedMedia.id]);
+    assert.equal(persistedMedia.rows[0]?.storage_key, mediaKeySet[0]);
+    assert.equal(persistedMedia.rows[0]?.public_url.startsWith("https://media.example.test/products/"), true);
+    assert.equal(persistedMedia.rows[0]?.content_type, "image/png");
+    assert.equal(Number(persistedMedia.rows[0]?.byte_size), image.length);
+    assert.equal(persistedMedia.rows[0]?.storage_state, "ready");
+    await assert.rejects(mediaService.delete(String(uploadedMedia.id)), ProviderError);
+    assert.equal((await pool.query("select storage_state from product_media where id=$1", [uploadedMedia.id])).rows[0]?.storage_state, "deleting");
+    rejectMediaDelete = false;
+    await mediaService.delete(String(uploadedMedia.id));
+    assert.equal((await pool.query("select id from product_media where id=$1", [uploadedMedia.id])).rowCount, 0);
+  } finally {
+    if (previousMediaOrigin === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
+    else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previousMediaOrigin;
+    await pool.query("delete from product_media where product_id=$1", [mediaProductId]);
+    await pool.query("delete from products where id=$1", [mediaProductId]);
+    await pool.query("delete from product_categories where id=$1", [mediaCategoryId]);
+  }
 
   const ownerPassword = "correct horse battery staple phrase";
   await pool.query(`create or replace function reject_admin_bootstrap_audit() returns trigger language plpgsql as $$ begin if new.action='admin.bootstrap_completed' then raise exception 'simulated bootstrap audit failure'; end if; return new; end; $$`);
@@ -550,6 +782,96 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const sessionHeaders = { ...bffHeaders, authorization: `Bearer ${httpSession.sessionToken}` };
       assert.equal((await fetch(`${httpBase}/admin/auth/session`, { headers: sessionHeaders })).status, 200,
         "a completed MFA session passes the actual HTTP owner guard");
+      const businessSettingsUrl = `${httpBase}/admin/settings/business`;
+      const publicSettingsUrl = `${httpBase}/store-info`;
+      const uninitializedPublicSettings = await fetch(publicSettingsUrl);
+      assert.equal(uninitializedPublicSettings.status, 200);
+      assert.deepEqual(await uninitializedPublicSettings.json(), { data: null });
+      assert.match(uninitializedPublicSettings.headers.get("cache-control") ?? "", /s-maxage=60/);
+      assert.deepEqual(await (await fetch(businessSettingsUrl, { headers: sessionHeaders })).json(), { data: null });
+      assert.equal((await fetch(businessSettingsUrl, { headers: bffHeaders })).status, 401,
+        "the owner settings route rejects requests without an owner session");
+      const noCsrfSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+      });
+      assert.equal(noCsrfSettings.status, 403, "owner settings mutations require CSRF");
+      const wrongOriginSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, origin: "https://attacker.example.invalid", "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+      });
+      assert.equal(wrongOriginSettings.status, 403, "owner settings mutations reject an untrusted Origin");
+      const settingsInput = {
+        expectedVersion: null,
+        businessName: "  Auray Atelier  ",
+        supportEmail: "  Support@example.test  ",
+        supportPhone: " +2348012345678 ",
+        whatsappUrl: " https://wa.me/2348012345678 ",
+        businessAddress: " Lagos, Nigeria ",
+      };
+      const invalidSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, credentials: "should-not-be-accepted" }),
+      });
+      assert.equal(invalidSettings.status, 422, "unknown settings properties are rejected through the API validation error contract");
+      const createdSettingsResponse = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify(settingsInput),
+      });
+      assert.equal(createdSettingsResponse.status, 200, `owner can initialize settings: ${await createdSettingsResponse.clone().text()}`);
+      const createdSettings = await createdSettingsResponse.json() as { data: Record<string, unknown> };
+      assert.equal(createdSettings.data.version, 1);
+      assert.equal(createdSettings.data.businessName, "Auray Atelier");
+      assert.equal(createdSettings.data.supportEmail, "Support@example.test",
+        "contact normalization trims values and preserves the email local-part case");
+      assert.equal(createdSettings.data.supportPhone, "+2348012345678");
+      const ownerSettingsResponse = await fetch(businessSettingsUrl, { headers: sessionHeaders });
+      assert.equal(ownerSettingsResponse.status, 200);
+      assert.deepEqual(Object.keys((await ownerSettingsResponse.json() as { data: Record<string, unknown> }).data).sort(),
+        ["businessAddress", "businessName", "createdAt", "supportEmail", "supportPhone", "updatedAt", "version", "whatsappUrl"]);
+      const concurrentSettings = await Promise.all([1, 2].map((suffix) => fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, expectedVersion: 1, businessName: `Auray Atelier ${suffix}` }),
+      })));
+      assert.deepEqual(concurrentSettings.map((result) => result.status).sort(), [200, 409],
+        "concurrent writes with the same version allow exactly one winner");
+      const staleSettings = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({ ...settingsInput, expectedVersion: 1 }),
+      });
+      assert.equal(staleSettings.status, 409);
+      const staleSettingsBody = await staleSettings.json() as { code: string; currentVersion?: number };
+      assert.equal(staleSettingsBody.code, "BUSINESS_SETTINGS_VERSION_CONFLICT");
+      assert.equal(staleSettingsBody.currentVersion, 2);
+      const publicSettings = await fetch(publicSettingsUrl);
+      const publicSettingsPayload = await publicSettings.json() as { data: Record<string, unknown> };
+      assert.deepEqual(Object.keys(publicSettingsPayload.data).sort(), ["businessAddress", "businessName", "supportEmail", "supportPhone", "whatsappUrl"]);
+      const clearedSettingsResponse = await fetch(businessSettingsUrl, {
+        method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: 2,
+          businessName: publicSettingsPayload.data.businessName,
+          supportEmail: "   ",
+          supportPhone: " ",
+          whatsappUrl: "   ",
+          businessAddress: " ",
+        }),
+      });
+      assert.equal(clearedSettingsResponse.status, 200, "owner can clear optional contacts: " + await clearedSettingsResponse.clone().text());
+      const clearedOwnerSettings = await clearedSettingsResponse.json() as { data: Record<string, unknown> };
+      const clearedPublicSettings = await (await fetch(publicSettingsUrl)).json() as { data: Record<string, unknown> };
+      for (const field of ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress"]) {
+        assert.equal(clearedOwnerSettings.data[field], null, "owner read returns null for cleared " + field);
+        assert.equal(clearedPublicSettings.data[field], null, "public read returns null for cleared " + field);
+      }
+      const settingsAudit = await pool.query<{ action: string; details: Record<string, unknown> }>(
+        "select action,details from audit_events where action in ('business_settings.created','business_settings.updated') order by (details->>'version')::int",
+      );
+      assert.deepEqual(settingsAudit.rows, [
+        { action: "business_settings.created", details: { version: 1, changedFields: ["businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+        { action: "business_settings.updated", details: { version: 2, changedFields: ["businessName"] } },
+        { action: "business_settings.updated", details: { version: 3, changedFields: ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+      ], "audit rows contain exactly the version and changed field names, with no contact values");
       const noCsrfRefund = await fetch(`${httpBase}/admin/refunds`, {
         method: "POST", headers: { ...sessionHeaders, "content-type": "application/json" },
         body: JSON.stringify({ paymentAttemptId: randomUUID(), amountKobo: "10000", idempotencyKey: `refund-http-${randomUUID()}`, confirmed: true }),
@@ -1083,6 +1405,112 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "insert into orders (checkout_attempt_id, order_reference, customer_name, customer_email, customer_phone, delivery_address, product_total_kobo, accepted_policy_version_id, accepted_policy_content, policy_accepted_at) values ($1, 'TEST-ORDER-1', 'Test buyer', 'buyer@example.invalid', '+2340000000000', '{}'::jsonb, 2500, $2, 'test policy', now()) returning id",
     [checkoutRows[0]!.id, policyId],
   );
+  const fulfilment = new FulfilmentService(pool);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "unpaid orders cannot enter fulfilment");
+  await pool.query(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_amount_paid,provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+    values($1,'fulfilment-authoritative-payment','bachs','succeeded',2500,'25.00','25.00','NGN','decimal_ngn','verified-reference','verified-session',clock_timestamp())`, [orderRows[0]!.id]);
+  await pool.query("update orders set order_status='on_hold' where id=$1", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "a succeeded attempt cannot bypass the on_hold order safeguard");
+  await pool.query("update orders set order_status='cancelled' where id=$1", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "a succeeded attempt cannot bypass the cancelled order safeguard");
+  await pool.query("update orders set order_status='paid' where id=$1", [orderRows[0]!.id]);
+  await pool.query("update payment_attempts set status='disputed' where order_id=$1 and provider='bachs'", [orderRows[0]!.id]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "disputed Bachs attempts cannot authorize fulfilment");
+  await pool.query("update payment_attempts set status='succeeded' where order_id=$1 and provider='bachs'", [orderRows[0]!.id]);
+  const authoritativeAttemptId = (await pool.query<{ id: string }>("select id from payment_attempts where order_id=$1 and provider='bachs'", [orderRows[0]!.id])).rows[0]!.id;
+  await pool.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,requested_by,status) values($1,'fulfilment-active-refund',1000,1,'requested')", [authoritativeAttemptId]);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "processing", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "an active product refund blocks outbound fulfilment even after payment success");
+  await pool.query("update refund_requests set status='failed' where idempotency_key='fulfilment-active-refund'");
+  await assert.rejects(fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 0 }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 422,
+    "zero-kobo delivery quotes are rejected");
+  await assert.rejects(fulfilment.createQuote("MISSING-ORDER", { amountKobo: 100 }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404,
+    "delivery quotes cannot be created for missing orders");
+  await assert.rejects(fulfilment.quoteHistory("MISSING-ORDER"), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404,
+    "quote history rejects missing orders");
+  const firstQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 125000, notes: "Courier" }, 1);
+  const secondQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 150000 }, 1);
+  assert.equal(secondQuote.currency, "NGN", "delivery quote currency is always NGN");
+  assert.equal(secondQuote.amountKobo, "150000", "quotes store positive integer kobo values");
+  assert.equal((await pool.query("select status from delivery_quotes where id=$1", [firstQuote.id])).rows[0]!.status, "superseded");
+  assert.equal((await fulfilment.quoteHistory("TEST-ORDER-1")).data[0]!.id, secondQuote.id,
+    "quote history sorts by insertion time after order-lock acquisition");
+  await fulfilment.updateQuote("TEST-ORDER-1", secondQuote.id, "accepted", 1);
+  const { rows: otherCheckoutRows } = await pool.query<{ id: string }>(
+    "insert into checkout_attempts (idempotency_key, status, policy_version_id, product_total_kobo) values ('schema-test-checkout-other', 'priced', $1, 2500) returning id", [policyId]);
+  await pool.query("insert into orders (checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at) values($1,'TEST-ORDER-OTHER','Other buyer','other@example.invalid','+2340000000001','{}'::jsonb,2500,$2,'test policy',now())", [otherCheckoutRows[0]!.id, policyId]);
+  const otherOrderQuote = await fulfilment.createQuote("TEST-ORDER-OTHER", { amountKobo: 100 }, 1);
+  await assert.rejects(fulfilment.updateQuote("TEST-ORDER-1", randomUUID(), "accepted", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404,
+    "quote status cannot be changed with a missing quote reference");
+  await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: randomUUID(), status: "paid" }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 422,
+    "manual payment cannot reference an unknown quote");
+  await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: otherOrderQuote.id, status: "paid" }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 422,
+    "manual payment cannot attach a quote belonging to a different order");
+  await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: firstQuote.id, status: "paid" }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "paid delivery observations require an accepted quote");
+  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "unpaid" }, 1);
+  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
+  const eventCountBeforeDuplicate = Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count);
+  const uppercaseQuoteId = secondQuote.id.toUpperCase();
+  const duplicatePayment = await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: uppercaseQuoteId, status: "paid" }, 1);
+  assert.equal(duplicatePayment.unchanged, true);
+  assert.equal(Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count), eventCountBeforeDuplicate,
+    "an identical uppercase-UUID payment replay does not append another event");
+  await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "unpaid" }, 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "paid delivery observations cannot move backwards to unpaid");
+  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "refunded" }, 1);
+  const declinedQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 175000 }, 1);
+  await fulfilment.updateQuote("TEST-ORDER-1", declinedQuote.id, "declined", 1);
+  assert.equal((await pool.query("select status from delivery_quotes where id=$1", [declinedQuote.id])).rows[0]!.status, "declined",
+    "owners can decline a quoted delivery amount while retaining the quote history");
+  await assert.rejects(fulfilment.updateQuote("TEST-ORDER-1", declinedQuote.id, "accepted", 1), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    "declined quotes cannot be accepted later");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_quote.created' and entity_type='delivery_quote' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), 3,
+    "each delivery quote creation records an audit event");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_payment.recorded' and entity_type='delivery_payment_event' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), 3,
+    "each nonduplicate manual delivery observation records an audit event");
+  const paymentAudits = (await pool.query<{ actorAdminId: number; details: { quoteId: string; newStatus: string } }>("select actor_admin_id as \"actorAdminId\",details from audit_events where action='delivery_payment.recorded' and details->>'orderReference'='TEST-ORDER-1' order by occurred_at,id")).rows;
+  assert.deepEqual(paymentAudits.map(event => event.actorAdminId), [1, 1, 1], "manual delivery audits retain the authenticated owner identity");
+  assert.deepEqual(paymentAudits.map(event => event.details.newStatus), ["unpaid", "paid", "refunded"], "manual delivery audits preserve each state observation");
+  assert.ok(paymentAudits.every(event => event.details.quoteId === secondQuote.id), "manual delivery audits retain the associated quote reference");
+  assert.deepEqual((await pool.query("select status from delivery_payment_events where order_id=$1 order by recorded_at,id", [orderRows[0]!.id])).rows.map(row => row.status), ["unpaid", "paid", "refunded"],
+    "manual delivery payment records retain their append-only history");
+  assert.deepEqual((await pool.query("select status from payment_attempts where order_id=$1 and provider='bachs'", [orderRows[0]!.id])).rows.map(row => row.status), ["succeeded"],
+    "off-platform delivery observations do not mutate Bachs product-payment state");
+  assert.equal((await pool.query("select product_total_kobo::text as total from orders where id=$1", [orderRows[0]!.id])).rows[0]!.total, "2500",
+    "delivery quotes and payment observations do not change the product total");
+  const transitions = await Promise.all([
+    fulfilment.transition("TEST-ORDER-1", "processing", 1),
+    fulfilment.transition("TEST-ORDER-1", "processing", 1),
+  ]);
+  assert.equal(transitions.filter((row) => row.unchanged).length, 1, "concurrent identical state requests commit one transition and one idempotent replay");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action='order.fulfilment.processing'", [orderRows[0]!.id])).rows[0]!.count), 1);
+  await assert.rejects(fulfilment.transition("TEST-ORDER-1", "dispatched", 999), { code: "23503" }, "audit FK failure rolls the state update back");
+  assert.equal((await pool.query("select fulfilment_status from orders where id=$1", [orderRows[0]!.id])).rows[0]!.fulfilment_status, "processing");
+  await fulfilment.transition("TEST-ORDER-1", "dispatched", 1);
+  await fulfilment.transition("TEST-ORDER-1", "delivered", 1);
+  await fulfilment.transition("TEST-ORDER-1", "returned", 1);
+  assert.deepEqual((await pool.query("select action from audit_events where entity_id=$1 and action like 'order.fulfilment.%' order by occurred_at,id", [orderRows[0]!.id])).rows.map(row => row.action), [
+    "order.fulfilment.processing", "order.fulfilment.dispatched", "order.fulfilment.delivered", "order.fulfilment.returned",
+  ], "valid outbound and return transitions retain ordered audit history");
   const { rows: itemRows } = await pool.query<{ id: string }>(
     "insert into order_items (order_id, product_id, variant_id, product_name_snapshot, sku_snapshot, size_snapshot, color_snapshot, unit_price_kobo, quantity, line_total_kobo) values ($1, $2, $3, 'Test product', 'TEST-1', 'M', 'Black', 2500, 1, 2500) returning id",
     [orderRows[0]!.id, productRows[0]!.id, variantRows[0]!.id],
@@ -2288,6 +2716,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             },
           };
           const refunds = new RefundService(pool, refundGateway as never);
+          const reviewBeforeRefund = await refunds.listReviewPayments();
+          const eligiblePayment = reviewBeforeRefund.data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+          assert.equal(eligiblePayment?.eligible, true, "the authenticated review contract marks a stored, refund-capable NGN card payment eligible");
+          assert.equal(eligiblePayment?.amountKobo, "10000");
+          assert.equal(eligiblePayment?.maxRefundAmountKobo, "10000", "the backend caps the review amount at its immutable product total");
+          assert.equal(eligiblePayment?.currency, "NGN");
+          assert.equal(eligiblePayment?.canRetry, false, "new eligible payments do not advertise a retry capability");
           const idempotencyKey = `refund-concurrent-${randomUUID()}`;
           const input = { paymentAttemptId, amountKobo: "10000", idempotencyKey, reason: "owner approved product refund", confirmed: true, adminId: 1 };
           await assert.rejects(() => refunds.create({ ...input, idempotencyKey: `refund-product-cap-${randomUUID()}`, amountKobo: "10001" }),
@@ -2300,6 +2735,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            const retryablePreflight = await refunds.create(input);
            assert.equal((retryablePreflight as { status: string }).status, "requested",
              "a transient eligibility inquiry failure remains retryable while the refund is undispatched");
+           const reviewWithActiveRequest = (await refunds.listReviewPayments()).data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+           assert.equal(reviewWithActiveRequest?.eligible, false, "an active refund intent disables a second owner request");
+           assert.equal(reviewWithActiveRequest?.refund?.status, "requested");
+           assert.equal(reviewWithActiveRequest?.canRetry, false, "active refund state disables replacement attempts");
+           const preflightRequestId = String((await pool.query("select id from refund_requests where idempotency_key=$1", [idempotencyKey])).rows[0]!.id);
+           const initialAudit = await refunds.listReviewHistory(paymentAttemptId);
+           assert.ok(initialAudit.data.some((event) => event.eventType === "refund.requested" && event.refundRequestId === preflightRequestId),
+             "payment-scoped audit reads include request identity and only events for this payment attempt");
            assert.equal(providerRefundCalls, 0, "a failed preflight never calls the refund endpoint");
            const persistedPreflight = await pool.query(
              "select count(*)::int as count from refund_attempts where refund_request_id=(select id from refund_requests where idempotency_key=$1) and status='requested' and dispatched_at is null",
@@ -2315,7 +2758,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              "a same-key replay retires an undispatched request after its provider write scope changes");
            assert.equal(providerRefundCalls, 0, "retiring an unsent intent never calls Bachs");
           process.env.BACHS_API_KEY = originalBachsKey;
-           const activeInput = { ...input, idempotencyKey: `refund-concurrent-${randomUUID()}` };
+          const activeInput = { ...input, idempotencyKey: `refund-concurrent-${randomUUID()}`, retryOfRefundId: preflightRequestId };
           const firstRefund = refunds.create(activeInput);
           firstRefundState.task = firstRefund;
           const providerDispatchStarted = await Promise.race([
@@ -2333,6 +2776,32 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const createdRefund = await firstRefund;
           assert.equal((createdRefund as { status: string }).status, "pending");
           assert.equal(providerRefundCalls, 1);
+          const createdRequestId = String((createdRefund as { id: string }).id);
+          const createdAttemptId = String((await pool.query("select id from refund_attempts where refund_request_id=$1", [createdRequestId])).rows[0]!.id);
+          await pool.query(
+            `with event_time as (select clock_timestamp() as at)
+             insert into refund_events (refund_request_id,refund_attempt_id,event_type,status,details,recorded_at)
+             select $1,$2,'refund.pagination_test','pending','{}'::jsonb,event_time.at from event_time cross join generate_series(1,55)`,
+            [createdRequestId, createdAttemptId],
+          );
+          const paymentAuditTotal = Number((await pool.query<{ count: string }>(
+            `select count(*)::text as count from refund_events re join refund_requests rr on rr.id=re.refund_request_id where rr.payment_attempt_id=$1`,
+            [paymentAttemptId],
+          )).rows[0]!.count);
+          const firstAuditPage = await refunds.listReviewHistory(paymentAttemptId);
+          assert.equal(firstAuditPage.data.length, 50, "one audit response is bounded to fifty events");
+          assert.ok(firstAuditPage.nextCursor);
+          assert.ok(firstAuditPage.data.every((event) => [preflightRequestId, createdRequestId].includes(event.refundRequestId)),
+            "each payment-scoped audit event remains attached to a request for that payment");
+          const secondAuditPage = await refunds.listReviewHistory(paymentAttemptId, firstAuditPage.nextCursor!);
+          assert.equal(firstAuditPage.data.length + secondAuditPage.data.length, paymentAuditTotal,
+            "same-timestamp keyset pages return the complete payment history");
+          const firstIds = new Set(firstAuditPage.data.map((event) => event.id));
+          assert.ok(secondAuditPage.data.every((event) => !firstIds.has(event.id)), "same-timestamp keyset pages do not skip or duplicate events");
+          await assert.rejects(() => refunds.listReviewHistory(randomUUID(), firstAuditPage.nextCursor!),
+            (error: unknown) => statusCode(error) === 400, "a cursor from one payment cannot be used to read another payment's audit history");
+          const refundStatus = await refunds.get(createdRequestId) as { auditHistory?: unknown; canRetry?: boolean };
+          assert.equal("auditHistory" in refundStatus, false, "refund status reads never leak an unbounded audit array");
           const dispatchFeeEvidence = await pool.query<{ dispatch_fee_bearer: string; mismatch_count: number }>(
             `select ra.dispatch_fee_bearer, count(re.id)::int as mismatch_count from refund_attempts ra
              left join refund_events re on re.refund_attempt_id=ra.id and re.event_type='provider.refund_fee_policy_mismatch'
@@ -2591,7 +3060,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
                chargeId: "ch_payment_integration", reference: malformedRefundReference, requestedAmount: "invalid", refundedAmount: "NaN",
                amount: "invalid", currency: "NGN", feeAmount: "not-money", feeBearer: malformedFeeBearer }),
            } as never);
-           const malformedAmountsResult = await malformedProviderAmounts.create({ ...input, idempotencyKey: `refund-malformed-${randomUUID()}` });
+           const malformedAmountsResult = await malformedProviderAmounts.create({ ...input, idempotencyKey: `refund-malformed-${randomUUID()}`, retryOfRefundId: activeRequestId });
            assert.equal((malformedAmountsResult as { status: string }).status, "ambiguous",
              `malformed provider money remains ambiguous instead of failing the database transaction: ${JSON.stringify(malformedAmountsResult)}`);
            const malformedStored = (await pool.query<{ status: string; requested_amount: string; provider_amount: string | null; refunded_amount: string | null; provider_fee_amount: string | null; provider_fee_bearer: string | null }>(
@@ -2630,13 +3099,20 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await pool.query("update refund_requests set status='failed' where id=$1", [activeRequestId]);
           await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [activeRequestId]);
           const insufficientBalanceKey = `refund-insufficient-balance-${randomUUID()}`;
-          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey });
+          const insufficientBalanceResult = await insufficientBalanceRequest.create({ ...input, idempotencyKey: insufficientBalanceKey,
+            retryOfRefundId: String((malformedAmountsResult as { id: string }).id) });
           assert.equal((insufficientBalanceResult as { status: string }).status, "failed",
             "a provider 400 INSUFFICIENT_BALANCE response marks the service request failed");
           assert.equal((insufficientBalanceResult as { failureCode: string }).failureCode, "bachs_insufficient_balance");
+          const failedRetryId = String((insufficientBalanceResult as { id: string }).id);
+          assert.equal((insufficientBalanceResult as { canRetry: boolean }).canRetry, true,
+            "a terminal, no-payout failure exposes a backend-owned retry capability");
+          await assert.rejects(() => insufficientBalanceRequest.create({ ...input, idempotencyKey: `refund-retry-unbound-${randomUUID()}` }),
+            (error: unknown) => statusCode(error) === 409, "a failed request cannot be retried without its reviewed predecessor ID");
 
           let retriedRefundCalls = 0;
           let acceptedRetryReference: string | undefined;
+          let activeProviderRefundId: string | undefined;
           const retryAfterInsufficientBalance = new RefundService(pool, new BachsPaymentGateway({
             apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
           }, async (input, init) => {
@@ -2653,21 +3129,43 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             }), { status: 200 });
             if (url.pathname === "/v1/refunds" && init?.method === "POST") {
               retriedRefundCalls += 1;
+              activeProviderRefundId = `rf_after_insufficient_balance_${retriedRefundCalls}`;
               const body = JSON.parse(String(init.body)) as { reference: string };
               acceptedRetryReference = body.reference;
-              return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance", charge_id: "ch_payment_integration",
+              return new Response(JSON.stringify({ refund_id: activeProviderRefundId, charge_id: "ch_payment_integration",
                 reference: body.reference, status: "processing", requested_amount: "100.00", refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 201 });
             }
-            if (url.pathname === "/v1/refunds/rf_after_insufficient_balance") return new Response(JSON.stringify({ refund_id: "rf_after_insufficient_balance",
+            if (url.pathname === `/v1/refunds/${activeProviderRefundId}`) return new Response(JSON.stringify({ refund_id: activeProviderRefundId,
               charge_id: "ch_payment_integration", reference: acceptedRetryReference, status: "processing", requested_amount: "100.00",
               refunded_amount: "0.00", refund_fee_amount: "0.00", fee_bearer: "org" }), { status: 200 });
             throw new Error(`Unexpected Bachs request: ${url.pathname}`);
           }));
-          const retryAfterInsufficientBalanceResult = await retryAfterInsufficientBalance.create({ ...input,
-            idempotencyKey: `refund-retry-after-insufficient-balance-${randomUUID()}` });
-          assert.equal((retryAfterInsufficientBalanceResult as { status: string }).status, "pending",
-            "a new refund request for the same payment is accepted after a definite no-payout rejection");
-          assert.equal(retriedRefundCalls, 1, "the new refund request reaches the Bachs refund endpoint once");
+          const firstAllowedRetry = { ...input, retryOfRefundId: failedRetryId, idempotencyKey: `refund-retry-after-insufficient-balance-${randomUUID()}` };
+          const competingRetry = { ...firstAllowedRetry, idempotencyKey: `refund-competing-retry-${randomUUID()}` };
+          const concurrentRetries = await Promise.allSettled([
+            retryAfterInsufficientBalance.create(firstAllowedRetry),
+            retryAfterInsufficientBalance.create(competingRetry),
+          ]);
+          const successfulRetries = concurrentRetries.filter((result) => result.status === "fulfilled");
+          const rejectedRetries = concurrentRetries.filter((result) => result.status === "rejected");
+          assert.equal(successfulRetries.length, 1, "concurrent retries of one failed request create only one replacement intent");
+          assert.equal(rejectedRetries.length, 1, "a stale competing retry is rejected under the payment row lock");
+          assert.equal(retriedRefundCalls, 1, "only the winning retry reaches the Bachs refund endpoint");
+          const firstRetryResult = successfulRetries[0]!.status === "fulfilled" ? successfulRetries[0]!.value as { id: string; status: string; canRetry: boolean } : null;
+          assert.equal(firstRetryResult?.status, "pending");
+          assert.equal(firstRetryResult?.canRetry, false, "pending retries cannot be replaced with a new intent");
+          await assert.rejects(() => retryAfterInsufficientBalance.create({ ...input, retryOfRefundId: failedRetryId,
+            idempotencyKey: `refund-retry-while-pending-${randomUUID()}` }), (error: unknown) => statusCode(error) === 409,
+          "a failed predecessor no longer authorizes another retry once a replacement is pending");
+          await pool.query("update refund_requests set status='cancelled' where id=$1", [firstRetryResult!.id]);
+          await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [firstRetryResult!.id]);
+          const cancelledReview = (await retryAfterInsufficientBalance.listReviewPayments()).data.find((payment) => payment.paymentAttemptId === paymentAttemptId);
+          assert.equal(cancelledReview?.canRetry, true, "a terminal cancelled request exposes the backend retry capability");
+          const cancelledRetryResult = await retryAfterInsufficientBalance.create({ ...input, retryOfRefundId: firstRetryResult!.id,
+            idempotencyKey: `refund-retry-after-cancelled-${randomUUID()}` });
+          assert.equal((cancelledRetryResult as { status: string }).status, "pending",
+            "a new refund request is accepted after an explicitly bound terminal cancellation");
+          assert.equal(retriedRefundCalls, 2, "the explicitly confirmed cancelled retry reaches Bachs once");
           t.after(() => { releaseProviderCall(); });
         });
 

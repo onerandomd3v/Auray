@@ -267,7 +267,24 @@ test("admin authentication routes require the BFF key and a session; auth respon
   assert.equal(unauthenticatedRefund.status, 401, "refund initiation is protected by the global owner-only admin guard");
   assert.equal(unauthenticatedRefund.headers.get("cache-control"), "no-store");
 
+  const unauthenticatedFulfilment = await fetch(`${base}/v1/admin/orders/AUR-SECURITY/fulfilment`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "processing" }) });
+  assert.equal(unauthenticatedFulfilment.status, 401, "fulfilment mutations require an authenticated owner session");
+  const unauthenticatedQuote = await fetch(`${base}/v1/admin/orders/AUR-SECURITY/delivery-quotes`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ amountKobo: 100 }) });
+  assert.equal(unauthenticatedQuote.status, 401, "delivery quotes require an authenticated owner session");
+  const unauthenticatedDeliveryEvent = await fetch(`${base}/v1/admin/orders/AUR-SECURITY/delivery-payment-events`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "paid" }) });
+  assert.equal(unauthenticatedDeliveryEvent.status, 401, "manual delivery observations require an authenticated owner session");
+
   process.env.ADMIN_BFF_KEYS = JSON.stringify({ current: randomBytes(32).toString("base64url") });
+  const ownerWriteHeaders = {
+    "content-type": "application/json",
+    "x-auray-bff-key-id": "current",
+    "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    authorization: `Bearer ${randomBytes(32).toString("base64url")}`,
+  };
+  const missingOriginFulfilment = await fetch(`${base}/v1/admin/orders/AUR-SECURITY/fulfilment`, { method: "PATCH", headers: ownerWriteHeaders, body: JSON.stringify({ status: "processing" }) });
+  assert.equal(missingOriginFulfilment.status, 403, "fulfilment writes require the configured admin Origin");
+  const missingCsrfFulfilment = await fetch(`${base}/v1/admin/orders/AUR-SECURITY/fulfilment`, { method: "PATCH", headers: { ...ownerWriteHeaders, origin: "https://admin.example.invalid" }, body: JSON.stringify({ status: "processing" }) });
+  assert.equal(missingCsrfFulfilment.status, 403, "fulfilment writes require a session-bound CSRF token");
   const unauthenticatedRefundRead = await fetch(`${base}/v1/admin/refunds/${randomUUID()}`, {
     headers: {
       "x-auray-bff-key-id": "current",
@@ -275,6 +292,21 @@ test("admin authentication routes require the BFF key and a session; auth respon
     },
   });
   assert.equal(unauthenticatedRefundRead.status, 401, "valid BFF transport credentials do not bypass the global owner guard for refund reads");
+
+  const unauthenticatedRefundReview = await fetch(`${base}/v1/admin/refunds/review`, {
+    headers: {
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    },
+  });
+  assert.equal(unauthenticatedRefundReview.status, 401, "refund eligibility and event history are owner-only even with valid BFF transport credentials");
+  const unauthenticatedRefundAudit = await fetch(`${base}/v1/admin/refunds/review/${randomUUID()}/history`, {
+    headers: {
+      "x-auray-bff-key-id": "current",
+      "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    },
+  });
+  assert.equal(unauthenticatedRefundAudit.status, 401, "payment-scoped audit history remains owner-only even with valid BFF transport credentials");
 
   const validKeyButNoSession = await fetch(`${base}/v1/admin/auth/session`, {
     headers: {

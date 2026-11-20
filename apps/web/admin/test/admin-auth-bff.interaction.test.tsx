@@ -3,8 +3,9 @@ import test from "node:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
 import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
-import { variantByIdRoute } from "../src/server/catalogue-routes";
+import { productMediaRoute, variantByIdRoute } from "../src/server/catalogue-routes";
 import { publishPolicyRoute } from "../src/server/policy-routes";
+import { businessSettingsRoute } from "../src/server/business-settings-routes";
 import { parseOwnerSessionPayload } from "../src/server/admin-session-contract";
 import { authorizeOwnerContent } from "../src/server/owner-route-guard";
 
@@ -67,19 +68,164 @@ function createCookieJar() {
   };
 }
 
-test("admin BFF allows only the fixed auth, catalogue, and policy routes", async () => {
+test("admin BFF allows only the fixed auth, catalogue, orders, settings, and policy routes", async () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/media/00000000-0000-4000-8000-000000000002"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/policies/history?beforeVersion=8"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?url=https://attacker.test"), false);
-  assert.equal(isAllowedAdminApiPath("/v1/admin/orders"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=2&pageSize=10&q=ARY&orderStatus=confirmed&productPaymentStatus=paid"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=0"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders?customerPhone=%2B2348012345678"), false);
   assert.equal(isAllowedAdminApiPath("https://attacker.test/v1/admin/auth/session"), false);
 
   let calls = 0;
-  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "none", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({}); } });
+  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "session", undefined, { ...dependencies, fetcher: async () => { calls += 1; return response({ data: [] }); } });
   assert.ok(result instanceof Response);
-  assert.equal(result.status, 404);
+  assert.equal(result.status, 401);
   assert.equal(calls, 0);
+});
+
+test("business settings BFF forwards owner updates with session and CSRF credentials", async () => {
+  const csrf = token();
+  const session = token();
+  const input = {
+    expectedVersion: null,
+    businessName: "Auray Atelier",
+    supportEmail: "support@example.test",
+    supportPhone: "+2348012345678",
+    whatsappUrl: "https://wa.me/2348012345678",
+    businessAddress: "Lagos, Nigeria",
+  };
+  let forwardedUrl = "";
+  let forwardedHeaders: Headers | undefined;
+  let forwardedBody = "";
+  const result = await businessSettingsRoute(
+    request("/api/admin/settings/business", input, `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"),
+    {
+      ...dependencies,
+      fetcher: async (url, init) => {
+        forwardedUrl = String(url);
+        forwardedHeaders = new Headers(init?.headers);
+        forwardedBody = String(init?.body);
+        return response({ data: { ...input, version: 1 } });
+      },
+    },
+  );
+  assert.equal(result.status, 200);
+  assert.equal(forwardedUrl, "https://api.example.test/v1/admin/settings/business");
+  assert.equal(forwardedHeaders?.get("authorization"), `Bearer ${session}`);
+  assert.equal(forwardedHeaders?.get("x-csrf-token"), csrf);
+  assert.deepEqual(JSON.parse(forwardedBody), input);
+});
+
+test("business settings BFF rejects unsupported owner fields before forwarding", async () => {
+  const csrf = token();
+  let calls = 0;
+  const result = await businessSettingsRoute(
+    request("/api/admin/settings/business", {
+      expectedVersion: null,
+      businessName: "Auray Atelier",
+      supportEmail: null,
+      supportPhone: null,
+      whatsappUrl: null,
+      businessAddress: null,
+      supportHours: "Weekdays",
+    }, `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"),
+    { ...dependencies, fetcher: async () => { calls += 1; return response({ data: null }); } },
+  );
+  assert.equal(result.status, 400);
+  assert.equal((await result.json() as { error: { code: string } }).error.code, "BUSINESS_SETTINGS_INPUT_INVALID");
+  assert.equal(calls, 0);
+});
+
+test("business settings BFF preserves only safe conflict and field validation metadata", async () => {
+  const csrf = token();
+  const cookies = adminCookieNames.session + "=" + token() + "; " + adminCookieNames.csrf + "=" + csrf;
+  const input = {
+    expectedVersion: 1,
+    businessName: "Auray Atelier",
+    supportEmail: null,
+    supportPhone: null,
+    whatsappUrl: null,
+    businessAddress: null,
+  };
+  for (const currentVersion of [2, null]) {
+    const result = await businessSettingsRoute(
+      request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+      {
+        ...dependencies,
+        fetcher: async () => response({ code: "BUSINESS_SETTINGS_VERSION_CONFLICT", currentVersion, secret: "must not escape" }, 409),
+      },
+    );
+    const conflictBody = await result.json() as { error: Record<string, unknown> };
+    assert.equal(result.status, 409);
+    assert.equal(conflictBody.error.code, "BUSINESS_SETTINGS_VERSION_CONFLICT");
+    assert.equal(conflictBody.error.currentVersion, currentVersion);
+    assert.equal("secret" in conflictBody.error, false);
+  }
+  const invalid = await businessSettingsRoute(
+    request("/api/admin/settings/business", input, cookies, csrf, "PUT"),
+    {
+      ...dependencies,
+      fetcher: async () => response({
+        code: "VALIDATION_FAILED",
+        fieldErrors: [
+          { path: "supportPhone", code: "INVALID_VALUE", message: "private detail" },
+          { path: "authorization", code: "SECRET", message: "private detail" },
+        ],
+      }, 422),
+    },
+  );
+  const body = await invalid.json() as { error: Record<string, unknown> };
+  assert.equal(invalid.status, 422);
+  assert.deepEqual(body.error.fieldErrors, [{ path: "supportPhone", code: "INVALID_VALUE", message: "Invalid value." }]);
+  assert.doesNotMatch(JSON.stringify(body), /private detail|authorization|SECRET/);
+});
+
+test("owner BFF forwards multipart image bodies without exposing API credentials to the browser", async () => {
+  const csrf = token(); const form = new FormData(); form.set("file", new File([new Uint8Array([1,2,3])], "sample.png", { type: "image/png" })); form.set("altText", "Test garment");
+  const req = new Request("https://admin.example.test/api/admin/catalog/products/example/media", { method: "POST", headers: { origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, cookie: `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, "x-csrf-token": csrf, "x-auray-client-address": "203.0.113.12", "x-auray-client-address-signature": createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${"203.0.113.12"}`).digest("base64url") }, body: form });
+  let upstreamHeaders: Headers | undefined; let upstreamBody: unknown;
+  const result = await callAdminApi(req, "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media", "POST", "session", form, {
+    ...dependencies,
+    fetcher: async (_input, init) => { upstreamHeaders = new Headers(init?.headers); upstreamBody = init?.body; return response({ data: { id: "media" } }); },
+  });
+  assert.ok(!(result instanceof Response));
+  assert.equal(upstreamBody instanceof FormData, true);
+  assert.equal(upstreamHeaders?.has("content-type"), false);
+  assert.equal(upstreamHeaders?.has("x-auray-bff-key"), true);
+  assert.equal(upstreamHeaders?.has("authorization"), true);
+});
+
+test("product media BFF parses mixed-case and lowercase multipart boundaries", async () => {
+  for (const boundary of ["AurayBoundary123", "aurayboundary123"]) {
+    const csrf = token();
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.png"\r\nContent-Type: image/png\r\n\r\nimage-bytes\r\n--${boundary}\r\nContent-Disposition: form-data; name="altText"\r\n\r\nTest garment\r\n--${boundary}--\r\n`;
+    const address = "203.0.113.12";
+    const signature = createHmac("sha256", Buffer.from(proxyKey, "base64url")).update(`auray-admin-proxy-address-v1\0${address}`).digest("base64url");
+    const req = new Request("https://admin.example.test/api/admin/catalog/products/00000000-0000-4000-8000-000000000001/media", {
+      method: "POST",
+      headers: {
+        origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!,
+        cookie: `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`,
+        "x-csrf-token": csrf,
+        "x-auray-client-address": address,
+        "x-auray-client-address-signature": signature,
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+      },
+      body,
+    });
+    let forwarded: FormData | undefined;
+    const result = await productMediaRoute(req, { params: Promise.resolve({ productId: "00000000-0000-4000-8000-000000000001" }) }, {
+      ...dependencies,
+      fetcher: async (_input, init) => { forwarded = init?.body as FormData; return response({ data: { id: "media" } }); },
+    });
+    assert.equal(result.status, 200, `${boundary} parses successfully`);
+    assert.equal(forwarded?.get("altText"), "Test garment");
+    assert.equal((forwarded?.get("file") as File | null)?.name, "sample.png");
+  }
 });
 
 test("production BFF fails closed until the private API network is verified", async () => {

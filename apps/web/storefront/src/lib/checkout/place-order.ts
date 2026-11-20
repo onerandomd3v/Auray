@@ -3,6 +3,8 @@ import type { Policy, StorefrontApi } from "../api/types";
 import { sanitizeBag } from "../cart/bag";
 import { fieldForPath, validateDetails, type DetailsErrors } from "./details";
 import type { CheckoutSession } from "./session";
+import { paymentState, type PaymentState } from "./payment-state";
+import { receiptHref } from "./receipt-link";
 
 export type PlaceOrderInput = {
   lines: unknown;
@@ -25,6 +27,32 @@ export type PlaceOrderResult =
   | { kind: "policy_changed"; policy: Policy | null }
   | { kind: "unavailable" }
   | { kind: "error"; message: string; retryAfterSeconds: number | null };
+
+export type PaymentCheck =
+  | { ok: true; state: PaymentState; orderReference: string; receiptHref: string | null }
+  | { ok: false; reason: "no_session" | "not_found" | "error" };
+
+export async function checkPayment(
+  api: StorefrontApi,
+  session: CheckoutSession,
+  establishReceiptCredential: (session: CheckoutSession) => void,
+): Promise<PaymentCheck> {
+  try {
+    const order = await api.getGuestOrder(session.orderReference, session.guestAccessToken);
+    if (order.orderReference !== session.orderReference) return { ok: false, reason: "not_found" };
+    const state = paymentState(order);
+    if (state === "paid") establishReceiptCredential(session);
+    return {
+      ok: true,
+      state,
+      orderReference: order.orderReference,
+      receiptHref: state === "paid" ? receiptHref(order.orderReference) : null,
+    };
+  } catch (error) {
+    const notFound = error instanceof ApiError && error.code === "GUEST_ORDER_NOT_FOUND";
+    return { ok: false, reason: notFound ? "not_found" : "error" };
+  }
+}
 
 const KEY = /^[\x21-\x7E]{1,160}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
