@@ -12,7 +12,7 @@ Required production configuration for the storefront: `NEXT_PUBLIC_SITE_URL` set
 Build immutable tagged images, require green PR checks, review Drizzle migration SQL, take a verified backup before risky production migrations, deploy only affected services, and smoke-test storefront, admin auth, API health, Bachs and SendByte integration configuration. Never automatically deploy from unreviewed PR code.
 
 ## Backups
-Daily encrypted PostgreSQL backups to storage separate from VPS; initial retention: seven daily and four weekly copies. Verify restore before launch and periodically; document RPO/RTO after infrastructure inspection. Back up media as required separately (R2 is storage, not by itself a backup strategy). Monitor backup failures, disk capacity, HTTP availability and reconciliation backlog.
+Daily encrypted PostgreSQL backups to storage separate from VPS; initial retention: seven daily and four weekly copies. Use the reviewed scripts and isolated restore procedure in [`infra/backup/README.md`](../infra/backup/README.md). Verify restore before launch and periodically; document RPO/RTO after infrastructure inspection. Back up media as required separately (R2 is storage, not by itself a backup strategy). Monitor backup failures, disk capacity, HTTP availability and reconciliation backlog.
 
 ## Incidents
 - Webhook delivery failed during outage: reconcile pending Bachs attempts, idempotently apply verified receipts, never charge twice.

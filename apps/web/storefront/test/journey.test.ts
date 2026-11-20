@@ -14,7 +14,7 @@ import { paymentState } from "../src/lib/checkout/payment-state";
 import { placeOrder } from "../src/lib/checkout/place-order";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
 import type { CheckoutSession } from "../src/lib/checkout/session";
-import { loadGuestOrder, tokenFromFragment } from "../src/lib/receipt/access";
+import { loadGuestOrder } from "../src/lib/receipt/access";
 import { receiptHtml } from "../src/lib/receipt/document";
 
 let seq = 0;
@@ -58,10 +58,10 @@ test("journey: browse, bag, checkout, pay, then open the private receipt", async
   assert.equal(paymentState(order), "paid");
   assert.equal(order.productTotal.amountKobo, priced.productTotalKobo, "receipt total equals what the bag showed");
 
-  // The confirmation hands out the private link; the receipt page reads it from the fragment.
-  const link = receiptHref(session.orderReference, session.guestAccessToken);
-  const token = tokenFromFragment(link.slice(link.indexOf("#")));
-  const load = await loadGuestOrder(api, session.orderReference, token);
+  // The confirmation returns a token-free path; the receipt proxy uses the HttpOnly cookie saved at checkout.
+  const link = receiptHref(session.orderReference);
+  assert.equal(link, `/receipt/${session.orderReference}`);
+  const load = await loadGuestOrder(api, session.orderReference, session.guestAccessToken);
   assert.ok(load.status === "ok");
   assert.match(receiptHtml(load.order, null), /Product total paid/);
 });

@@ -7,9 +7,9 @@ import { mockProducts } from "../src/lib/api/mock/catalogue";
 import type { StorefrontApi } from "../src/lib/api/types";
 import { fieldForPath, validateDetails } from "../src/lib/checkout/details";
 import { paymentState, pollDelayMs } from "../src/lib/checkout/payment-state";
-import { placeOrder, startPayment, type PlaceOrderInput } from "../src/lib/checkout/place-order";
+import { checkPayment, placeOrder, startPayment, type PlaceOrderInput } from "../src/lib/checkout/place-order";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
-import { decodeSession, encodeSession, sessionCookieOptions, type CheckoutSession } from "../src/lib/checkout/session";
+import { decodeSession, encodeSession, establishReceiptCookieIfMissing, receiptCookieName, receiptCookieOptions, sessionCookieOptions, type CheckoutSession } from "../src/lib/checkout/session";
 
 let seq = 0;
 const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.webp`, randomToken: () => `tok${++seq}`.padEnd(64, "x") });
@@ -66,6 +66,67 @@ test("the checkout cookie round-trips and rejects tampering", () => {
   assert.equal(decodeSession(encodeSession({ ...session, orderReference: "../../admin" })), null);
   assert.equal(decodeSession(encodeSession({ ...session, guestAccessToken: "short" })), null);
   assert.deepEqual(sessionCookieOptions(true), { httpOnly: true, secure: true, sameSite: "lax", path: "/checkout", maxAge: 86400 });
+  assert.deepEqual(receiptCookieOptions(true, "AUR-1", 1_000_000, 1_000_000), {
+    httpOnly: true, secure: true, sameSite: "lax", path: "/api/receipt/AUR-1", maxAge: 7776000,
+  });
+  assert.deepEqual(receiptCookieOptions(true, "AUR-1", undefined, 1_000_000), {
+    httpOnly: true, secure: true, sameSite: "lax", path: "/api/receipt/AUR-1", maxAge: 7689600,
+  }, "legacy sessions are conservatively treated as one day old");
+  assert.throws(() => receiptCookieName("../admin"), /Invalid receipt order reference/);
+});
+
+test("a paid check upgrades a legacy checkout session and issues an order-scoped receipt cookie", async () => {
+  const api = mock();
+  let saved: CheckoutSession | null = null;
+  const placed = await placeOrder(api, input(), (session) => (saved = session), mockOnly);
+  assert.equal(placed.kind, "redirect");
+  const current = saved as unknown as CheckoutSession;
+  await api.mockSettlePayment(current.orderReference, current.paymentInitiationToken, "succeeded");
+
+  const legacySession = decodeSession(Buffer.from(JSON.stringify({
+    orderReference: current.orderReference,
+    guestAccessToken: current.guestAccessToken,
+    paymentInitiationToken: current.paymentInitiationToken,
+  })).toString("base64url"));
+  assert.ok(legacySession);
+
+  const writes: Array<{ name: string; token: string; options: ReturnType<typeof receiptCookieOptions> }> = [];
+  const cookies = new Map<string, string>();
+  const result = await checkPayment(api, legacySession, (session) => {
+    establishReceiptCookieIfMissing(
+      (name) => cookies.get(name),
+      (name, token, options) => {
+        writes.push({ name, token, options });
+        cookies.set(name, token);
+      },
+      session,
+      true,
+      2_000_000_000_000,
+    );
+  });
+  assert.deepEqual(result, {
+    ok: true,
+    state: "paid",
+    orderReference: current.orderReference,
+    receiptHref: `/receipt/${current.orderReference}`,
+  });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.name, receiptCookieName(current.orderReference));
+  assert.equal(writes[0]!.token, current.guestAccessToken);
+  assert.equal(writes[0]!.options.path, `/api/receipt/${current.orderReference}`);
+  assert.equal(writes[0]!.options.maxAge, 7689600, "legacy credential does not receive a fresh 90-day lifetime");
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(current.guestAccessToken));
+
+  await checkPayment(api, legacySession, (session) => {
+    establishReceiptCookieIfMissing(
+      (name) => cookies.get(name),
+      (name, token, options) => writes.push({ name, token, options }),
+      session,
+      true,
+      2_000_100_000_000,
+    );
+  });
+  assert.equal(writes.length, 1, "subsequent paid checks do not extend the receipt cookie lifetime");
 });
 
 test("placing an order stores the tokens server-side, starts payment and never returns a token", async () => {
@@ -178,5 +239,5 @@ test("live client starts payment with the bearer header, an empty body and an en
   assert.equal(req.init.body, undefined);
   assert.equal((req.init.headers as Record<string, string>).Authorization, "Bearer secret-token");
   assert.equal(result.checkoutUrl, "https://pay.example/c/1");
-  assert.equal(receiptHref("AUR-1", "a b"), "/receipt/AUR-1#t=a%20b");
+  assert.equal(receiptHref("AUR-1"), "/receipt/AUR-1");
 });
