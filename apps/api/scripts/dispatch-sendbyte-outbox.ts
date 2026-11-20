@@ -1,12 +1,11 @@
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { config as loadEnv } from "dotenv";
+import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
-import { resolveSendByteEnvPath } from "../src/providers/sendbyte-env.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
 
-loadEnv({ path: resolveSendByteEnvPath(fileURLToPath(import.meta.url)) });
+loadApiLocalEnv();
 
 export async function dispatchSendByteOutbox(): Promise<void> {
   if (!process.env.DATABASE_URL || !process.env.SENDBYTE_API_KEY) throw new Error("DATABASE_URL and SENDBYTE_API_KEY are required.");

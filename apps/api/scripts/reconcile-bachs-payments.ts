@@ -1,16 +1,14 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { config as loadEnv } from "dotenv";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "../src/database/schema.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-loadEnv({ path: resolve(scriptDirectory, "../.env.local") });
-loadEnv({ path: resolve(scriptDirectory, "../../../.env.local") });
+loadApiLocalEnv();
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);

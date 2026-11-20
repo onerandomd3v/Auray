@@ -1,20 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { config as loadEnv } from "dotenv";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { ProviderError } from "../src/providers/contracts.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-loadEnv({ path: resolve(scriptDirectory, "../.env.local") });
-loadEnv({ path: resolve(scriptDirectory, "../../../.env.local") });
+loadApiLocalEnv();
 
 async function verifyCheckout(): Promise<void> {
   const apiKey = process.env.BACHS_API_KEY;
   if (!apiKey?.startsWith("sk_sandbox_")) {
-    throw new Error("A sandbox-prefixed BACHS_API_KEY is required in the repository-root .env.local.");
+    throw new Error("A sandbox-prefixed BACHS_API_KEY is required in the environment or apps/api/.env.local.");
   }
 
   const verificationId = process.env.BACHS_SANDBOX_VERIFICATION_ID ?? randomUUID();

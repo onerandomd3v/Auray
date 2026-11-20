@@ -8,7 +8,7 @@ Fashion-commerce platform developed by CodedDevs Technology LTD.
 - `apps/api` — NestJS REST API (port 4000)
 
 ## Project status
-Product requirements and technical architecture are **approved**. The repository currently contains runnable application scaffolds, not the finished commerce features. Catalogue, inventory, checkout, payments, admin sessions, email integrations, persistence and deployment will be implemented through scoped engineering work. This is implementation status, **not pending architecture approval**.
+Product requirements and technical architecture are **approved**. The repository now contains substantial catalogue, inventory, checkout, payment, admin authentication, policy, media, email and persistence implementations. Local real-data integration and provider/deployment acceptance remain in progress; passing automated checks does not prove a connected deployment. This is implementation status, **not pending architecture approval**.
 
 Bachs and SendByte sandbox behaviour and the client's actual VPS/domain require integration-time verification. Agents must not guess provider capabilities or revisit approved decisions; escalate only a genuine conflict, unavailable external input, or consequential new requirement. The public repository contains non-commercial implementation guidance; signed client contracts remain private.
 

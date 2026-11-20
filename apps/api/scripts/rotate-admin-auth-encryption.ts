@@ -1,10 +1,9 @@
-import { resolve } from "node:path";
-import { config as loadEnv } from "dotenv";
 import { Pool } from "pg";
 import { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
 import { parseTotpEncryptionKeyring } from "../src/admin-auth/totp-keyring.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-loadEnv({ path: resolve("../../.env.local") });
+loadApiLocalEnv();
 
 async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;

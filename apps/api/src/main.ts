@@ -1,8 +1,7 @@
 import "reflect-metadata";
 import type { IncomingMessage } from "node:http";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { config as loadEnv } from "dotenv";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { INestApplication, Type } from "@nestjs/common";
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -11,8 +10,9 @@ import { AppModule } from "./app.module.js";
 import { ApiExceptionFilter } from "./http/api-exception.filter.js";
 import { RequestLoggingMiddleware } from "./http/request-logging.middleware.js";
 import { validateEnvironment } from "./runtime-config.js";
+import { loadApiLocalEnv } from "./config/local-env.js";
 
-loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.env.local") });
+loadApiLocalEnv();
 
 export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
   const app = await NestFactory.create<NestExpressApplication>(module, { logger: ["error", "warn"], rawBody: true });
