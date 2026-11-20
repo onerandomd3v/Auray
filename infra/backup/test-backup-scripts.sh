@@ -72,6 +72,7 @@ done
 source_path="$1"
 destination_path="$2"
 if [[ "$source_path" == *:* ]]; then
+  if [[ "${FAKE_SSH_FAIL:-0}" == 1 ]]; then exit 255; fi
   source_path="${source_path#*:}"
   cp -- "$source_path" "$destination_path"
 else
@@ -81,6 +82,26 @@ else
     exit 23
   fi
   cp -- "$source_path" "$destination_path"
+fi
+MOCK
+
+cat >"$MOCK_BIN/psql" <<'MOCK'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [[ "${FAKE_PSQL_FAIL:-0}" == 1 ]]; then
+  printf 'synthetic destination connection failure\n' >&2
+  exit 2
+fi
+printf '%s\n' "${FAKE_PSQL_OBJECT_COUNT:-0}"
+MOCK
+
+cat >"$MOCK_BIN/pg_restore" <<'MOCK'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cat >/dev/null
+if [[ "${FAKE_RESTORE_FAIL:-0}" == 1 && " $* " != *" --list "* ]]; then
+  printf 'synthetic restore permission failure\n' >&2
+  exit 1
 fi
 MOCK
 
@@ -115,6 +136,65 @@ else
 fi
 [[ "$(stat -c '%a' -- "$artifact")" == 600 ]] || fail "published artifact permissions are not owner-only."
 pass "encrypted output, format, permissions and decryption"
+
+export BACKUP_AGE_IDENTITY_FILE="$TEST_IDENTITY"
+export RESTORE_PGHOST=127.0.0.1
+export RESTORE_PGPORT=5432
+export RESTORE_PGDATABASE=auray_test_restore
+export RESTORE_PGUSER=auray_restore_operator
+export RESTORE_PGPASSWORD=cod414-test-database-password
+export RESTORE_CONFIRM_TARGET=auray_test_restore
+restore_script="$SCRIPT_DIR/restore-postgres.sh"
+backup_name="$(basename -- "$artifact")"
+if ! "$restore_script" "$backup_name" >"$TEST_DIR/restore-success.log" 2>&1; then
+  cat "$TEST_DIR/restore-success.log" >&2
+  fail "a valid encrypted artifact did not pass restore preflight and restore."
+fi
+grep -q '"event":"auray_postgres_restore_succeeded"' "$TEST_DIR/restore-success.log" \
+  || fail "successful restore did not report its result."
+pass "restore preflight and separate-target confirmation"
+
+"$REAL_AGE_KEYGEN" -o "$TEST_DIR/wrong.agekey" >/dev/null 2>&1
+chmod 600 "$TEST_DIR/wrong.agekey"
+export BACKUP_AGE_IDENTITY_FILE="$TEST_DIR/wrong.agekey"
+if "$restore_script" "$backup_name" >"$TEST_DIR/wrong-identity.log" 2>&1; then fail "an invalid decryption identity returned success."; fi
+if grep -q 'cod414-test-database-password' "$TEST_DIR/wrong-identity.log"; then fail "wrong-identity failure exposed a destination credential."; fi
+export BACKUP_AGE_IDENTITY_FILE="$TEST_IDENTITY"
+pass "invalid restore identity fails without credential output"
+
+corrupted_name=auray-20000101T000000Z.dump.age
+corrupted_artifact="$REMOTE_DIR/$corrupted_name"
+cp -- "$artifact" "$corrupted_artifact"
+printf 'x' | dd of="$corrupted_artifact" bs=1 seek=$(($(stat -c '%s' -- "$corrupted_artifact") - 1)) conv=notrunc status=none
+if "$restore_script" "$corrupted_name" >"$TEST_DIR/corrupt-artifact.log" 2>&1; then fail "a corrupted encrypted artifact returned success."; fi
+if grep -q 'cod414-test-database-password' "$TEST_DIR/corrupt-artifact.log"; then fail "corrupt-artifact failure exposed a destination credential."; fi
+pass "corrupted encrypted artifact fails without credential output"
+
+export FAKE_PSQL_FAIL=1
+if "$restore_script" "$backup_name" >"$TEST_DIR/restore-database-unavailable.log" 2>&1; then fail "an unavailable restore database returned success."; fi
+unset FAKE_PSQL_FAIL
+pass "unavailable restore database fails closed"
+
+export FAKE_PSQL_OBJECT_COUNT=1
+if "$restore_script" "$backup_name" >"$TEST_DIR/restore-nonempty-target.log" 2>&1; then fail "a nonempty restore database was accepted."; fi
+unset FAKE_PSQL_OBJECT_COUNT
+pass "restore refuses a nonempty destination database"
+
+export FAKE_RESTORE_FAIL=1
+if "$restore_script" "$backup_name" >"$TEST_DIR/restore-permission-failure.log" 2>&1; then fail "a failed database restore returned success."; fi
+unset FAKE_RESTORE_FAIL
+if grep -q 'cod414-test-database-password' "$TEST_DIR/restore-permission-failure.log"; then fail "restore failure exposed a destination credential."; fi
+pass "failed restore permission path is nonzero and credential-free"
+
+export FAKE_SSH_FAIL=1
+if "$restore_script" "$backup_name" >"$TEST_DIR/restore-destination-unavailable.log" 2>&1; then fail "an unavailable restore artifact destination returned success."; fi
+unset FAKE_SSH_FAIL
+pass "unavailable restore artifact destination fails closed"
+
+if RESTORE_CONFIRM_TARGET=wrong "$restore_script" "$backup_name" >"$TEST_DIR/restore-confirm-target.log" 2>&1; then
+  fail "a mismatched restore confirmation target returned success."
+fi
+pass "restore refuses an unconfirmed destination database"
 
 unset BACKUP_AGE_RECIPIENT
 if "$BACKUP_SCRIPT" >"$TEST_DIR/missing-recipient.log" 2>&1; then fail "missing recipient configuration returned success."; fi
