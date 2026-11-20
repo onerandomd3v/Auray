@@ -72,6 +72,8 @@ jobs:
         run: node scripts/verify-bootstrap.mjs workspace
       - name: Verify trusted admin proxy signing path
         run: node --test infra/admin-proxy/server.test.mjs
+      - name: Build trusted admin proxy image
+        run: docker build -t auray-admin-proxy:ci infra/admin-proxy
       - name: Render production Caddy config and verify admin signer route
         run: |
           docker run --rm \
