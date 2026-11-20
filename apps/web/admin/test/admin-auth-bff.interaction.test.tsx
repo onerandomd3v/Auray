@@ -232,7 +232,7 @@ test("production accepts only the verified Compose private HTTP API origin, neve
   const sessionRequest = new Request("https://admin.example.test/api/admin/auth/session", {
     headers: { cookie: `${adminCookieNames.session}=${token()}` },
   });
-  const call = (envOverrides: NodeJS.ProcessEnv) => {
+  const call = (envOverrides: Record<string, string | undefined>) => {
     let upstreamCalls = 0;
     return {
       run: async () => {
