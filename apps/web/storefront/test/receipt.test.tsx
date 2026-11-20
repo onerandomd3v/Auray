@@ -8,6 +8,8 @@ import type { GuestOrder, StorefrontApi } from "../src/lib/api/types";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
 import { loadGuestOrder, tokenFromFragment } from "../src/lib/receipt/access";
 import { formatOrderDate, receiptFilename, receiptHtml } from "../src/lib/receipt/document";
+import { requestGuestOrder } from "../src/lib/receipt/request";
+import { loadGuestOrderFromAuthorization } from "../src/lib/receipt/server";
 
 let seq = 0;
 const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.webp`, randomToken: () => `tok${++seq}`.padEnd(64, "z") });
@@ -72,6 +74,62 @@ test("expired, revoked and replaced links are discreet; a reissued link works", 
   assert.deepEqual(await loadGuestOrder(limited, "AUR-1", T("a")), { status: "rate_limited", retryAfterSeconds: 20 });
   const down: StorefrontApi = { ...base, getGuestOrder: async () => Promise.reject(new ApiError({ status: 503, code: "SERVICE_UNAVAILABLE", message: "down" })) };
   assert.deepEqual(await loadGuestOrder(down, "AUR-1", T("a")), { status: "unavailable" });
+});
+
+test("the receipt browser request keeps its bearer in a same-origin no-store header", async () => {
+  const order = await mock().getGuestOrder("AUR-MOCK-PAID", MOCK_GUEST_TOKEN);
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  const result = await requestGuestOrder("AUR-MOCK-PAID", MOCK_GUEST_TOKEN, async (input, init) => {
+    requestUrl = String(input);
+    requestInit = init;
+    return new Response(JSON.stringify({ status: "ok", order }), { status: 200 });
+  });
+
+  assert.equal(result.status, "ok");
+  assert.equal(requestUrl, "/api/receipt/AUR-MOCK-PAID");
+  assert.equal(requestInit?.method, "GET");
+  assert.equal((requestInit?.headers as Record<string, string>).Authorization, `Bearer ${MOCK_GUEST_TOKEN}`);
+  assert.equal(requestInit?.cache, "no-store");
+  assert.equal(requestInit?.credentials, "same-origin");
+  assert.equal(requestInit?.referrerPolicy, "no-referrer");
+
+  let called = false;
+  assert.deepEqual(
+    await requestGuestOrder("../admin", MOCK_GUEST_TOKEN, async () => {
+      called = true;
+      return new Response(null, { status: 200 });
+    }),
+    { status: "link_invalid" },
+  );
+  assert.equal(called, false, "malformed references never reach the same-origin endpoint");
+});
+
+test("the same-origin receipt route validates bearer credentials and keeps upstream errors discreet", async () => {
+  let factoryCalls = 0;
+  const api = mock();
+  const factory = () => {
+    factoryCalls += 1;
+    return api;
+  };
+
+  for (const authorization of [null, "Basic credential", "Bearer short", `Bearer ${MOCK_GUEST_TOKEN} extra`]) {
+    assert.deepEqual(await loadGuestOrderFromAuthorization("AUR-MOCK-PAID", authorization, factory), { status: "link_invalid" });
+  }
+  assert.equal(factoryCalls, 0, "invalid authorization never constructs or calls the API client");
+
+  const loaded = await loadGuestOrderFromAuthorization("AUR-MOCK-PAID", `Bearer ${MOCK_GUEST_TOKEN}`, factory);
+  assert.equal(loaded.status, "ok");
+  assert.equal(factoryCalls, 1);
+  assert.doesNotMatch(JSON.stringify(loaded), new RegExp(MOCK_GUEST_TOKEN));
+
+  const brokenFactory = () => {
+    throw new Error("unavailable");
+  };
+  assert.deepEqual(
+    await loadGuestOrderFromAuthorization("AUR-MOCK-PAID", `Bearer ${MOCK_GUEST_TOKEN}`, brokenFactory),
+    { status: "unavailable" },
+  );
 });
 
 test("the receipt keeps the four statuses separate and the download copy is safe and self-contained", async () => {

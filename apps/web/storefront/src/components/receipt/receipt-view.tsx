@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { getGuestOrderAction } from "../../app/(site)/receipt/[reference]/actions";
 import type { StoreInfo } from "../../lib/api/types";
 import { GUEST_LINK_DAYS, tokenFromFragment, type GuestOrderLoad } from "../../lib/receipt/access";
 import { receiptFilename, receiptHtml } from "../../lib/receipt/document";
+import { requestGuestOrder } from "../../lib/receipt/request";
 import { Alert } from "../ui/alert";
 import { Button, ButtonLink } from "../ui/button";
 import { EmptyState } from "../ui/empty-state";
@@ -38,7 +38,7 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
         window.clearTimeout(t);
       };
     }
-    getGuestOrderAction(reference, found)
+    requestGuestOrder(reference, found)
       .catch(() => ({ status: "unavailable" }) as const)
       .then((load) => !cancelled && setState({ kind: "loaded", load }));
     return () => {
@@ -49,7 +49,7 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
   const refresh = async () => {
     if (!token.current) return;
     setRefreshing(true);
-    const load = await getGuestOrderAction(reference, token.current).catch(() => ({ status: "unavailable" }) as const);
+    const load = await requestGuestOrder(reference, token.current).catch(() => ({ status: "unavailable" }) as const);
     setState({ kind: "loaded", load });
     setRefreshing(false);
   };

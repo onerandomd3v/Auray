@@ -8,6 +8,7 @@ const REFERENCE = /^[A-Za-z0-9-]{1,40}$/;
 const TOKEN = /^[\x21-\x7E]{32,512}$/;
 
 export const isOrderReference = (value: unknown): value is string => typeof value === "string" && REFERENCE.test(value);
+export const isGuestAccessToken = (value: unknown): value is string => typeof value === "string" && TOKEN.test(value);
 
 /**
  * Reads the read-only token from a receipt link fragment (`#t=…`, see lib/checkout/receipt-link.ts).
@@ -16,8 +17,7 @@ export const isOrderReference = (value: unknown): value is string => typeof valu
 export function tokenFromFragment(hash: string): string | null {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const value = new URLSearchParams(raw).get("t");
-  if (!value) return null;
-  return TOKEN.test(value) ? value : null;
+  return isGuestAccessToken(value) ? value : null;
 }
 
 export type GuestOrderLoad =
@@ -29,7 +29,7 @@ export type GuestOrderLoad =
 
 /** Reads one private order. Malformed input never reaches the API; every failure maps to a discreet state. */
 export async function loadGuestOrder(api: StorefrontApi, reference: unknown, token: unknown): Promise<GuestOrderLoad> {
-  if (!isOrderReference(reference) || typeof token !== "string" || !TOKEN.test(token)) return { status: "link_invalid" };
+  if (!isOrderReference(reference) || !isGuestAccessToken(token)) return { status: "link_invalid" };
   try {
     const order = await api.getGuestOrder(reference, token);
     // Never show an order other than the one in the link.
