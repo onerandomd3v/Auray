@@ -47,6 +47,8 @@ services:
       PORT: "3001"
       HOSTNAME: 0.0.0.0
       AURAY_API_INTERNAL_ORIGIN: http://api:4000
+      ADMIN_PUBLIC_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}
+      ADMIN_TRUSTED_PROXY_HMAC_KEY: ${ADMIN_TRUSTED_PROXY_HMAC_KEY:?Set a private 32-byte base64url admin proxy key}
     restart: unless-stopped
     healthcheck:
       test:
@@ -65,7 +67,31 @@ services:
         limits:
           cpus: "1.00"
           memory: 512M
-    networks: [proxy, frontend]
+    networks: [frontend, admin-origin]
+
+  admin-proxy:
+    image: auray-admin-proxy:${AURAY_IMAGE_TAG:-local}
+    build:
+      context: ./admin-proxy
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: "3002"
+      ADMIN_ORIGIN: http://admin:3001
+      ADMIN_PUBLIC_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}
+      ADMIN_PROXY_TRUSTED_CADDY_PEER: ${ADMIN_INGRESS_CADDY_IPV4:-172.29.255.2}
+      ADMIN_TRUSTED_PROXY_HMAC_KEY: ${ADMIN_TRUSTED_PROXY_HMAC_KEY:?Set a private 32-byte base64url admin proxy key}
+    depends_on:
+      admin:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    networks: [admin-ingress, admin-origin]
 
   api:
     image: auray-api:${AURAY_IMAGE_TAG:-local}
@@ -161,7 +187,7 @@ services:
     depends_on:
       storefront:
         condition: service_healthy
-      admin:
+      admin-proxy:
         condition: service_healthy
       api:
         condition: service_healthy
@@ -185,7 +211,10 @@ services:
         limits:
           cpus: "0.50"
           memory: 128M
-    networks: [proxy]
+    networks:
+      proxy: {}
+      admin-ingress:
+        ipv4_address: ${ADMIN_INGRESS_CADDY_IPV4:-172.29.255.2}
 
   migrate:
     image: auray-migrations:${AURAY_IMAGE_TAG:-local}
@@ -206,6 +235,15 @@ services:
 networks:
   proxy:
     driver: bridge
+  admin-ingress:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ADMIN_INGRESS_SUBNET:-172.29.255.0/29}
+  admin-origin:
+    driver: bridge
+    internal: true
   frontend:
     driver: bridge
     internal: true
