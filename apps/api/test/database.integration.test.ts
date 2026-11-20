@@ -3871,15 +3871,64 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(Number((await pool.query("select on_hand from variant_stock where variant_id=$1", [stockRaceFixture.variantIds[0]])).rows[0]!.on_hand), 1);
 
       const denied = new CommerceService(database, inventory, policyService, { authorize: async () => null });
-      await assert.rejects(denied.rotateGuestOrderToken(orderReference, "verified support case"), (error: unknown) => statusCode(error) === 403,
+      await assert.rejects(denied.rotateGuestOrderToken(orderReference, "verified support case", "guest_link_lost"), (error: unknown) => statusCode(error) === 403,
         "unwired support authorization fails closed");
-      const rotated = await commerce.rotateGuestOrderToken(orderReference, "support-case-opaque-id");
+      const rotated = await commerce.rotateGuestOrderToken(orderReference, "support-case-opaque-id", "guest_link_lost");
       assert.equal(rotated.token.length, 43);
       const rotatedTokenLifetimeSeconds = Math.round((rotated.expiresAt.getTime() - Date.now()) / 1000);
       assert.ok(rotatedTokenLifetimeSeconds >= 7_775_998 && rotatedTokenLifetimeSeconds <= 7_776_000);
+      const storedRotatedHash = (await pool.query<{ tokenHash: string }>(
+        "select token_hash as \"tokenHash\" from guest_order_tokens where order_id=$1 and revoked_at is null", [persisted.id])).rows[0]!.tokenHash;
+      assert.equal(storedRotatedHash, createHash("sha256").update(rotated.token).digest("hex"), "reissue stores only the replacement token hash");
       await assert.rejects(commerce.guestOrder(orderReference, rawToken), (error: unknown) => statusCode(error) === 404,
         "rotation invalidates the previous token");
       assert.equal((await commerce.guestOrder(orderReference, rotated.token) as { orderReference: string }).orderReference, orderReference);
+      const beforeConcurrentRecovery = (await pool.query<{ total: string; orderStatus: string; policyId: string; itemCount: number; paymentCount: number }>(
+        `select o.product_total_kobo::text as total,o.order_status as "orderStatus",o.accepted_policy_version_id as "policyId",
+                (select count(*)::int from order_items where order_id=o.id) as "itemCount",
+                (select count(*)::int from payment_attempts where order_id=o.id) as "paymentCount"
+         from orders o where o.id=$1`, [persisted.id])).rows[0]!;
+      const concurrentRecoveryAuthorizer = { authorize: async () => ({ actorAdminId: 1, verificationId: randomUUID() }) };
+      const concurrentRecoveryServices = [
+        new CommerceService(database, inventory, policyService, concurrentRecoveryAuthorizer),
+        new CommerceService(database, inventory, policyService, concurrentRecoveryAuthorizer),
+      ];
+      const concurrentRecoveries = await Promise.all(concurrentRecoveryServices.map((service) =>
+        service.rotateGuestOrderToken(orderReference, "approved-case-reference", "guest_link_lost")));
+      const concurrentTokenResults = await Promise.all(concurrentRecoveries.map(async (candidate) => {
+        try { await commerce.guestOrder(orderReference, candidate.token); return candidate.token; }
+        catch { return null; }
+      }));
+      const activeConcurrentTokens = concurrentTokenResults.filter((candidate): candidate is string => candidate !== null);
+      assert.equal(activeConcurrentTokens.length, 1, "concurrent recoveries leave exactly one usable credential");
+      assert.equal(Number((await pool.query("select count(*)::int as count from guest_order_tokens where order_id=$1 and revoked_at is null", [persisted.id])).rows[0]!.count), 1,
+        "the database contains one active token after concurrent recovery");
+      const afterConcurrentRecovery = (await pool.query<{ total: string; orderStatus: string; policyId: string; itemCount: number; paymentCount: number }>(
+        `select o.product_total_kobo::text as total,o.order_status as "orderStatus",o.accepted_policy_version_id as "policyId",
+                (select count(*)::int from order_items where order_id=o.id) as "itemCount",
+                (select count(*)::int from payment_attempts where order_id=o.id) as "paymentCount"
+         from orders o where o.id=$1`, [persisted.id])).rows[0]!;
+      assert.deepEqual(afterConcurrentRecovery, beforeConcurrentRecovery, "token recovery leaves financial, item, state, and policy records unchanged");
+      const tokenRowsBeforeAuditFailure = Number((await pool.query("select count(*)::int as count from guest_order_tokens where order_id=$1", [persisted.id])).rows[0]!.count);
+      await pool.query(`create or replace function cod413_fail_rotation_audit() returns trigger language plpgsql as $$
+        begin
+          if new.action = 'guest_order_token.rotated' then raise exception 'forced COD-413 audit failure'; end if;
+          return new;
+        end;
+      $$`);
+      await pool.query("drop trigger if exists cod413_fail_rotation_audit_trigger on audit_events");
+      await pool.query(`create trigger cod413_fail_rotation_audit_trigger before insert on audit_events
+        for each row execute function cod413_fail_rotation_audit()`);
+      try {
+        await assert.rejects(concurrentRecoveryServices[0]!.rotateGuestOrderToken(orderReference, "approved-case-reference", "guest_link_lost"));
+      } finally {
+        await pool.query("drop trigger if exists cod413_fail_rotation_audit_trigger on audit_events");
+        await pool.query("drop function if exists cod413_fail_rotation_audit()");
+      }
+      assert.equal(Number((await pool.query("select count(*)::int as count from guest_order_tokens where order_id=$1", [persisted.id])).rows[0]!.count), tokenRowsBeforeAuditFailure,
+        "audit failure rolls back both revocation and replacement insertion");
+      assert.equal((await commerce.guestOrder(orderReference, activeConcurrentTokens[0]!) as { orderReference: string }).orderReference, orderReference,
+        "audit failure preserves the prior active token");
       const corrected = await commerce.correctGuestOrderDetails(orderReference,
         { email: "corrected@example.invalid", deliveryAddress: { line1: "11 New Road", city: "Abuja", state: "FCT", country: "NG" } },
         "CUSTOMER_CORRECTION", "support-case-opaque-id");
@@ -3889,13 +3938,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(afterCorrection.total, "7500");
       assert.equal(afterCorrection.acceptedPolicyContent, currentPolicy.content);
       assert.equal(Number((await pool.query("select count(*)::int as count from order_items where order_id=$1", [persisted.id])).rows[0]!.count), 2);
-      const recoveryAudit = (await pool.query<{ details: { verificationId?: string; changedFields?: string[] }; action: string }>(
+      const recoveryAudit = (await pool.query<{ details: { verificationId?: string; changedFields?: string[]; reasonCode?: string }; action: string }>(
         `select action,details from audit_events where entity_id=$1 and action like 'guest_order.%' order by occurred_at`, [persisted.id])).rows;
       assert.ok(recoveryAudit.some((event) => event.action === "guest_order.details_corrected" && event.details.changedFields?.includes("email")));
       assert.ok(recoveryAudit.every((event) => !JSON.stringify(event.details).includes("corrected@example.invalid")),
         "recovery and correction audit data must not contain customer PII or raw tokens");
+      assert.ok(recoveryAudit.some((event) => event.action === "guest_order_token.rotated" && event.details.reasonCode === "guest_link_lost" && event.details.verificationId),
+        "rotation audit records the approved-reason proposal and opaque verification decision");
+      assert.ok(recoveryAudit.every((event) => !JSON.stringify(event.details).includes(rotated.token) &&
+        !JSON.stringify(event.details).includes(activeConcurrentTokens[0]!)), "audit details never store guest tokens");
       await commerce.revokeGuestOrderToken(orderReference, "support-case-opaque-id");
-      await assert.rejects(commerce.guestOrder(orderReference, rotated.token), (error: unknown) => statusCode(error) === 404);
+      await assert.rejects(commerce.guestOrder(orderReference, activeConcurrentTokens[0]!), (error: unknown) => statusCode(error) === 404);
 
       const nearExpiryToken = randomBytes(32).toString("base64url");
       const nearExpiryHash = createHash("sha256").update(nearExpiryToken).digest("hex");

@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Inject, Param, Query, Req, UseGuards } from "@nestjs/common";
+import { BadRequestException, Controller, Get, Inject, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from "@nestjs/common";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
 import { AdminOrdersService } from "./admin-orders.service.js";
@@ -24,6 +24,14 @@ export class AdminOrdersController {
   async detail(@Param("orderReference") reference: string, @Req() request: AuthRequest) {
     await this.auth.authenticate(request, false);
     return { data: await this.orders.get(reference) };
+  }
+
+  @Post(":orderReference/guest-access/reissue")
+  async reissueGuestAccess(@Param("orderReference") _reference: string, @Req() request: AuthRequest): Promise<never> {
+    await this.auth.authenticate(request, true);
+    // Support-verification and secure-handoff policies require owner approval. Keep this route
+    // fail-closed even for authenticated owners until both policies are approved and implemented.
+    throw new ServiceUnavailableException({ code: "GUEST_ORDER_RECOVERY_DISABLED" });
   }
 }
 
