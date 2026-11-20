@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isAllowedAdminApiPath } from "../src/server/admin-bff";
+import { adminCookieNames, isAllowedAdminApiPath } from "../src/server/admin-bff";
 import { deliveryPaymentRoute, deliveryQuoteStatusRoute, deliveryQuotesRoute, fulfilmentRoute } from "../src/server/fulfilment-routes";
 
 const reference = "AUR-ABC123";
@@ -32,4 +32,28 @@ test("BFF rejects malformed fulfilment and off-platform payment inputs before fo
   const badQuoteStatus = await deliveryQuoteStatusRoute(new Request("https://admin.test/api", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ status: "paid" }) }), { params: Promise.resolve({ orderReference: reference, quoteId }) }, dependencies);
   assert.equal(badQuoteStatus.status, 400);
   assert.equal(calls.length, 0);
+});
+
+test("fulfilment BFF forwards a versioned owner transition with session and CSRF credentials", async () => {
+  const csrf = "c".repeat(43);
+  const session = "s".repeat(43);
+  const body = { status: "processing", expectedVersion: "2026-11-19T10:00:00.000Z" };
+  let upstreamUrl = "";
+  let upstreamHeaders: Headers | undefined;
+  let upstreamBody = "";
+  const request = new Request(`https://admin.test/api/admin/orders/${reference}/fulfilment`, {
+    method: "PATCH",
+    headers: { origin: "https://admin.test", "content-type": "application/json", cookie: `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`, "x-csrf-token": csrf },
+    body: JSON.stringify(body),
+  });
+  const result = await fulfilmentRoute(request, { params: Promise.resolve({ orderReference: reference }) }, {
+    env: { NODE_ENV: "production", ADMIN_API_ORIGIN: "https://api.test", ADMIN_PUBLIC_ORIGIN: "https://admin.test", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true", ADMIN_BFF_KEY_ID: "current", ADMIN_BFF_KEY: "c".repeat(43), ADMIN_CLIENT_ID_HMAC_KEY: "s".repeat(43) },
+    fetcher: async (input, init) => { upstreamUrl = String(input); upstreamHeaders = new Headers(init?.headers); upstreamBody = String(init?.body); return new Response(JSON.stringify({ data: { fulfilmentStatus: "processing" } }), { status: 200 }); },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(upstreamUrl, `https://api.test/v1/admin/orders/${reference}/fulfilment`);
+  assert.equal(upstreamHeaders?.get("authorization"), `Bearer ${session}`);
+  assert.equal(upstreamHeaders?.get("x-csrf-token"), csrf);
+  assert.deepEqual(JSON.parse(upstreamBody), body);
+  assert.equal(result.headers.get("cache-control"), "no-store");
 });

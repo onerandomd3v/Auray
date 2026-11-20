@@ -100,6 +100,15 @@ test("contact correction validates inputs and preserves item, amount, payment, f
   assert.deepEqual({ items: adapter.current.items, total: adapter.current.productTotalKobo, orderStatus: adapter.current.orderStatus, payment: adapter.current.productPaymentStatus, fulfilment: adapter.current.fulfilmentStatus, deliveryPayment: adapter.current.deliveryPaymentStatus, policy: adapter.current.acceptedPolicyVersionId }, immutableBefore);
 });
 
+test("guest link recovery stays disabled pending approved verification and handoff policies", async () => {
+  const order = sampleOrder();
+  testing.render(<OrderDetailPage reference={order.orderReference} adapter={makeAdapter(order)} Shell={BareShell} />);
+  await testing.screen.findByText("Linen Set");
+  const button = testing.screen.getByRole("button", { name: "Reissue link unavailable" });
+  assert.equal((button as HTMLButtonElement).disabled, true);
+  assert.match(testing.screen.getByText(/Recovery is unavailable until the support verification and secure delivery procedures are approved/).textContent ?? "", /invalidate the previous link/);
+});
+
 test("failed correction retains entered values and permits retry", async () => {
   const adapter = makeAdapter();
   adapter.failNextCorrection();
@@ -293,5 +302,5 @@ test("production order detail keeps guest correction disabled until the backend 
   await testing.screen.findByText("Linen Set");
   const correction = testing.screen.getByRole("button", { name: "Guest correction unavailable" });
   assert.equal(correction.hasAttribute("disabled"), true);
-  assert.ok(testing.screen.getByRole("status").textContent?.includes("validated, audited correction endpoint"));
+  assert.ok(testing.screen.getAllByRole("status").some((status) => status.textContent?.includes("validated, audited correction endpoint")));
 });

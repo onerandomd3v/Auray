@@ -94,6 +94,16 @@ function decodeKey(value: string | undefined): Buffer | null {
   return bytes.length === 32 && bytes.toString("base64url") === value ? bytes : null;
 }
 
+function canonicalClientAddress(address: string): string {
+  if (isIP(address) === 4) return address;
+  const normalized = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+  if (!mapped) return normalized;
+  const high = Number.parseInt(mapped[1]!, 16);
+  const low = Number.parseInt(mapped[2]!, 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
 function exactOrigin(value: string | undefined, production: boolean): string | null {
   if (!value) return null;
   try {
@@ -261,17 +271,18 @@ export async function callAdminApi(
       return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
     const address = request.headers.get(normalizedAddressHeader) ?? (env.NODE_ENV === "development" ? "127.0.0.1" : null);
     if (!address || isIP(address) === 0) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
+    const normalizedAddress = canonicalClientAddress(address);
     if (production) {
       const proxyKey = decodeKey(env.ADMIN_TRUSTED_PROXY_HMAC_KEY);
       const signature = request.headers.get("x-auray-client-address-signature");
       if (!proxyKey || !signature || !/^[A-Za-z0-9_-]{43}$/.test(signature))
         return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
-      const expected = createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${address.toLowerCase()}`).digest();
+      const expected = createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${normalizedAddress}`).digest();
       const supplied = Buffer.from(signature, "base64url");
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+      if (supplied.length !== expected.length || supplied.toString("base64url") !== signature || !timingSafeEqual(supplied, expected))
         return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
     }
-    const clientId = createHmac("sha256", clientHmacKey).update(`auray-admin-client-v1\0${address.toLowerCase()}`).digest("base64url");
+    const clientId = createHmac("sha256", clientHmacKey).update(`auray-admin-client-v1\0${normalizedAddress}`).digest("base64url");
     headers.set("x-auray-client-id", clientId);
   }
 

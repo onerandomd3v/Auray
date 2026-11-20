@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   admin-checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -29,5 +29,26 @@ jobs:
         run: pnpm --filter @auray/admin typecheck
       - name: Unit tests
         run: pnpm --filter @auray/admin test
+      - name: Install Playwright Chromium
+        run: pnpm --filter @auray/admin exec playwright install --with-deps chromium
+      - name: Browser E2E
+        run: pnpm --filter @auray/admin test:e2e
+      - name: Start local Caddy integration fixture certificate
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "$RUNNER_TEMP/caddy-test.key" \
+            -out "$RUNNER_TEMP/caddy-test.crt" \
+            -subj "/CN=admin.example.invalid" \
+            -addext "subjectAltName=DNS:shop.example.invalid,DNS:admin.example.invalid,DNS:api.example.invalid"
+      - name: Test production Caddy to signer to BFF over HTTP
+        working-directory: apps/web/admin
+        env:
+          AURAY_TEST_REAL_CADDY: "true"
+          CADDY_TEST_CERT_PATH: ${{ runner.temp }}/caddy-test.crt
+          CADDY_TEST_KEY_PATH: ${{ runner.temp }}/caddy-test.key
+          TSX_TSCONFIG_PATH: ${{ github.workspace }}/apps/web/admin/tsconfig.test.json
+        run: |
+          docker pull caddy:2.11.9-alpine
+          node --import tsx --test test/admin-proxy-trust-e2e.test.tsx
       - name: Build
         run: pnpm --filter @auray/admin build

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, Pencil } from "lucide-react";
+import { ArrowLeft, KeyRound, Pencil } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
 import { Alert, Badge, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
 import { Button } from "../components/button";
@@ -14,6 +14,7 @@ import { badgeTone, formatNaira, formatOrderDate, getOrderBadges, statusLabel } 
 import type { GuestDetailsCorrection, OrderRecord } from "./types";
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
+import { FulfilmentPanel } from "./fulfilment-panel";
 
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type FormValues = { name: string; email: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; reasonCode: string };
@@ -32,6 +33,7 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
   const [validation, setValidation] = useState("");
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
+  const [summaryRefreshError, setSummaryRefreshError] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
   const currentReference = useRef(reference);
@@ -53,6 +55,7 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
     setValidation("");
     setSaveError("");
     setNotice("");
+    setSummaryRefreshError("");
     setSaving(false);
     setLoading(true); setError(null);
     try {
@@ -67,6 +70,23 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
       if (requestId === readSequence.current && currentReference.current === requestReference) setLoading(false);
     }
   }, [adapter, reference, retry]);
+
+  const refreshAfterFulfilment = useCallback(async () => {
+    if (!adapter) throw new Error("The owner order service is unavailable.");
+    const requestId = ++readSequence.current;
+    const requestReference = reference;
+    try {
+      const result = await adapter.getOrder(requestReference);
+      if (requestId !== readSequence.current || currentReference.current !== requestReference) return;
+      loadedReference.current = requestReference;
+      setOrder(result);
+      setSummaryRefreshError("");
+    } catch (reason) {
+      if (requestId === readSequence.current && currentReference.current === requestReference)
+        setSummaryRefreshError("The fulfilment record was saved, but the order summary could not be refreshed. Reload the page to verify its badges.");
+      throw reason;
+    }
+  }, [adapter, reference]);
   useEffect(() => {
     void load();
     return () => {
@@ -118,6 +138,13 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
     {integration.isMock && !providedAdapter && <PreviewStatus />}
     <div className="mb-4"><Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-caption underline underline-offset-4"><ArrowLeft aria-hidden="true" size={15} />Back to orders</Link></div>
     <PageHeader eyebrow="Order detail" title={displayedOrder?.orderReference ?? "Order"} description={displayedOrder ? `Placed ${formatOrderDate(displayedOrder.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={(displayedOrder || loading || error !== null || integration.error !== null) && <Button variant="secondary" disabled={!displayedOrder || !correctionAvailable || loading || error !== null || integration.error !== null || saving} onClick={openCorrection}><Pencil aria-hidden="true" size={15} />{displayedOrder && !correctionAvailable ? "Guest correction unavailable" : "Correct guest details"}</Button>} />
+    {displayedOrder && <section aria-labelledby="guest-access-recovery-heading" className="mb-6 border border-border p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div><h2 id="guest-access-recovery-heading" className="m-0 font-display text-title font-normal">Guest order link</h2>
+          <p id="guest-access-recovery-note" className="mb-0 mt-2 max-w-2xl text-small text-text-muted">Reissuing a link will invalidate the previous link. Recovery is unavailable until the support verification and secure delivery procedures are approved.</p></div>
+        <Button variant="secondary" disabled aria-describedby="guest-access-recovery-note"><KeyRound aria-hidden="true" size={15} />Reissue link unavailable</Button>
+      </div>
+    </section>}
     {!correctionAvailable && <p role="status" className="mb-4 text-caption text-text-muted">Guest detail corrections are unavailable until the owner API provides a validated, audited correction endpoint.</p>}
     {integration.error !== null && !providedAdapter && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order service could not be reached. No sample order data is available in this build.</Feedback>}
     {loading && integration.error === null && <LoadingState label="Loading order" />}
@@ -128,6 +155,9 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
         <h2 id="order-status-heading" className="mb-3 font-display text-title font-normal">Order states</h2>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{getOrderBadges(displayedOrder).map((badge) => <div className="min-w-0 border border-border p-3" key={badge.label}><p className="m-0 text-caption text-text-muted">{badge.label}</p><div className="mt-2"><Badge tone={badgeTone(badge.value)}>{statusLabel(badge.value)}</Badge></div></div>)}</div>
       </section>
+      {summaryRefreshError && <Alert tone="info" title="Order summary is out of date">{summaryRefreshError}</Alert>}
+
+      {!providedAdapter && <FulfilmentPanel key={displayedOrder.orderReference} order={displayedOrder} onMutationSuccess={refreshAfterFulfilment} />}
 
       <section aria-labelledby="items-heading" className="mb-8">
         <h2 id="items-heading" className="mb-3 font-display text-title font-normal">Items</h2>
