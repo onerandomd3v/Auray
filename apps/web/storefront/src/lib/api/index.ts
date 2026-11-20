@@ -1,8 +1,9 @@
 /**
- * Storefront data access. Server components call `api()`; it uses the live NestJS API when
- * AURAY_API_URL is set, and the in-memory mock otherwise (see ./config.ts and ./mock/api.ts).
+ * Storefront data access. Server components call `api()`; it uses the live NestJS API when an API origin
+ * is configured (AURAY_API_URL or AURAY_API_INTERNAL_ORIGIN), and the in-memory mock otherwise in development.
+ * Production requires the live API and never permits mock commerce (see ./config.ts and ./mock/api.ts).
  */
-import { resolveApiMode } from "./config";
+import { apiOrigin, assertApiConfigured, resolveApiMode } from "./config";
 import { createLiveApi } from "./http";
 import { createMockApi, type MockStorefrontApi } from "./mock/api";
 import { resolveMockImage } from "./mock/images";
@@ -12,9 +13,10 @@ let instance: StorefrontApi | null = null;
 
 export function api(): StorefrontApi {
   if (instance) return instance;
+  assertApiConfigured();
   if (resolveApiMode() === "live") {
-    const url = process.env.AURAY_API_URL;
-    if (!url) throw new Error("AURAY_API_MODE=live requires AURAY_API_URL");
+    const url = apiOrigin();
+    if (!url) throw new Error("AURAY_API_MODE=live requires AURAY_API_INTERNAL_ORIGIN or AURAY_API_URL");
     instance = createLiveApi(url);
   } else {
     instance = createMockApi({ resolveImage: resolveMockImage, latencyMs: Number(process.env.AURAY_MOCK_LATENCY_MS ?? 0) });
@@ -28,6 +30,6 @@ export function mockApi(): MockStorefrontApi | null {
   return api() as MockStorefrontApi;
 }
 
-export { resolveApiMode, type ApiMode } from "./config";
+export { apiOrigin, resolveApiMode, type ApiMode } from "./config";
 export { ApiError, errorMessage } from "./errors";
 export type * from "./types";

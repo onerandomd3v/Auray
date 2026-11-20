@@ -19,6 +19,7 @@
 import { ApiError } from "../errors";
 import type {
   CartLine,
+  CategoryQuery,
   CheckoutCreated,
   CheckoutReplay,
   CheckoutRequest,
@@ -208,9 +209,13 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
   }
 
   return {
-    async listCategories() {
+    async listCategories(query: CategoryQuery = {}) {
       await wait();
-      return { data: mockCategories, meta: { nextCursor: null } };
+      const limit = Math.min(Math.max(query.limit ?? 24, 1), 100);
+      const offset = query.cursor ? decodeCursor(query.cursor) : 0;
+      const data = mockCategories.slice(offset, offset + limit);
+      const nextOffset = offset + data.length;
+      return { data, meta: { nextCursor: nextOffset < mockCategories.length ? encodeCursor(nextOffset) : null } };
     },
 
     async listProducts(query: ProductQuery = {}): Promise<Page<Product>> {

@@ -32,6 +32,8 @@ export type Product = {
 export type PageMeta = { nextCursor: string | null };
 export type Page<T> = { data: T[]; meta: PageMeta };
 
+export type CategoryQuery = { cursor?: string; limit?: number };
+
 export type ProductSort = "relevance" | "newest" | "price_asc" | "price_desc" | "name_asc";
 
 export type ProductQuery = {
@@ -147,7 +149,7 @@ export type StoreInfo = {
 
 /** Everything the storefront reads from or sends to the API. Implemented by the live and mock clients. */
 export interface StorefrontApi {
-  listCategories(): Promise<Page<Category>>;
+  listCategories(query?: CategoryQuery): Promise<Page<Category>>;
   listProducts(query?: ProductQuery): Promise<Page<Product>>;
   /** Returns null when the product is unknown or unpublished (404). */
   getProduct(slug: string): Promise<Product | null>;

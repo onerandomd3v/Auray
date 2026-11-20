@@ -20,6 +20,8 @@ const privateHeaders = [
 
 const config: NextConfig = {
   output: "standalone",
+  // Tells MediaImage whether remote product photos can go through the image optimiser (see media-image.tsx).
+  env: { NEXT_PUBLIC_MEDIA_OPTIMIZED: mediaOrigin ? "1" : "" },
   outputFileTracingRoot: workspaceRoot,
   async headers() {
     return [

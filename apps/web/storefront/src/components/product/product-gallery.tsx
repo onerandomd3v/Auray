@@ -1,4 +1,4 @@
-import Image from "next/image";
+import { MediaImage as Image } from "../ui/media-image";
 import type { ProductImage } from "../../lib/api/types";
 
 /**

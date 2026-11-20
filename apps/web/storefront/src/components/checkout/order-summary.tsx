@@ -1,4 +1,4 @@
-import Image from "next/image";
+import { MediaImage as Image } from "../ui/media-image";
 import Link from "next/link";
 import { useId } from "react";
 import type { BagView } from "../../lib/cart/refresh";

@@ -57,6 +57,13 @@ test("mock catalogue matches the contract shape", async () => {
 
 test("mock filters, sorts and paginates with opaque cursors", async () => {
   const api = mock();
+  const firstCategories = await api.listCategories({ limit: 2 });
+  assert.equal(firstCategories.data.length, 2);
+  assert.ok(firstCategories.meta.nextCursor);
+  const nextCategories = await api.listCategories({ limit: 2, cursor: firstCategories.meta.nextCursor! });
+  assert.equal(nextCategories.data.length, 2);
+  assert.notEqual(nextCategories.data[0].slug, firstCategories.data[0].slug);
+
   const women = await api.listProducts({ category: "women" });
   assert.ok(women.data.length > 0 && women.data.every((p) => p.category.slug === "women"));
 
@@ -152,6 +159,14 @@ test("live client unwraps envelopes and builds contract requests", async () => {
   assert.match(headers["X-Correlation-ID"], UUID);
   assert.equal(calls[0].init.referrerPolicy, "no-referrer");
 
+  const categories = fakeFetch(200, { data: [], meta: { nextCursor: "next-category" } });
+  const categoryPage = await createLiveApi("https://api.example.invalid", categories.impl).listCategories({ limit: 100, cursor: "cursor one" });
+  const categoryUrl = new URL(categories.calls[0].url);
+  assert.equal(categoryUrl.pathname, "/v1/catalog/categories");
+  assert.equal(categoryUrl.searchParams.get("limit"), "100");
+  assert.equal(categoryUrl.searchParams.get("cursor"), "cursor one");
+  assert.equal(categoryPage.meta.nextCursor, "next-category");
+
   const order = fakeFetch(200, { data: { orderReference: "AUR-1" } });
   await createLiveApi("https://api.example.invalid", order.impl).getGuestOrder("AUR-1", "secret");
   assert.equal(order.calls[0].url, "https://api.example.invalid/v1/guest/orders/AUR-1");
@@ -197,4 +212,36 @@ test("api mode, retry-after parsing and navigation", () => {
   ]);
   assert.deepEqual(links.map((l) => l.href), ["/shop", "/shop/women"]);
   assert.deepEqual(helpLinks.map((l) => l.href), ["/policies", "/support"]);
+});
+
+test("production reads the compose API origin and never silently serves the mock catalogue", async () => {
+  const { apiOrigin, assertApiConfigured, resolveApiMode } = await import("../src/lib/api/config");
+  assert.equal(apiOrigin({ AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "http://api:4000");
+  assert.equal(apiOrigin({ AURAY_API_URL: "https://a.example", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "https://a.example");
+  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
+  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "live");
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "production" }), /No API configured/);
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }));
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), /not allowed in production/);
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }), /not allowed in production/);
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "development" }));
+  assert.equal(resolveApiMode({ NODE_ENV: "development" }), "mock");
+  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
+  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }), "mock");
+
+  const originalEnv = { NODE_ENV: process.env.NODE_ENV, AURAY_API_MODE: process.env.AURAY_API_MODE, AURAY_API_URL: process.env.AURAY_API_URL, AURAY_API_INTERNAL_ORIGIN: process.env.AURAY_API_INTERNAL_ORIGIN };
+  try {
+    Reflect.set(process.env, "NODE_ENV", "production");
+    process.env.AURAY_API_MODE = "mock";
+    delete process.env.AURAY_API_URL;
+    delete process.env.AURAY_API_INTERNAL_ORIGIN;
+    const storefront = await import("../src/lib/api");
+    assert.equal(storefront.mockApi(), null, "mock checkout/payment fixtures are unavailable in production");
+    assert.throws(() => storefront.api(), /not allowed in production/);
+  } finally {
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) Reflect.deleteProperty(process.env, key);
+      else Reflect.set(process.env, key, value);
+    }
+  }
 });

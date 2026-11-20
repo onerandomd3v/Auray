@@ -1,4 +1,5 @@
-import Image, { type StaticImageData } from "next/image";
+import type { StaticImageData } from "next/image";
+import { MediaImage as Image } from "./media-image";
 import Link from "next/link";
 import { cx } from "./cx";
 import { Price } from "./price";

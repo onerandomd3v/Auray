@@ -6,13 +6,15 @@ import { SiteHeader } from "./site-header";
 
 /** Skip link, announcement bar, header, main landmark and footer shared by every public page. */
 export async function SiteShell({ children }: { children: ReactNode }) {
+  // API read failures degrade the navigation shell to static links. The (site) layout separately asserts
+  // that production has a live API origin configured; page-level data calls still fail on API errors.
   const [categories, store] = await Promise.all([
-    api()
-      .listCategories()
+    Promise.resolve()
+      .then(() => api().listCategories())
       .then((page) => page.data)
       .catch(() => []),
-    api()
-      .getStoreInfo()
+    Promise.resolve()
+      .then(() => api().getStoreInfo())
       .catch(() => null),
   ]);
   const shop = shopLinks(categories);
