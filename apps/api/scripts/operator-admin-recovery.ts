@@ -1,10 +1,9 @@
-import { resolve } from "node:path";
-import { config as loadEnv } from "dotenv";
 import { Pool } from "pg";
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { parseTotpEncryptionKeyring } from "../src/admin-auth/totp-keyring.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-loadEnv({ path: resolve("../../.env.local") });
+loadApiLocalEnv();
 
 async function main(): Promise<void> {
   if (process.stdin.isTTY !== true || process.stdout.isTTY !== true)

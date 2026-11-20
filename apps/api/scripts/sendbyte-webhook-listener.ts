@@ -1,10 +1,8 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { config as loadEnv } from "dotenv";
 import { createLocalSendByteWebhookServer } from "../src/providers/local-sendbyte-webhook-server.js";
 import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-loadEnv({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../.env.local"), override: true });
+loadApiLocalEnv();
 
 const webhookSecret = process.env.SENDBYTE_WEBHOOK_SECRET;
 if (!webhookSecret) {

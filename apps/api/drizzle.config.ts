@@ -1,11 +1,10 @@
-import { resolve } from "node:path";
-import { config as loadEnv } from "dotenv";
 import { defineConfig } from "drizzle-kit";
+import { loadApiLocalEnv } from "./src/config/local-env.js";
 
-loadEnv({ path: resolve("../../.env.local") });
+loadApiLocalEnv();
 
 if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL must be set in the repository-root .env.local file.");
+  throw new Error("DATABASE_URL must be set in the environment or apps/api/.env.local.");
 }
 
 export default defineConfig({

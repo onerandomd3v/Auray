@@ -1,0 +1,24 @@
+# Isolated local development PostgreSQL. This is separate from the production-like stack.
+services:
+  postgres:
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_DB: auray_dev
+      POSTGRES_USER: auray_dev
+      POSTGRES_PASSWORD: ${AURAY_LOCAL_DB_PASSWORD:?Set AURAY_LOCAL_DB_PASSWORD in apps/api/.env.local}
+      PGDATA: /var/lib/postgresql/18/docker
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - auray_local_db_data:/var/lib/postgresql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  auray_local_db_data:
+    name: auray_local_db_data

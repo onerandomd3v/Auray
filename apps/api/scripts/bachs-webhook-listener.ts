@@ -1,12 +1,10 @@
-import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { config as loadEnv } from "dotenv";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { createLocalBachsWebhookServer } from "../src/providers/local-bachs-webhook-server.js";
+import { loadApiLocalEnv } from "../src/config/local-env.js";
 
-const scriptDirectory = dirname(fileURLToPath(import.meta.url));
-loadEnv({ path: resolve(scriptDirectory, "../.env.local") });
-loadEnv({ path: resolve(scriptDirectory, "../../../.env.local") });
+loadApiLocalEnv();
 
 const port = Number(process.env.BACHS_LOCAL_WEBHOOK_PORT ?? "4179");
 
