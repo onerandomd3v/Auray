@@ -47,6 +47,7 @@ services:
       PORT: "3001"
       HOSTNAME: 0.0.0.0
       AURAY_API_INTERNAL_ORIGIN: http://api:4000
+      ADMIN_PUBLIC_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}
       ADMIN_TRUSTED_PROXY_HMAC_KEY: ${ADMIN_TRUSTED_PROXY_HMAC_KEY:?Set a private 32-byte base64url admin proxy key}
     restart: unless-stopped
     healthcheck:
@@ -77,6 +78,8 @@ services:
       NODE_ENV: production
       PORT: "3002"
       ADMIN_ORIGIN: http://admin:3001
+      ADMIN_PUBLIC_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}
+      ADMIN_PROXY_TRUSTED_CADDY_PEER: ${ADMIN_INGRESS_CADDY_IPV4:-172.29.255.2}
       ADMIN_TRUSTED_PROXY_HMAC_KEY: ${ADMIN_TRUSTED_PROXY_HMAC_KEY:?Set a private 32-byte base64url admin proxy key}
     depends_on:
       admin:
@@ -208,7 +211,10 @@ services:
         limits:
           cpus: "0.50"
           memory: 128M
-    networks: [proxy, admin-ingress]
+    networks:
+      proxy: {}
+      admin-ingress:
+        ipv4_address: ${ADMIN_INGRESS_CADDY_IPV4:-172.29.255.2}
 
   migrate:
     image: auray-migrations:${AURAY_IMAGE_TAG:-local}
@@ -232,6 +238,9 @@ networks:
   admin-ingress:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: ${ADMIN_INGRESS_SUBNET:-172.29.255.0/29}
   admin-origin:
     driver: bridge
     internal: true

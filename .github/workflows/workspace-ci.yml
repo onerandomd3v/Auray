@@ -74,6 +74,14 @@ jobs:
         run: node --test infra/admin-proxy/server.test.mjs
       - name: Build trusted admin proxy image
         run: docker build -t auray-admin-proxy:ci infra/admin-proxy
+      - name: Validate production Compose network isolation
+        env:
+          ADMIN_BFF_KEYS: '{"current":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'
+          ADMIN_AUTH_ENCRYPTION_KEYS: '{"current":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'
+          ADMIN_TRUSTED_PROXY_HMAC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        run: |
+          docker compose --env-file infra/.env.example -f infra/compose.production.yml config --format json \
+            | node infra/admin-proxy/verify-compose.mjs
       - name: Render production Caddy config and verify admin signer route
         run: |
           docker run --rm \
@@ -87,5 +95,4 @@ jobs:
             caddy:2.11.9-alpine \
             caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile --pretty \
             > "$RUNNER_TEMP/caddy-rendered.json"
-          grep -q 'admin-proxy:3002' "$RUNNER_TEMP/caddy-rendered.json"
-          grep -q 'X-Auray-Client-Address' "$RUNNER_TEMP/caddy-rendered.json"
+          node infra/admin-proxy/verify-caddy.mjs "$RUNNER_TEMP/caddy-rendered.json"
