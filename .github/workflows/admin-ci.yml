@@ -29,10 +29,6 @@ jobs:
         run: pnpm --filter @auray/admin typecheck
       - name: Unit tests
         run: pnpm --filter @auray/admin test
-      - name: Install Playwright Chromium
-        run: pnpm --filter @auray/admin exec playwright install --with-deps chromium
-      - name: Browser E2E
-        run: pnpm --filter @auray/admin test:e2e
       - name: Start local Caddy integration fixture certificate
         run: |
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 \

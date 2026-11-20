@@ -19,5 +19,10 @@ The COD-414 synthetic PostgreSQL restore fixture and integrity assertions are un
 ## Required test environment discipline
 Use a real isolated PostgreSQL instance for transaction/concurrency/migration integration tests. Bachs and SendByte tests start in sandboxes with synthetic customer data. Production credentials and customer data are not test fixtures.
 
+## Admin CI and browser E2E
+Admin lint, typecheck, unit and interaction tests run automatically in the `admin-checks` workflow. This suite includes the lightweight HTTP proxy trust-boundary integration test. CI also runs a focused Node HTTP integration test through the production Caddy configuration, admin-proxy signer and actual admin BFF routes, plus the signer unit tests and the workspace checks for production Compose network isolation and the rendered Caddy route.
+
+Playwright browser E2E tests remain available through `pnpm --filter @auray/admin test:e2e` for local QA or explicit verification, but do not run automatically on every push or pull request. Passing CI is evidence for the automated checks only; it is not owner UAT, production deployment verification or production acceptance.
+
 ## PR evidence
 Include commands actually run, outcomes, changed behaviour, tests added and provider dependencies. Open questions must be classified as missing external evidence, not a presumed reopening of approved architecture.
