@@ -39,4 +39,4 @@ All privileged live writes must remain behind server-side owner authorization an
 
 ## Verification
 
-Use Node 24 and pnpm 10.20.0. Run `pnpm --filter @auray/admin lint`, `typecheck`, `test`, `test:e2e`, and `build`. Browser tests use Playwright Chromium and start the local development server; their fixtures are disposable and do not represent persistent owner data.
+Use Node 24 and pnpm 10.20.0. Run `pnpm --filter @auray/admin lint`, `typecheck`, `test`, `test:e2e`, and `build`. Browser tests use Playwright Chromium and start the local development server; CI pins Ubuntu 24.04 for the Playwright version in the lockfile. Fixtures are disposable and do not represent persistent owner data.
