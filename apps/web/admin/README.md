@@ -39,4 +39,6 @@ All privileged live writes must remain behind server-side owner authorization an
 
 ## Verification
 
-Use Node 24 and pnpm 10.20.0. Run `pnpm --filter @auray/admin lint`, `typecheck`, `test`, `test:e2e`, and `build`. Browser tests use Playwright Chromium and start the local development server; CI pins Ubuntu 24.04 for the Playwright version in the lockfile. Fixtures are disposable and do not represent persistent owner data.
+Use Node 24 and pnpm 10.20.0. Run `pnpm --filter @auray/admin lint`, `typecheck`, `test`, `test:e2e`, and `build`. Admin lint, typecheck, unit and interaction tests, the proxy trust-boundary HTTP integration test, and the production build run automatically in GitHub Actions. CI also runs the focused Node HTTP test against the production Caddy configuration, signer and actual BFF routes; this does not require Playwright or a browser installation.
+
+`pnpm --filter @auray/admin test:e2e` remains available for local QA and explicit browser verification. It starts the local development server and uses Playwright Chromium; install the browser with `pnpm --filter @auray/admin exec playwright install chromium` when needed. Browser E2E does not run automatically on each push or pull request. Passing CI demonstrates the automated checks only; it is not owner UAT, deployment verification or production acceptance. Fixtures are disposable and do not represent persistent owner data.
