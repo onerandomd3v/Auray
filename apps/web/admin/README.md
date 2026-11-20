@@ -9,7 +9,11 @@ Independent Next.js owner dashboard (port 3001). COD-393 adds product and catego
 - `/products/new` — create a draft product.
 - `/products/[id]` — edit product details and configure variants.
 - `/categories` — list, create and edit categories, including sort order and parent category.
+- `/orders` — search, filter and paginate order snapshots, then review order details.
+- `/orders/[reference]` — read an individual order and its authoritative payment and fulfilment states.
+- `/refunds` — review eligible product payment attempts and request owner-authorized refunds.
 - `/policies` — edit a revisioned business-policy draft, preview saved text safely, review active and historical published versions, and explicitly confirm publication.
+- `/settings` — manage customer-facing business name and support contacts with optimistic concurrency.
 
 ## Catalogue integration boundary
 
@@ -23,10 +27,16 @@ Product media uses the authenticated same-origin BFF and owner-authorized API ro
 
 The policy UI follows the COD-407 API contract for expected draft revisions, expected active-version IDs, explicit publication confirmation, immutable history and 50-version cursor pages. It uses the authenticated fixed-route BFF in production. The preview renders only a small Markdown subset as React text and elements; supplied HTML is never executed.
 
-Order management has no verified admin API controller yet, so production order reads and corrections fail closed. Store/support settings remain unavailable until the COD-432 API contract is implemented. Do not add guessed routes; integrate those capabilities after their backend contracts are available.
+Order lists and details use the authenticated same-origin BFF routes `/api/admin/orders` and `/api/admin/orders/[reference]`, backed by the verified COD-400 NestJS owner API. Guest contact correction remains unavailable until a supported owner API contract exists. Business settings use `/api/admin/settings/business`, backed by the COD-432 API contract described in [`docs/business-settings-api.md`](../../../docs/business-settings-api.md). Delivery quote and manual payment workflows are owned by the fulfilment integration; the COD-405 frontend remains pending its open PR and must not be represented as released functionality.
+
+Refund screens use the COD-408 API and BFF routes; provider execution remains subject to Bachs sandbox validation. Fulfilment reads and writes follow the merged COD-403 contract. The admin E2E suite uses development-only in-memory fixtures and is not production API, deployment, or owner acceptance evidence.
 
 ## Design references
 
 `BRAND.md`, `DESIGN.md`, and `@auray/brand` are the approved sources for the palette, typography, logo assets, tokens and interaction patterns. The admin imports the shared token CSS from its existing `globals.css` and uses the package wordmark and self-hosted Aileron and Poiret One fonts. Product photography is not displayed until a supported media workflow is available; the current API also does not return list price or inventory aggregates, so the list does not invent those values. Variant stock remains read-only here and full stock management is tracked separately.
 
 All privileged live writes must remain behind server-side owner authorization and NestJS validation. See `AGENTS.md` and the repository security requirements.
+
+## Verification
+
+Use Node 24 and pnpm 10.20.0. Run `pnpm --filter @auray/admin lint`, `typecheck`, `test`, `test:e2e`, and `build`. Browser tests use Playwright Chromium and start the local development server; their fixtures are disposable and do not represent persistent owner data.

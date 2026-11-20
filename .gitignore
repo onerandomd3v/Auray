@@ -4,6 +4,8 @@ dist/
 build/
 coverage/
 .turbo/
+apps/web/admin/test-results/
+apps/web/admin/playwright-report/
 *.tsbuildinfo
 .env
 .env.*

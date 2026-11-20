@@ -1,0 +1,73 @@
+# Auray Admin owner guide
+
+This guide describes the owner screens available on the current reviewed application build. It does not replace deployment instructions or prove that a production deployment is ready. Ask the Auray technical contact for the approved admin URL and initial sign-in setup. Never send a password, MFA code, recovery code, or browser cookie over chat or email.
+
+## Sign in safely
+
+1. Open the admin URL supplied by Auray and check that the browser shows the expected HTTPS domain.
+2. Sign in with the owner account and complete the authenticator step. Save recovery codes offline in a private location; each code is single-use.
+3. If the session expires, sign in again. Do not retry a sensitive action repeatedly if its outcome is unclear; first refresh the relevant record and check its current status.
+4. Use **Sign out** when finished, especially on a shared device. Do not use a public or shared computer for owner work.
+
+## Daily work
+
+### Catalogue and stock
+
+- Use **Products** to search, filter, create drafts and update supported product details or visibility.
+- Use **Categories** to create or edit category names, ordering and parent relationships.
+- Open a product to manage its variants, price and stock. Review the displayed authoritative stock value before saving a stock change. A conflict means another update occurred; reload and review before trying again.
+- Use the media controls to add supported JPEG, PNG or WebP images, set useful alternative text and remove an image after checking the confirmation details.
+- Development preview data is temporary. A successful save in a development environment does not persist to the live store.
+
+### Orders and customer contact details
+
+- Use **Orders** to search/filter the order list and open an order reference for its saved order snapshot.
+- Treat payment and fulfilment as separate statuses. The API owns both; do not infer payment from delivery status or a customer message.
+- The current owner order contract does not expose guest contact correction. If the contact information needs correction, use the approved customer support process and do not expect the admin page to change it.
+
+### Business settings
+
+- Use **Settings** to edit the customer-facing business name, support email, support phone, WhatsApp URL and address.
+- The support email is a contact shown to customers. It does not change transactional email sender configuration.
+- If a save reports a version conflict, choose **Reload latest values**, review the new values, then reapply only the changes still needed.
+- Optional contact fields can be left empty. WhatsApp must use a supported HTTPS WhatsApp link; phone numbers must use international E.164 format.
+
+### Policies
+
+- Edit and save a draft, review the rendered preview, then explicitly confirm publication only after reviewing the text.
+- Published history is read-only. If a revision conflict appears, load the latest draft and review before continuing.
+
+### Refunds
+
+- Review the payment attempt, eligible amount and history before requesting a refund.
+- Confirm the exact amount and request only the intended operation. If the result is uncertain, use the displayed status/history before retrying; the same pending intent may be locked to prevent duplicates.
+- A refund outcome does not rewrite the original payment record. Refund production readiness still depends on verified Bachs sandbox and reconciliation evidence.
+
+## Delivery and fulfilment limitation
+
+The COD-403 backend supports owner fulfilment records, but the COD-405 admin frontend is still awaiting review and merge in PR #52 at the time this guide was prepared. Until the released admin build includes that work, do not record delivery quotes or manual delivery-payment observations through the admin UI. Follow the separately approved operational process and retain its evidence. Once COD-405 is released, replace this limitation with its verified screen-by-screen instructions.
+
+## Recover from errors
+
+- **Session expired:** sign in again and reload the page before repeating a change.
+- **Validation error:** correct the named field; unsaved values should remain visible for review.
+- **Conflict:** reload the latest record, compare it with your intended change and reapply deliberately.
+- **Service unavailable:** wait briefly, reload, and check whether the action already succeeded before retrying. Do not assume a timeout means a write failed.
+- **Unexpected status or suspected duplicate:** stop and contact the Auray technical contact with the order/reference ID and approximate time. Do not send credentials, codes, tokens, or customer data in that report.
+
+## Owner walkthrough and acceptance checklist
+
+Run this checklist with an approved non-production account and synthetic records first. Mark each row Pass, Fail, or Not run and record the date/build; contact support if a step cannot be completed safely.
+
+- [ ] Sign in, complete MFA, open the dashboard, then sign out.
+- [ ] Open Products and Categories; verify search, filtering and an edit to a disposable record.
+- [ ] Open a product variant; verify displayed stock and review a validation/conflict message without risking real inventory.
+- [ ] Upload a test image, enter alternative text, and remove it after confirming the intended image.
+- [ ] Open an order and explain the separate product payment and fulfilment statuses shown.
+- [ ] Edit a non-production business support field, save, reload and confirm the saved value; trigger a stale version conflict if the test environment supports it.
+- [ ] Edit and preview a policy draft. Publish only a deliberately approved test policy in the non-production environment.
+- [ ] Review refund eligibility and history in the approved sandbox; do not issue a live refund as a walkthrough step.
+- [ ] Confirm that the released build’s delivery workflow matches the approved process. If COD-405 has not shipped, record this item as blocked.
+- [ ] Repeat navigation at phone and desktop widths and confirm keyboard focus is visible, dialogs can be dismissed, and no content is clipped.
+
+Automated unit, integration and browser test results are recorded in the PR/CI and [admin QA coverage matrix](admin-qa-matrix.md). They are not owner UAT evidence. Owner acceptance is established only when the owner completes this checklist on the intended deployment and records the outcome separately.
