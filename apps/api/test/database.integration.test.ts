@@ -366,11 +366,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const requoted = await createOrder("requoted", "paid");
       await createPaymentAttempt(requoted.id, "requoted", "succeeded");
       const acceptedQuoteId = (await client.query<{ id: string }>(
-        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,accepted_at) values($1,500,'accepted',$2,clock_timestamp()) returning id",
+        "insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,quoted_at,accepted_at) values($1,500,'accepted',$2,clock_timestamp()-interval '1 minute',clock_timestamp()) returning id",
         [requoted.id, ownerId],
       )).rows[0]!.id;
       await client.query("insert into delivery_payment_events(order_id,quote_id,status,recorded_by) values($1,$2,'paid',$3)", [requoted.id, acceptedQuoteId, ownerId]);
-      await client.query("insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by) values($1,700,'quoted',$2)", [requoted.id, ownerId]);
+      await client.query("insert into delivery_quotes(order_id,quoted_amount_kobo,status,quoted_by,quoted_at) values($1,700,'quoted',$2,clock_timestamp())", [requoted.id, ownerId]);
 
       const service = new AdminOrdersService(client as unknown as Pool);
       const allFirstPage = await service.list({ q: referencePrefix, page: 1, pageSize: 2 });
