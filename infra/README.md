@@ -165,32 +165,9 @@ Use `docker compose restart <service>` for a process restart. Use `docker compos
 
 ## Backup and restore requirements
 
-COD-414 documents requirements; backup readiness is **not verified** until an encrypted backup and restore drill has completed. Before launch, configure daily encrypted PostgreSQL backups to storage separate from the VPS, retain at least seven daily and four weekly copies, monitor backup failures, and define RPO/RTO with the owner. Keep encryption keys outside the VPS and backups. Determine whether and how R2 media needs independent backup; R2 alone is not a backup plan.
+COD-414 backup tooling and the isolated restore procedure are documented in [the backup/restore operator guide](backup/README.md). The reusable scripts stream a custom-format PostgreSQL dump into `age`, publish only after successful dump/encryption/upload/checksum validation, and retain seven daily plus four weekly encrypted artifacts on the configured SSH destination. The restore command requires a separately created empty `_restore` or `_drill` database and never drops or cleans a database.
 
-An operator with `age` and the authorized recipient key can stream a custom-format dump into encryption without writing an unencrypted dump to the host:
-
-```bash
-set -o pipefail
-umask 077
-backup_file="auray-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
-temporary_file="$(mktemp "${backup_file}.tmp.XXXXXX")"
-trap 'rm -f -- "$temporary_file"' EXIT
-
-if docker compose --env-file infra/.env -f infra/compose.production.yml exec -T postgres \
-  sh -c 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-  | age -r "$BACKUP_AGE_RECIPIENT" > "$temporary_file"; then
-  mv -- "$temporary_file" "$backup_file" || {
-    printf 'Could not publish the completed encrypted backup.\n' >&2
-    exit 1
-  }
-  trap - EXIT
-else
-  printf 'Backup pipeline failed; the temporary file will be removed.\n' >&2
-  exit 1
-fi
-```
-
-Transfer the encrypted artifact to separately controlled storage and apply retention there. Restore drills must decrypt into a separate isolated PostgreSQL database/volume, verify schema and representative integrity checks, and document timing and outcome. Never test restore over the active database. Keep recipient/private keys separate from the encrypted backup. No backup has been made by this implementation work.
+The systemd daily timer is a template and remains inactive in this repository. Production activation still requires the owner's RPO/RTO, an independently controlled off-server destination, verified SSH/age key custody, monitoring delivery for backup failure/staleness, and a production-like restore rehearsal. Keep encryption keys outside the VPS and backups. Determine whether and how R2 media needs independent backup; R2 alone is not a backup plan. A local restore does not prove production retention, schedule execution, alert delivery, or RPO/RTO.
 
 ## First deployment checklist
 
