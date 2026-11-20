@@ -104,12 +104,12 @@ function canonicalClientAddress(address: string): string {
   return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
 }
 
-function exactOrigin(value: string | undefined, production: boolean): string | null {
+function exactOrigin(value: string | undefined, production: boolean, allowComposePrivateApi = false): string | null {
   if (!value) return null;
   try {
     const parsed = new URL(value);
     if (parsed.origin !== value || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") return null;
-    if (production && parsed.protocol !== "https:") return null;
+    if (production && parsed.protocol !== "https:" && !(allowComposePrivateApi && parsed.origin === "http://api:4000")) return null;
     return parsed.origin;
   } catch {
     return null;
@@ -223,7 +223,7 @@ export async function callAdminApi(
 ): Promise<AdminApiResult | Response> {
   const env = dependencies.env ?? process.env;
   const production = env.NODE_ENV === "production";
-  const apiOrigin = exactOrigin(env.ADMIN_API_ORIGIN, production);
+  const apiOrigin = exactOrigin(env.ADMIN_API_ORIGIN, production, true);
   const publicOrigin = exactOrigin(env.ADMIN_PUBLIC_ORIGIN, production);
   if (!apiOrigin || !publicOrigin) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The authenticated owner service is not configured.");
   if (production && env.ADMIN_API_PRIVATE_NETWORK_VERIFIED !== "true")
