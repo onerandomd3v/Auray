@@ -242,7 +242,13 @@ for days_ago in $(seq 1 30); do
   stamp="$(date -u -d "$days_ago days ago" '+%Y%m%dT%H%M%SZ')"
   : >"$REMOTE_DIR/auray-$stamp.dump.age"
 done
-"$BACKUP_SCRIPT" >"$TEST_DIR/retention.log" 2>&1 || fail "backup with retention did not complete."
+# Artifact names have second precision; force this run into a new second so it
+# cannot collide with the initial successful backup in fast CI environments.
+sleep 1
+if ! "$BACKUP_SCRIPT" >"$TEST_DIR/retention.log" 2>&1; then
+  cat "$TEST_DIR/retention.log" >&2
+  fail "backup with retention did not complete."
+fi
 retained="$(find "$REMOTE_DIR" -maxdepth 1 -type f -name 'auray-????????T??????Z.dump.age' | wc -l)"
 ((retained >= 7 && retained <= 11)) || fail "retention did not keep seven daily plus up to four weekly artifacts."
 pass "retention keeps recent daily and weekly backups"
