@@ -7,9 +7,10 @@ export async function loadGuestOrderFromAuthorization(
   reference: unknown,
   authorization: string | null,
   apiFactory: () => StorefrontApi = api,
+  cookieToken: string | undefined = undefined,
 ): Promise<GuestOrderLoad> {
   const match = authorization?.match(/^Bearer ([^\s]+)$/i);
-  const token = match?.[1];
+  const token = authorization ? match?.[1] : cookieToken;
   if (!isOrderReference(reference) || !isGuestAccessToken(token)) return { status: "link_invalid" };
 
   try {

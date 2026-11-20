@@ -11,12 +11,11 @@ import { EmptyState } from "../ui/empty-state";
 import { Skeleton } from "../ui/skeleton";
 import { OrderReceipt } from "./order-receipt";
 
-type State = { kind: "loading" } | { kind: "no_link" } | { kind: "loaded"; load: GuestOrderLoad };
+type State = { kind: "loading" } | { kind: "loaded"; load: GuestOrderLoad };
 
 /**
- * Private order and receipt view. The read-only token is taken from the URL fragment once, the fragment is
- * removed from the address bar straight away (so it cannot be bookmarked from there, shared by accident or
- * leak into history), and the token is then kept only in memory for refreshes.
+ * Private order and receipt view. A supplied link fragment is read once and removed straight away; the
+ * checkout flow authorizes the receipt proxy with a scoped HttpOnly cookie instead of returning the token.
  */
 export function ReceiptView({ reference, store }: { reference: string; store: Pick<StoreInfo, "storeName" | "supportEmail"> | null }) {
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -31,13 +30,6 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
     }
     const found = token.current;
     let cancelled = false;
-    if (!found) {
-      const t = window.setTimeout(() => !cancelled && setState({ kind: "no_link" }), 0);
-      return () => {
-        cancelled = true;
-        window.clearTimeout(t);
-      };
-    }
     requestGuestOrder(reference, found)
       .catch(() => ({ status: "unavailable" }) as const)
       .then((load) => !cancelled && setState({ kind: "loaded", load }));
@@ -71,22 +63,6 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
       Contact us
     </ButtonLink>
   );
-
-  if (state.kind === "no_link") {
-    return (
-      <EmptyState
-        headingLevel="h1"
-        title="Open your private order link"
-        description={
-          <>
-            For your privacy, this page only opens from the private link we gave you after checkout. Once the page opens, the link&apos;s
-            key is removed from the address bar, so open your saved link again to view order {reference}.
-          </>
-        }
-        action={support}
-      />
-    );
-  }
 
   const { load } = state;
   if (load.status === "link_invalid") {

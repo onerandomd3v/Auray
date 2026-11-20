@@ -16,9 +16,10 @@ const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.we
 const T = (c: string) => c.repeat(40);
 const notFound = () => new ApiError({ status: 404, code: "GUEST_ORDER_NOT_FOUND", message: "Order not found" });
 
-test("the token is read only from the #t= fragment the checkout link uses", () => {
-  const href = receiptHref("AUR-1", T("a"));
-  assert.equal(tokenFromFragment(href.slice(href.indexOf("#"))), T("a"));
+test("receipt action links contain no token while private shared fragments remain readable", () => {
+  const href = receiptHref("AUR-1");
+  assert.equal(href, "/receipt/AUR-1", "the server action result has no receipt token");
+  assert.equal(tokenFromFragment("#t=" + T("a")), T("a"));
   assert.equal(tokenFromFragment(""), null);
   assert.equal(tokenFromFragment("#token=" + T("a")), null);
   assert.equal(tokenFromFragment("#t=short"), null);
@@ -94,6 +95,13 @@ test("the receipt browser request keeps its bearer in a same-origin no-store hea
   assert.equal(requestInit?.credentials, "same-origin");
   assert.equal(requestInit?.referrerPolicy, "no-referrer");
 
+  let cookieRequestInit: RequestInit | undefined;
+  await requestGuestOrder("AUR-MOCK-PAID", null, async (_input, init) => {
+    cookieRequestInit = init;
+    return new Response(JSON.stringify({ status: "ok", order }), { status: 200 });
+  });
+  assert.deepEqual(cookieRequestInit?.headers, {}, "cookie-backed receipt reads do not include the token in the request URL or body");
+
   let called = false;
   assert.deepEqual(
     await requestGuestOrder("../admin", MOCK_GUEST_TOKEN, async () => {
@@ -122,6 +130,10 @@ test("the same-origin receipt route validates bearer credentials and keeps upstr
   assert.equal(loaded.status, "ok");
   assert.equal(factoryCalls, 1);
   assert.doesNotMatch(JSON.stringify(loaded), new RegExp(MOCK_GUEST_TOKEN));
+
+  const cookieLoaded = await loadGuestOrderFromAuthorization("AUR-MOCK-PAID", null, factory, MOCK_GUEST_TOKEN);
+  assert.equal(cookieLoaded.status, "ok", "the scoped cookie authorizes the receipt without a token-bearing response body");
+  assert.doesNotMatch(JSON.stringify(cookieLoaded), new RegExp(MOCK_GUEST_TOKEN));
 
   const brokenFactory = () => {
     throw new Error("unavailable");

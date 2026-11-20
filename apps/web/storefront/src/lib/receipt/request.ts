@@ -11,12 +11,14 @@ export async function requestGuestOrder(
   token: unknown,
   fetchImpl: typeof fetch = fetch,
 ): Promise<GuestOrderLoad> {
-  if (!isOrderReference(reference) || !isGuestAccessToken(token)) return { status: "link_invalid" };
+  if (!isOrderReference(reference)) return { status: "link_invalid" };
+  if (token !== null && token !== undefined && !isGuestAccessToken(token)) return { status: "link_invalid" };
 
   try {
+    const headers: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
     const response = await fetchImpl(`/api/receipt/${encodeURIComponent(reference)}`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
+      headers,
       cache: "no-store",
       credentials: "same-origin",
       referrerPolicy: "no-referrer",

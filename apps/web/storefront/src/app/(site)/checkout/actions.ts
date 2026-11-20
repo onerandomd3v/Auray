@@ -8,7 +8,7 @@ import { MOCK_PAYMENT_PATH, type MockPaymentOutcome } from "../../../lib/api/moc
 import { paymentState, type PaymentState } from "../../../lib/checkout/payment-state";
 import { placeOrder, startPayment, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { receiptHref } from "../../../lib/checkout/receipt-link";
-import { CHECKOUT_COOKIE, decodeSession, encodeSession, sessionCookieOptions } from "../../../lib/checkout/session";
+import { CHECKOUT_COOKIE, decodeSession, encodeSession, RECEIPT_COOKIE, receiptCookieOptions, sessionCookieOptions } from "../../../lib/checkout/session";
 
 /** Only a secure hosted-payment URL is followed (plus the local stand-in in mock mode). */
 function isAllowedCheckoutUrl(url: string): boolean {
@@ -33,7 +33,11 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
   return placeOrder(
     api(),
     input,
-    (session) => jar.set(CHECKOUT_COOKIE, encodeSession(session), sessionCookieOptions(process.env.NODE_ENV === "production")),
+    (session) => {
+      const secure = process.env.NODE_ENV === "production";
+      jar.set(CHECKOUT_COOKIE, encodeSession(session), sessionCookieOptions(secure));
+      jar.set(RECEIPT_COOKIE, session.guestAccessToken, receiptCookieOptions(secure));
+    },
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
   );
@@ -61,7 +65,7 @@ export async function checkPaymentAction(): Promise<PaymentCheck> {
       ok: true,
       state,
       orderReference: order.orderReference,
-      receiptHref: state === "paid" ? receiptHref(order.orderReference, session.guestAccessToken) : null,
+      receiptHref: state === "paid" ? receiptHref(order.orderReference) : null,
     };
   } catch (error) {
     const notFound = error instanceof Error && "code" in error && (error as { code: string }).code === "GUEST_ORDER_NOT_FOUND";

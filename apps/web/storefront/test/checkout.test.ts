@@ -9,7 +9,7 @@ import { fieldForPath, validateDetails } from "../src/lib/checkout/details";
 import { paymentState, pollDelayMs } from "../src/lib/checkout/payment-state";
 import { placeOrder, startPayment, type PlaceOrderInput } from "../src/lib/checkout/place-order";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
-import { decodeSession, encodeSession, sessionCookieOptions, type CheckoutSession } from "../src/lib/checkout/session";
+import { decodeSession, encodeSession, receiptCookieOptions, sessionCookieOptions, type CheckoutSession } from "../src/lib/checkout/session";
 
 let seq = 0;
 const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.webp`, randomToken: () => `tok${++seq}`.padEnd(64, "x") });
@@ -66,6 +66,7 @@ test("the checkout cookie round-trips and rejects tampering", () => {
   assert.equal(decodeSession(encodeSession({ ...session, orderReference: "../../admin" })), null);
   assert.equal(decodeSession(encodeSession({ ...session, guestAccessToken: "short" })), null);
   assert.deepEqual(sessionCookieOptions(true), { httpOnly: true, secure: true, sameSite: "lax", path: "/checkout", maxAge: 86400 });
+  assert.deepEqual(receiptCookieOptions(true), { httpOnly: true, secure: true, sameSite: "lax", path: "/api/receipt", maxAge: 7776000 });
 });
 
 test("placing an order stores the tokens server-side, starts payment and never returns a token", async () => {
@@ -178,5 +179,5 @@ test("live client starts payment with the bearer header, an empty body and an en
   assert.equal(req.init.body, undefined);
   assert.equal((req.init.headers as Record<string, string>).Authorization, "Bearer secret-token");
   assert.equal(result.checkoutUrl, "https://pay.example/c/1");
-  assert.equal(receiptHref("AUR-1", "a b"), "/receipt/AUR-1#t=a%20b");
+  assert.equal(receiptHref("AUR-1"), "/receipt/AUR-1");
 });
