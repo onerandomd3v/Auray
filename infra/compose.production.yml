@@ -47,7 +47,12 @@ services:
       PORT: "3001"
       HOSTNAME: 0.0.0.0
       AURAY_API_INTERNAL_ORIGIN: http://api:4000
+      ADMIN_API_ORIGIN: http://api:4000
       ADMIN_PUBLIC_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}
+      ADMIN_API_PRIVATE_NETWORK_VERIFIED: ${ADMIN_API_PRIVATE_NETWORK_VERIFIED:-false}
+      ADMIN_BFF_KEY_ID: ${ADMIN_BFF_KEY_ID:-current}
+      ADMIN_BFF_KEY: ${ADMIN_BFF_KEY:-}
+      ADMIN_CLIENT_ID_HMAC_KEY: ${ADMIN_CLIENT_ID_HMAC_KEY:-}
       ADMIN_TRUSTED_PROXY_HMAC_KEY: ${ADMIN_TRUSTED_PROXY_HMAC_KEY:?Set a private 32-byte base64url admin proxy key}
     restart: unless-stopped
     healthcheck:

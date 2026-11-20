@@ -228,6 +228,45 @@ test("product media BFF parses mixed-case and lowercase multipart boundaries", a
   }
 });
 
+test("production accepts only the verified Compose private HTTP API origin, never public HTTP", async () => {
+  const sessionRequest = new Request("https://admin.example.test/api/admin/auth/session", {
+    headers: { cookie: `${adminCookieNames.session}=${token()}` },
+  });
+  const call = (envOverrides: Record<string, string | undefined>) => {
+    let upstreamCalls = 0;
+    return {
+      run: async () => {
+        const result = await callAdminApi(sessionRequest, "/v1/admin/auth/session", "GET", "session", undefined, {
+          ...dependencies,
+          env: { ...dependencies.env, ...envOverrides },
+          fetcher: async (input) => {
+            upstreamCalls += 1;
+            assert.equal(String(input), "http://api:4000/v1/admin/auth/session");
+            return response({ data: { ok: true } });
+          },
+        });
+        return { result, calls: upstreamCalls };
+      },
+    };
+  };
+  const approved = await call({ ADMIN_API_ORIGIN: "http://api:4000", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true" }).run();
+  assert.equal(approved.calls, 1);
+  assert.ok(!(approved.result instanceof Response));
+
+  for (const overrides of [
+    { ADMIN_API_ORIGIN: "http://api:4000", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "false" },
+    { ADMIN_API_ORIGIN: "http://external.example.test:4000", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true" },
+    { ADMIN_API_ORIGIN: "http://localhost:4000", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true" },
+    { ADMIN_API_ORIGIN: "http://api:4001", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true" },
+    { ADMIN_API_ORIGIN: "http://api:4000", ADMIN_PUBLIC_ORIGIN: "http://admin.example.test", ADMIN_API_PRIVATE_NETWORK_VERIFIED: "true" },
+  ]) {
+    const rejected = await call(overrides).run();
+    assert.equal(rejected.calls, 0);
+    assert.ok(rejected.result instanceof Response);
+    assert.equal(rejected.result.status, 503);
+  }
+});
+
 test("production BFF fails closed until the private API network is verified", async () => {
   let calls = 0;
   const result = await callAdminApi(request("/api/admin/catalog/categories", {}, `${adminCookieNames.session}=${token()}`), "/v1/admin/catalog/categories", "GET", "session", undefined, {
