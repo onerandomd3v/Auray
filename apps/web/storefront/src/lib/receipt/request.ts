@@ -52,3 +52,20 @@ export async function requestGuestOrder(
     return unavailable();
   }
 }
+
+export async function refreshReceipt(
+  reference: unknown,
+  token: unknown,
+  onLoad: (load: GuestOrderLoad) => void,
+  onRefreshing: (refreshing: boolean) => void,
+  request: typeof requestGuestOrder = requestGuestOrder,
+): Promise<void> {
+  onRefreshing(true);
+  try {
+    onLoad(await request(reference, token));
+  } catch {
+    onLoad(unavailable());
+  } finally {
+    onRefreshing(false);
+  }
+}

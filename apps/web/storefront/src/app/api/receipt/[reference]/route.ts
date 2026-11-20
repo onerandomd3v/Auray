@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { loadGuestOrderFromAuthorization } from "../../../../lib/receipt/server";
-import { RECEIPT_COOKIE } from "../../../../lib/checkout/session";
+import { receiptCookieTokenForReference } from "../../../../lib/checkout/session";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,8 @@ type RouteContext = { params: Promise<{ reference: string }> };
 /** Same-origin private receipt proxy. The token is read from a header or scoped HttpOnly cookie, never logged or returned. */
 export async function GET(request: Request, { params }: RouteContext): Promise<Response> {
   const { reference } = await params;
-  const receiptToken = (await cookies()).get(RECEIPT_COOKIE)?.value;
+  const jar = await cookies();
+  const receiptToken = receiptCookieTokenForReference((name) => jar.get(name)?.value, reference);
   const result = await loadGuestOrderFromAuthorization(reference, request.headers.get("authorization"), undefined, receiptToken);
   return Response.json(result, { headers: PRIVATE_RESPONSE_HEADERS });
 }

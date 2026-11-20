@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { StoreInfo } from "../../lib/api/types";
 import { GUEST_LINK_DAYS, tokenFromFragment, type GuestOrderLoad } from "../../lib/receipt/access";
 import { receiptFilename, receiptHtml } from "../../lib/receipt/document";
-import { requestGuestOrder } from "../../lib/receipt/request";
+import { refreshReceipt, requestGuestOrder } from "../../lib/receipt/request";
 import { Alert } from "../ui/alert";
 import { Button, ButtonLink } from "../ui/button";
 import { EmptyState } from "../ui/empty-state";
@@ -39,11 +39,7 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
   }, [reference]);
 
   const refresh = async () => {
-    if (!token.current) return;
-    setRefreshing(true);
-    const load = await requestGuestOrder(reference, token.current).catch(() => ({ status: "unavailable" }) as const);
-    setState({ kind: "loaded", load });
-    setRefreshing(false);
+    await refreshReceipt(reference, token.current, (load) => setState({ kind: "loaded", load }), setRefreshing);
   };
 
   if (state.kind === "loading") {
