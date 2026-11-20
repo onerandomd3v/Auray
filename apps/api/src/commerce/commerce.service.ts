@@ -302,7 +302,10 @@ export class CommerceService {
               o.fulfilment_status as "fulfilmentStatus",o.product_total_kobo::text as "productTotalKobo",
               o.created_at as "createdAt",
               coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus",
-              (select dpe.status from delivery_payment_events dpe where dpe.order_id=o.id order by dpe.recorded_at desc,dpe.id desc limit 1) as "deliveryStatus",
+              (select dpe.status from delivery_payment_events dpe where dpe.order_id=o.id and (
+                dpe.quote_id=(select q.id from delivery_quotes q where q.order_id=o.id and q.status in ('quoted','accepted') order by q.quoted_at desc,q.id desc limit 1)
+                or (dpe.quote_id is null and not exists(select 1 from delivery_quotes q where q.order_id=o.id))
+              ) order by dpe.recorded_at desc,dpe.id desc limit 1) as "deliveryStatus",
               coalesce(jsonb_agg(jsonb_build_object('productName',oi.product_name_snapshot,'sku',oi.sku_snapshot,
                 'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,
                 'unitPriceKobo',oi.unit_price_kobo::text,'lineTotalKobo',oi.line_total_kobo::text)

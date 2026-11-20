@@ -1,0 +1,13 @@
+[Unit]
+Description=Auray encrypted PostgreSQL backup
+Documentation=file:/opt/auray/infra/backup/README.md
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/auray/backup.env
+ExecStart=/opt/auray/infra/backup/backup-postgres.sh
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=2h
+UMask=0077
