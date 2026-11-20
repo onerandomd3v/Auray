@@ -149,6 +149,8 @@ export class FulfilmentService {
       if (quoteId) {
         const quote = await client.query<{ id: string; status: string }>("select id,status from delivery_quotes where id=$1 and order_id=$2 for share", [quoteId, order.id]);
         if (!quote.rows[0]) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_ORDER_MISMATCH" });
+        const activeQuote = await client.query<{ id: string }>("select id from delivery_quotes where order_id=$1 and status in ('quoted','accepted') order by quoted_at desc,id desc limit 1", [order.id]);
+        if (activeQuote.rows[0]?.id !== quoteId) throw new ConflictException({ code: "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT" });
         if (["paid","refunded"].includes(input.status) && quote.rows[0].status !== "accepted") throw new ConflictException({ code: "DELIVERY_QUOTE_NOT_ACCEPTED" });
       }
       const prior = await client.query<{ id: string; status: DeliveryPaymentStatus; quoteId: string | null }>("select id,status,quote_id as \"quoteId\" from delivery_payment_events where order_id=$1 and quote_id is not distinct from $2::uuid order by recorded_at desc,id desc limit 1 for update", [order.id, quoteId]);

@@ -174,6 +174,43 @@ test("accepted current quote scopes manually recorded delivery payment without p
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
+test("stale quote payment conflict reloads current records without retry or false success", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  const replacement = { ...quote, id: "00000000-0000-4000-8000-000000000002" };
+  const reads = new Map<string, number>();
+  let writes = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST") {
+      writes += 1;
+      return new Response(JSON.stringify({ error: { code: "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT" } }), { status: 409 });
+    }
+    reads.set(url, (reads.get(url) ?? 0) + 1);
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, latestDeliveryQuote: replacement });
+    if (url.endsWith("/delivery-quotes")) return response([(reads.get(url) ?? 0) === 1 ? quote : replacement]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("Latest recorded status: Unpaid");
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record delivery status" }));
+    assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Current quote 00000000-0000-4000-8000-000000000001/);
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Record status" }));
+
+    await testing.screen.findByText(/This quote is no longer current/i);
+    assert.equal(reads.get(`/api/admin/orders/${reference}/fulfilment`), 2);
+    assert.equal(reads.get(`/api/admin/orders/${reference}/delivery-quotes`), 2);
+    assert.equal(reads.get(`/api/admin/orders/${reference}/fulfilment/history`), 2);
+    assert.equal(testing.screen.queryByRole("dialog"), null, "the confirmation for the stale quote is invalidated");
+    assert.equal(testing.screen.queryByText("The owner record was updated."), null, "a rejected write never shows success");
+    assert.equal(writes, 1, "the stale submission is not automatically retried against the replacement quote");
+    assert.ok(testing.screen.getByText(/Latest recorded status: Unpaid/), "the panel shows the replacement quote's current payment state");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
 test("unlinked delivery payment is available only before quote history exists", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = provideCsrfCookie();

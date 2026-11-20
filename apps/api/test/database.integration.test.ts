@@ -73,6 +73,14 @@ function runApiScript(name: string, env: NodeJS.ProcessEnv, timeout = 15_000) {
   ], { cwd: process.cwd(), env: { ...process.env, ...env }, encoding: "utf8", timeout });
 }
 
+function hasApiError(error: unknown, status: number, code: string): boolean {
+  if (typeof error !== "object" || error === null || !("getStatus" in error) || typeof (error as { getStatus?: unknown }).getStatus !== "function" ||
+      !("getResponse" in error) || typeof (error as { getResponse?: unknown }).getResponse !== "function") return false;
+  const response = (error as { getResponse(): unknown }).getResponse();
+  return (error as { getStatus(): number }).getStatus() === status && typeof response === "object" && response !== null &&
+    "code" in response && (response as { code?: unknown }).code === code;
+}
+
 function totpCode(secret: string, timeMs = Date.now()): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
   let bits = 0; let value = 0; const bytes: number[] = [];
@@ -1457,8 +1465,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "unlinked pre-quote history does not carry into a new quote");
   assert.equal((await ownerOrders.get("TEST-ORDER-1")).deliveryPaymentStatus, "unpaid",
     "owner order projection starts a replacement quote unpaid");
+  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "unpaid" }, 1);
+  for (const status of ["paid", "refunded"] as const) {
+    await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status }, 1),
+      (error: unknown) => hasApiError(error, 409, "DELIVERY_QUOTE_NOT_ACCEPTED"),
+      `${status} observations on the current quoted record still require acceptance`);
+  }
   await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { status: "unpaid" }, 1), (error: unknown) =>
-    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+    hasApiError(error, 409, "DELIVERY_PAYMENT_QUOTE_REQUIRED"),
     "unlinked events are rejected after quote history exists");
   await fulfilment.updateQuote("TEST-ORDER-1", secondQuote.id, "accepted", 1);
   const { rows: otherCheckoutRows } = await pool.query<{ id: string }>(
@@ -1472,12 +1486,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 422,
     "manual payment cannot reference an unknown quote");
   await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: otherOrderQuote.id, status: "paid" }, 1), (error: unknown) =>
-    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 422,
+    hasApiError(error, 422, "DELIVERY_QUOTE_ORDER_MISMATCH"),
     "manual payment cannot attach a quote belonging to a different order");
   await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: firstQuote.id, status: "paid" }, 1), (error: unknown) =>
-    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
-    "paid delivery observations require an accepted quote");
-  await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "unpaid" }, 1);
+    hasApiError(error, 409, "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT"),
+    "a superseded quote is rejected even when paid would also require acceptance");
+  for (const status of ["unpaid", "paid", "waived", "refunded"] as const) {
+    await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: firstQuote.id, status }, 1),
+      (error: unknown) => hasApiError(error, 409, "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT"),
+      `a superseded quote cannot receive a new ${status} observation`);
+  }
   await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "paid" }, 1);
   const eventCountBeforeDuplicate = Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count);
   const uppercaseQuoteId = secondQuote.id.toUpperCase();
@@ -1488,10 +1506,30 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status: "unpaid" }, 1), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
     "paid delivery observations cannot move backwards to unpaid");
-  assert.equal((await fulfilment.read("TEST-ORDER-1")).latestDeliveryPayment?.quoteId, secondQuote.id,
-    "fulfilment returns only the current quote's payment history");
-  assert.equal((await ownerOrders.get("TEST-ORDER-1")).deliveryPaymentStatus, "paid",
-    "owner detail and fulfilment reads agree for the accepted quote");
+  const newerQuoted = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 160000 }, 1);
+  const eventCountBeforeStaleWrites = Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count);
+  const auditCountBeforeStaleWrites = Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_payment.recorded' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count);
+  for (const status of ["unpaid", "paid", "waived", "refunded"] as const) {
+    await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: secondQuote.id, status }, 1),
+      (error: unknown) => hasApiError(error, 409, "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT"),
+      `older accepted quote cannot receive a new ${status} observation once the newer quote is active`);
+  }
+  assert.equal(Number((await pool.query("select count(*)::int as count from delivery_payment_events where order_id=$1", [orderRows[0]!.id])).rows[0]!.count), eventCountBeforeStaleWrites,
+    "stale quote rejections create no delivery-payment events");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_payment.recorded' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), auditCountBeforeStaleWrites,
+    "stale quote rejections create no delivery-payment audit records");
+  const activeScopeRead = await fulfilment.read("TEST-ORDER-1");
+  assert.equal(activeScopeRead.latestDeliveryPayment, null,
+    "fulfilment does not project the older accepted quote event into the newer quoted scope");
+  assert.equal(activeScopeRead.latestDeliveryQuote?.id, newerQuoted.id);
+  assert.equal((await ownerOrders.get("TEST-ORDER-1")).deliveryPaymentStatus, "unpaid",
+    "owner order projection shows the active newer quote unpaid while its older accepted quote remains paid");
+  await fulfilment.updateQuote("TEST-ORDER-1", newerQuoted.id, "declined", 1);
+  for (const status of ["unpaid", "waived"] as const) {
+    await assert.rejects(fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: newerQuoted.id, status }, 1),
+      (error: unknown) => hasApiError(error, 409, "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT"),
+      `a declined quote cannot receive a new ${status} observation`);
+  }
   const declinedQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 175000 }, 1);
   await fulfilment.updateQuote("TEST-ORDER-1", declinedQuote.id, "declined", 1);
   assert.equal((await pool.query("select status from delivery_quotes where id=$1", [declinedQuote.id])).rows[0]!.status, "declined",
@@ -1521,7 +1559,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await fulfilment.recordDeliveryPayment("TEST-ORDER-1", { quoteId: waivedQuote.id, status: "waived" }, 1);
   assert.equal((await ownerOrders.get("TEST-ORDER-1")).deliveryPaymentStatus, "waived",
     "waivers transition within their own accepted quote scope");
-  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_quote.created' and entity_type='delivery_quote' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), 5,
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_quote.created' and entity_type='delivery_quote' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), 6,
     "each delivery quote creation records an audit event");
   assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='delivery_payment.recorded' and entity_type='delivery_payment_event' and details->>'orderReference'='TEST-ORDER-1'")).rows[0]!.count), 8,
     "each nonduplicate manual delivery observation records an audit event");

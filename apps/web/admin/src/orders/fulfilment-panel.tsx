@@ -247,7 +247,7 @@ function readError(value: unknown): { message: string; status?: number; code?: s
     ORDER_REFUND_BLOCKS_FULFILMENT: "An active product refund prevents this fulfilment step.", FULFILMENT_TRANSITION_INVALID: "This fulfilment step is no longer valid. The current order state has been reloaded.",
     ORDER_VERSION_CONFLICT: "The order changed while you were working. The latest state has been reloaded; review it before trying again.",
     DELIVERY_QUOTE_TRANSITION_INVALID: "This quote was already updated. The latest quote history has been reloaded.", DELIVERY_QUOTE_NOT_ACCEPTED: "Accept the quote before recording it as paid or refunded.",
-    DELIVERY_QUOTE_ORDER_MISMATCH: "That quote does not belong to this order.", DELIVERY_PAYMENT_QUOTE_REQUIRED: "A delivery quote is required because this order already has quote history. Create or review the current quote before recording payment.", DELIVERY_PAYMENT_TRANSITION_INVALID: "That delivery payment status cannot follow the current quote's payment history.",
+    DELIVERY_QUOTE_ORDER_MISMATCH: "That quote does not belong to this order.", DELIVERY_PAYMENT_QUOTE_NOT_CURRENT: "This quote is no longer current. The latest fulfilment, quote and payment records have been reloaded; review them before recording a new status.", DELIVERY_PAYMENT_QUOTE_REQUIRED: "A delivery quote is required because this order already has quote history. Create or review the current quote before recording payment.", DELIVERY_PAYMENT_TRANSITION_INVALID: "That delivery payment status cannot follow the current quote's payment history.",
   };
   return { message: messages[code] ?? "The request could not be completed. Reload the records and try again.", status, code };
 }
