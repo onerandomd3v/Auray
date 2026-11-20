@@ -293,5 +293,5 @@ test("production order detail keeps guest correction disabled until the backend 
   await testing.screen.findByText("Linen Set");
   const correction = testing.screen.getByRole("button", { name: "Guest correction unavailable" });
   assert.equal(correction.hasAttribute("disabled"), true);
-  assert.ok(testing.screen.getByRole("status").textContent?.includes("validated, audited correction endpoint"));
+  assert.ok(testing.screen.getAllByRole("status").some((status) => status.textContent?.includes("validated, audited correction endpoint")));
 });
