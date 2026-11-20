@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { SiteShell } from "../../components/layout/site-shell";
+import { assertApiConfigured } from "../../lib/api/config";
 
 // Every storefront page reads the live API (the shell lists categories and store details), so pages render
 // per request and never bake build-time data into static HTML. API reads are still cached by the fetch
@@ -7,5 +8,6 @@ import { SiteShell } from "../../components/layout/site-shell";
 export const dynamic = "force-dynamic";
 
 export default function SiteLayout({ children }: { children: ReactNode }) {
+  assertApiConfigured();
   return <SiteShell>{children}</SiteShell>;
 }

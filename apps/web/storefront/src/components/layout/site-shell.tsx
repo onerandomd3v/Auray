@@ -6,8 +6,8 @@ import { SiteHeader } from "./site-header";
 
 /** Skip link, announcement bar, header, main landmark and footer shared by every public page. */
 export async function SiteShell({ children }: { children: ReactNode }) {
-  // Started inside a promise so that even a configuration error (no API in production) degrades the shell
-  // to its static links instead of failing the page; the page's own data calls still fail loudly.
+  // API read failures degrade the navigation shell to static links. The (site) layout separately asserts
+  // that production has a live API origin configured; page-level data calls still fail on API errors.
   const [categories, store] = await Promise.all([
     Promise.resolve()
       .then(() => api().listCategories())

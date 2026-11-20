@@ -3,6 +3,7 @@ import { ApiError, isProblem, parseRetryAfter } from "./errors";
 import type {
   CartLine,
   Category,
+  CategoryQuery,
   CheckoutCreated,
   CheckoutPreview,
   CheckoutReplay,
@@ -78,7 +79,7 @@ export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetc
   return { request };
 }
 
-function productQueryString(query: ProductQuery = {}): string {
+function productQueryString(query: ProductQuery | CategoryQuery = {}): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
@@ -87,12 +88,12 @@ function productQueryString(query: ProductQuery = {}): string {
   return qs ? `?${qs}` : "";
 }
 
-/** Live client used when AURAY_API_URL is configured. */
+/** Live client used when an API origin is configured. */
 export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): StorefrontApi {
   const { request } = createHttpClient(baseUrl, fetchImpl);
   return {
-    async listCategories() {
-      return (await request<Category[]>("/catalog/categories", { revalidate: 300 })) as Page<Category>;
+    async listCategories(query) {
+      return (await request<Category[]>(`/catalog/categories${productQueryString(query)}`, { revalidate: 300 })) as Page<Category>;
     },
     async listProducts(query) {
       return (await request<Product[]>(`/catalog/products${productQueryString(query)}`, { revalidate: 60 })) as Page<Product>;

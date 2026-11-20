@@ -1,7 +1,7 @@
 /**
  * Storefront data access. Server components call `api()`; it uses the live NestJS API when an API origin
- * is configured (AURAY_API_URL or AURAY_API_INTERNAL_ORIGIN), and the in-memory mock otherwise. Production
- * refuses the mock unless AURAY_API_MODE=mock (see ./config.ts and ./mock/api.ts).
+ * is configured (AURAY_API_URL or AURAY_API_INTERNAL_ORIGIN), and the in-memory mock otherwise in development.
+ * Production requires the live API and never permits mock commerce (see ./config.ts and ./mock/api.ts).
  */
 import { apiOrigin, assertApiConfigured, resolveApiMode } from "./config";
 import { createLiveApi } from "./http";

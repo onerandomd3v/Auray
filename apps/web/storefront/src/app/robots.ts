@@ -1,10 +1,12 @@
 import type { MetadataRoute } from "next";
 import { siteUrl } from "../lib/site-url";
 
-/** Crawl the catalogue and content; keep private and transactional pages out of search. */
+export const dynamic = "force-dynamic";
+
+/** Let crawlers read page-level noindex metadata; robots rules do not provide access control. */
 export default function robots(): MetadataRoute.Robots {
   return {
-    rules: [{ userAgent: "*", allow: "/", disallow: ["/cart", "/checkout", "/receipt", "/saved", "/design-system"] }],
+    rules: [{ userAgent: "*", allow: "/" }],
     sitemap: new URL("/sitemap.xml", siteUrl()).toString(),
   };
 }
