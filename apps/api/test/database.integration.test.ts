@@ -3939,7 +3939,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(afterCorrection.acceptedPolicyContent, currentPolicy.content);
       assert.equal(Number((await pool.query("select count(*)::int as count from order_items where order_id=$1", [persisted.id])).rows[0]!.count), 2);
       const recoveryAudit = (await pool.query<{ details: { verificationId?: string; changedFields?: string[]; reasonCode?: string }; action: string }>(
-        `select action,details from audit_events where entity_id=$1 and action like 'guest_order.%' order by occurred_at`, [persisted.id])).rows;
+        `select action,details from audit_events where entity_id=$1 and (action like 'guest_order.%' or action like 'guest_order_token.%') order by occurred_at`, [persisted.id])).rows;
       assert.ok(recoveryAudit.some((event) => event.action === "guest_order.details_corrected" && event.details.changedFields?.includes("email")));
       assert.ok(recoveryAudit.every((event) => !JSON.stringify(event.details).includes("corrected@example.invalid")),
         "recovery and correction audit data must not contain customer PII or raw tokens");
