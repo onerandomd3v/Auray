@@ -48,6 +48,8 @@ export interface CheckoutInput extends PolicyAcceptanceInput {
 }
 
 export type OrderOperatorAction = "guest_order_recovery" | "guest_order_correction";
+export type GuestOrderRecoveryReason = "guest_link_lost" | "guest_link_compromised" | "guest_link_unusable";
+const guestOrderRecoveryReasons = new Set<GuestOrderRecoveryReason>(["guest_link_lost", "guest_link_compromised", "guest_link_unusable"]);
 
 export interface TrustedOrderOperator {
   actorAdminId: number;
@@ -55,7 +57,7 @@ export interface TrustedOrderOperator {
 }
 
 export interface OrderOperatorAuthorizer {
-  authorize(action: OrderOperatorAction, orderReference: string, verificationEvidence: string): Promise<TrustedOrderOperator | null>;
+  authorize(action: OrderOperatorAction, orderReference: string, verificationEvidence: string, reasonCode?: string): Promise<TrustedOrderOperator | null>;
 }
 
 export const DENY_ORDER_OPERATOR_AUTHORIZER = Symbol("DENY_ORDER_OPERATOR_AUTHORIZER");
@@ -335,9 +337,10 @@ export class CommerceService {
     };
   }
 
-  /** Internal only. The authorizer denies by default until COD-385 connects verified support recovery. */
-  async rotateGuestOrderToken(orderReference: string, verificationEvidence: string): Promise<{ token: string; expiresAt: Date }> {
-    const operator = await this.authorizeOperator("guest_order_recovery", orderReference, verificationEvidence);
+  /** Internal only. Production callers remain blocked until recovery policy approval and handoff exist. */
+  async rotateGuestOrderToken(orderReference: string, verificationEvidence: string, reasonCode: GuestOrderRecoveryReason): Promise<{ token: string; expiresAt: Date }> {
+    if (!guestOrderRecoveryReasons.has(reasonCode)) throw new ForbiddenException();
+    const operator = await this.authorizeOperator("guest_order_recovery", orderReference, verificationEvidence, reasonCode);
     const token = randomBytes(32).toString("base64url");
     const tokenHash = sha256(token);
     const result = await this.transaction(async (tx) => {
@@ -355,6 +358,7 @@ export class CommerceService {
         previousTokenRecordId: previous?.id ?? null,
         newTokenRecordId: created.id,
         verificationId: operator.verificationId,
+        reasonCode,
       });
       return { expiresAt: asDate(created.expiresAt) };
     });
@@ -486,11 +490,11 @@ export class CommerceService {
     return order;
   }
 
-  private async authorizeOperator(action: OrderOperatorAction, reference: string, evidence: string): Promise<TrustedOrderOperator> {
+  private async authorizeOperator(action: OrderOperatorAction, reference: string, evidence: string, reasonCode?: string): Promise<TrustedOrderOperator> {
     if (!ORDER_REFERENCE_PATTERN.test(reference) || typeof evidence !== "string" || evidence.length < 1 || evidence.length > 200) {
       throw new ForbiddenException();
     }
-    const operator = await this.operatorAuthorizer.authorize(action, reference, evidence);
+    const operator = await this.operatorAuthorizer.authorize(action, reference, evidence, reasonCode);
     if (!operator || !Number.isInteger(operator.actorAdminId) || operator.actorAdminId < 1 || operator.actorAdminId > 32767 ||
       !UUID_PATTERN.test(operator.verificationId)) throw new ForbiddenException();
     return operator;

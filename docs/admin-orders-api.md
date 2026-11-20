@@ -8,6 +8,7 @@ The owner dashboard reads orders through the authenticated same-origin admin BFF
 | --- | --- | --- |
 | `GET` | `/api/admin/orders` | Owner order list with page, page size, search, order status and product payment status filters. |
 | `GET` | `/api/admin/orders/:reference` | Owner-only detail with immutable item snapshots, guest contact/address, order states, accepted policy version and safe audit history. |
+| `POST` | `/v1/admin/orders/{reference}/guest-access/reissue` | Reserved API operation. The admin BFF has no route for it, and the API fails closed with `503 GUEST_ORDER_RECOVERY_DISABLED` until support verification and secure handoff policies receive owner approval. |
 
 The BFF forwards to `GET /v1/admin/orders` and `GET /v1/admin/orders/:reference`. It sends the opaque owner session and private BFF transport key only server-to-server. The API revalidates the session for every read.
 
@@ -20,5 +21,7 @@ Payment status is derived from authoritative payment-attempt and successful refu
 ## Guest-detail correction
 
 No owner-authorized guest-detail correction endpoint exists. The UI keeps that action disabled and states the dependency. The guest read endpoint cannot be reused: its bearer token is private, read-only guest authorization and its projection intentionally omits customer contact/address. A future correction contract must define field validation, explicit owner authorization, an audit reason and immutable payment, amount, item-snapshot and policy-acceptance invariants before the UI enables it.
+
+Guest-order link recovery follows the same fail-closed boundary. The order page displays a disabled recovery action and the API route is unavailable through the BFF. The proposed support-case verification and handoff procedures are documented in [guest order lifecycle](guest-order-lifecycle.md); neither is active until explicitly approved by the project owner.
 
 No order mutation, refund mutation or fulfilment mutation is provided by these read routes. Refunds stay on the COD-410/COD-408 contract; delivery updates stay within COD-405.

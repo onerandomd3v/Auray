@@ -102,8 +102,14 @@ test("authenticated owner order list and detail reject missing owner sessions an
   assert.equal((await detail.json() as { data: { orderReference: string } }).data.orderReference, "ARY-2026-00001");
   const expired = await fetch(`${base}/admin/orders`, { headers: bffHeaders });
   assert.equal(expired.status, 401);
+  const recovery = await fetch(`${base}/admin/orders/ARY-2026-00001/guest-access/reissue`, {
+    method: "POST", headers: { ...bffHeaders, authorization: "Bearer valid-session", origin: "https://admin.example.test", "x-csrf-token": "test-csrf" },
+  });
+  assert.equal(recovery.status, 503);
+  assert.equal((await recovery.json() as { code: string }).code, "GUEST_ORDER_RECOVERY_DISABLED");
   const invalid = await fetch(`${base}/admin/orders?page=0`, { headers: { ...bffHeaders, authorization: "Bearer valid-session" } });
   assert.equal(invalid.status, 400);
   assert.ok(methods.includes("auth:false"));
+  assert.ok(methods.includes("auth:true"), "recovery route requires owner mutation authorization and CSRF");
   assert.ok(methods.includes('list:{"page":2,"pageSize":5,"orderStatus":"confirmed"}'));
 });
