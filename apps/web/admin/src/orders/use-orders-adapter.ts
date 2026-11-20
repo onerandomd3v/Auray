@@ -19,5 +19,5 @@ export function useOrdersAdapter(loadAdapter: () => ReturnType<typeof getOrdersA
     });
     return () => { active = false; };
   }, [attempt, loadAdapter]);
-  return { adapter, error, isLoading: adapter === null && error === null, retry: () => setAttempt((current) => current + 1), isMock: process.env.NODE_ENV === "development" };
+  return { adapter, error, isLoading: adapter === null && error === null, retry: () => setAttempt((current) => current + 1), isMock: process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1" };
 }

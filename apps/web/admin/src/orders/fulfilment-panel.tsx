@@ -94,7 +94,7 @@ export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderReco
     try { await flight; } finally { if (loadFlight.current === flight) loadFlight.current = null; }
   }, [base, setCurrentData]);
 
-  useEffect(() => { void load(); return () => { sequence.current += 1; lock.current = false; }; }, [load]);
+  useEffect(() => { void load(); return () => { sequence.current += 1; lock.current = false; loadFlight.current = null; }; }, [load]);
 
   const verified = data?.fulfilment.orderStatus === "paid" && data.fulfilment.productPaymentStatus === "succeeded";
   const next = data ? nextFulfilment[data.fulfilment.fulfilmentStatus] : undefined;
