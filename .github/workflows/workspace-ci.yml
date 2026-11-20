@@ -23,6 +23,10 @@ jobs:
           node-version: '24'
       - name: Install (frozen lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Install age CLI for backup script verification
+        run: sudo apt-get update && sudo apt-get install --yes age
+      - name: Verify encrypted backup and retention scripts
+        run: bash infra/backup/test-backup-scripts.sh
       - name: Verify monorepo packages and lockfile
         run: pnpm verify:workspace
       - name: Validate public commerce API contract and fixtures

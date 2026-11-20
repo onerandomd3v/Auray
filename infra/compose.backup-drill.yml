@@ -1,0 +1,49 @@
+# Disposable local backup/restore drill only. Never include this file in deployment.
+services:
+  postgres:
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_DB: ${BACKUP_DRILL_SOURCE_DB:?Set a synthetic source database name}
+      POSTGRES_USER: ${BACKUP_DRILL_USER:?Set a synthetic drill user}
+      POSTGRES_PASSWORD: ${BACKUP_DRILL_PASSWORD:?Set a synthetic drill password}
+      PGDATA: /var/lib/postgresql/18/docker
+    tmpfs:
+      - /var/lib/postgresql/18/docker:rw,noexec,nosuid,size=512m
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 768M
+    restart: "no"
+    networks: [drill]
+
+  restore:
+    image: postgres:18.7-bookworm
+    environment:
+      POSTGRES_DB: ${BACKUP_DRILL_RESTORE_DB:?Set a separate synthetic restore database name}
+      POSTGRES_USER: ${BACKUP_DRILL_USER:?Set a synthetic drill user}
+      POSTGRES_PASSWORD: ${BACKUP_DRILL_PASSWORD:?Set a synthetic drill password}
+      PGDATA: /var/lib/postgresql/18/docker
+    tmpfs:
+      - /var/lib/postgresql/18/docker:rw,noexec,nosuid,size=512m
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 768M
+    restart: "no"
+    networks: [drill]
+
+networks:
+  drill:
+    internal: true
