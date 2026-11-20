@@ -30,3 +30,13 @@ test("checkout retries a Drizzle-wrapped retryable PostgreSQL error", async () =
   await assert.rejects(service.checkout("retry-test-key", input), (error: unknown) => error === terminalError);
   assert.equal(attempts, 2, "the nested SQLSTATE causes one whole-transaction retry");
 });
+
+test("guest token recovery rejects a reason outside the proposed allowlist before authorization", async () => {
+  let authorizationCalls = 0;
+  const service = new CommerceService(undefined, undefined as never, undefined as never, {
+    async authorize() { authorizationCalls += 1; return { actorAdminId: 1, verificationId: "350e8400-e29b-41d4-a716-446655440005" }; },
+  });
+  await assert.rejects(service.rotateGuestOrderToken("ARY-2026-00001", "opaque-case-reference", "unapproved" as "guest_link_lost"),
+    (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 403);
+  assert.equal(authorizationCalls, 0);
+});

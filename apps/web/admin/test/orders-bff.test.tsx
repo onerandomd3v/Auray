@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
 import { adminCookieNames } from "../src/server/admin-bff";
+import { isAllowedAdminApiPath } from "../src/server/admin-bff";
 import { getOrderRoute, listOrdersRoute } from "../src/server/order-routes";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -41,6 +42,8 @@ test("orders BFF rejects unknown, duplicate, and unsafe references before upstre
   assert.equal((await listOrdersRoute(request("/api/admin/orders?customerPhone=%2B2348012345678"), { env, fetcher })).status, 400);
   assert.equal((await listOrdersRoute(request("/api/admin/orders?page=1&page=2"), { env, fetcher })).status, 404);
   assert.equal((await getOrderRoute(request("/api/admin/orders/ARY"), "../secret", { env, fetcher })).status, 400);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders/ARY-2026-00001/guest-access/reissue"), false,
+    "the BFF does not expose the disabled recovery route");
   assert.equal(calls, 0);
 });
 
