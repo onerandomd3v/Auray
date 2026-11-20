@@ -5,18 +5,53 @@ readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly BACKUP_SCRIPT="$SCRIPT_DIR/backup-postgres.sh"
 readonly TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/auray-backup-test.XXXXXX")"
 readonly MOCK_BIN="$TEST_DIR/bin"
-readonly REMOTE_DIR="${BACKUP_TEST_REMOTE_DIRECTORY:-$TEST_DIR/remote}"
+readonly REMOTE_PARENT="${BACKUP_TEST_REMOTE_DIRECTORY:-}"
+readonly NONEMPTY_REGRESSION_CHILD="${BACKUP_TEST_INTERNAL_NONEMPTY_REGRESSION:-0}"
 readonly REAL_AGE="$(command -v age || true)"
 readonly REAL_AGE_KEYGEN="$(command -v age-keygen || true)"
+readonly REAL_PG_RESTORE="$(command -v pg_restore || true)"
 readonly TEST_IDENTITY="${BACKUP_TEST_IDENTITY_FILE:-$TEST_DIR/test.agekey}"
+REMOTE_DIR=""
+REMOTE_DIR_OWNED=0
 
-cleanup() { rm -rf -- "$TEST_DIR"; }
+cleanup() {
+  if [[ "$REMOTE_DIR_OWNED" == 1 && -n "$REMOTE_DIR" ]]; then rm -rf -- "$REMOTE_DIR"; fi
+  rm -rf -- "$TEST_DIR"
+}
 trap cleanup EXIT
 
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$1"; }
 [[ -n "$REAL_AGE" && -n "$REAL_AGE_KEYGEN" ]] || fail "age and age-keygen are required for the backup script tests."
-mkdir -m 700 -p -- "$MOCK_BIN" "$REMOTE_DIR"
+[[ "$NONEMPTY_REGRESSION_CHILD" == 0 || "$NONEMPTY_REGRESSION_CHILD" == 1 ]] || fail "invalid internal test mode."
+if [[ -n "$REMOTE_PARENT" ]]; then
+  [[ -d "$REMOTE_PARENT" && ! -L "$REMOTE_PARENT" ]] || fail "BACKUP_TEST_REMOTE_DIRECTORY must be an existing, real, empty directory."
+  first_entry="$(find "$REMOTE_PARENT" -mindepth 1 -maxdepth 1 -print -quit)" || fail "could not inspect BACKUP_TEST_REMOTE_DIRECTORY."
+  [[ -z "$first_entry" ]] || fail "BACKUP_TEST_REMOTE_DIRECTORY must be empty; existing files were left untouched."
+  REMOTE_DIR="$(mktemp -d "$REMOTE_PARENT/.auray-backup-test.XXXXXX")" || fail "could not create a private test subdirectory."
+  REMOTE_DIR_OWNED=1
+else
+  REMOTE_DIR="$TEST_DIR/remote"
+  mkdir -m 700 -p -- "$REMOTE_DIR"
+fi
+mkdir -m 700 -p -- "$MOCK_BIN"
+
+if [[ "$NONEMPTY_REGRESSION_CHILD" == 0 ]]; then
+  nonempty_parent="$TEST_DIR/pre-existing-remote"
+  sentinel="$nonempty_parent/unrelated-backup.txt"
+  mkdir -m 700 -- "$nonempty_parent"
+  printf 'must remain untouched\n' >"$sentinel"
+  if BACKUP_TEST_REMOTE_DIRECTORY="$nonempty_parent" BACKUP_TEST_INTERNAL_NONEMPTY_REGRESSION=1 \
+    "$SCRIPT_DIR/test-backup-scripts.sh" >"$TEST_DIR/nonempty-directory.log" 2>&1; then
+    fail "the harness accepted a populated BACKUP_TEST_REMOTE_DIRECTORY."
+  fi
+  grep -Fq "BACKUP_TEST_REMOTE_DIRECTORY must be empty" "$TEST_DIR/nonempty-directory.log" \
+    || fail "populated-directory rejection did not explain the requirement."
+  [[ "$(find "$nonempty_parent" -mindepth 1 -maxdepth 1 -print | wc -l)" -eq 1 ]] \
+    || fail "the rejection removed or added files beside the existing sentinel."
+  [[ "$(<"$sentinel")" == "must remain untouched" ]] || fail "the rejection changed the pre-existing sentinel."
+  pass "populated remote directory is rejected without touching existing files"
+fi
 touch "$TEST_DIR/compose.yml" "$TEST_DIR/compose.env" "$TEST_DIR/ssh_identity" "$TEST_DIR/known_hosts"
 chmod 600 "$TEST_DIR/ssh_identity"
 if [[ -z "${BACKUP_TEST_IDENTITY_FILE:-}" ]]; then
@@ -98,7 +133,17 @@ MOCK
 cat >"$MOCK_BIN/pg_restore" <<'MOCK'
 #!/usr/bin/env bash
 set -Eeuo pipefail
+if [[ -n "${FAKE_PG_RESTORE_LIST_STATUS:-}" && " $* " == *" --list "* ]]; then
+  exit "$FAKE_PG_RESTORE_LIST_STATUS"
+fi
+if [[ "${FAKE_REAL_PG_RESTORE_LIST:-0}" == 1 && " $* " == *" --list "* ]]; then
+  [[ -n "${REAL_PG_RESTORE:-}" ]] || exit 125
+  exec "$REAL_PG_RESTORE" "$@"
+fi
 cat >/dev/null
+if [[ " $* " != *" --list "* ]]; then
+  if [[ -n "${FAKE_RESTORE_EXECUTIONS_FILE:-}" ]]; then printf 'restore\n' >>"$FAKE_RESTORE_EXECUTIONS_FILE"; fi
+fi
 if [[ "${FAKE_RESTORE_FAIL:-0}" == 1 && " $* " != *" --list "* ]]; then
   printf 'synthetic restore permission failure\n' >&2
   exit 1
@@ -121,16 +166,20 @@ if ! "$BACKUP_SCRIPT" >"$TEST_DIR/success.log" 2>&1; then
 fi
 artifact="$(find "$REMOTE_DIR" -maxdepth 1 -type f -name 'auray-????????T??????Z.dump.age' -print -quit)"
 [[ -n "$artifact" && -s "$artifact" ]] || fail "successful backup did not publish a nonempty encrypted artifact."
+if [[ -n "${FAKE_DUMP_HOST:-}" ]]; then
+  [[ -n "$REAL_PG_RESTORE" ]] || fail "pg_restore is required for the large archive preflight regression."
+  encrypted_size="$(stat -c '%s' -- "$artifact")"
+  ((encrypted_size > 1048576)) || fail "the PostgreSQL archive fixture must exceed 1 MiB to exercise pipe draining."
+  export REAL_PG_RESTORE
+  export FAKE_REAL_PG_RESTORE_LIST=1
+fi
 if [[ -n "${BACKUP_TEST_KEEP_ARTIFACT:-}" ]]; then
   [[ ! -e "$BACKUP_TEST_KEEP_ARTIFACT" ]] || fail "the requested encrypted artifact output already exists."
   cp -- "$artifact" "$BACKUP_TEST_KEEP_ARTIFACT"
   chmod 600 "$BACKUP_TEST_KEEP_ARTIFACT"
 fi
 [[ "$(head -c 21 -- "$artifact")" == age-encryption.org/v1 ]] || fail "published artifact does not use the age format."
-if [[ -n "${FAKE_DUMP_HOST:-}" ]]; then
-  "$REAL_AGE" --decrypt --identity "$TEST_IDENTITY" "$artifact" | pg_restore --list >/dev/null \
-    || fail "encrypted backup did not contain a valid PostgreSQL custom-format archive."
-else
+if [[ -z "${FAKE_DUMP_HOST:-}" ]]; then
   decrypted="$("$REAL_AGE" --decrypt --identity "$TEST_IDENTITY" "$artifact")"
   [[ "$decrypted" == "synthetic pg_dump fixture" ]] || fail "age round-trip did not preserve the synthetic dump stream."
 fi
@@ -146,13 +195,41 @@ export RESTORE_PGPASSWORD=cod414-test-database-password
 export RESTORE_CONFIRM_TARGET=auray_test_restore
 restore_script="$SCRIPT_DIR/restore-postgres.sh"
 backup_name="$(basename -- "$artifact")"
+restore_executions_file="$TEST_DIR/restore-executions"
+export FAKE_RESTORE_EXECUTIONS_FILE="$restore_executions_file"
+if [[ -n "${FAKE_DUMP_HOST:-}" ]]; then
+  [[ "$(stat -c '%s' -- "$artifact")" -gt 1048576 ]] || fail "large archive preflight fixture shrank below 1 MiB."
+fi
 if ! "$restore_script" "$backup_name" >"$TEST_DIR/restore-success.log" 2>&1; then
   cat "$TEST_DIR/restore-success.log" >&2
   fail "a valid encrypted artifact did not pass restore preflight and restore."
 fi
 grep -q '"event":"auray_postgres_restore_succeeded"' "$TEST_DIR/restore-success.log" \
   || fail "successful restore did not report its result."
-pass "restore preflight and separate-target confirmation"
+if [[ -n "${FAKE_DUMP_HOST:-}" ]]; then
+  grep -q '^restore$' "$restore_executions_file" || fail "the valid large archive did not reach the restore after preflight."
+  pass "large encrypted PostgreSQL archive preflight drains completely and restores"
+
+  : >"$restore_executions_file"
+  export FAKE_PG_RESTORE_LIST_STATUS=42
+  if "$restore_script" "$backup_name" >"$TEST_DIR/restore-list-failure.log" 2>&1; then
+    fail "a failed pg_restore --list status was masked by draining the stream."
+  fi
+  unset FAKE_PG_RESTORE_LIST_STATUS
+  [[ ! -s "$restore_executions_file" ]] || fail "a failed archive preflight reached the destination restore command."
+  pass "pg_restore listing failures remain fatal after the stream is drained"
+
+  invalid_name=auray-20000102T000000Z.dump.age
+  invalid_artifact="$REMOTE_DIR/$invalid_name"
+  printf 'not a PostgreSQL custom-format archive\n' | "$REAL_AGE" --encrypt --recipient "$recipient" >"$invalid_artifact"
+  if "$restore_script" "$invalid_name" >"$TEST_DIR/invalid-custom-archive.log" 2>&1; then
+    fail "a valid age ciphertext containing an invalid PostgreSQL archive was accepted."
+  fi
+  [[ ! -s "$restore_executions_file" ]] || fail "an invalid custom archive reached the destination restore command."
+  pass "invalid PostgreSQL archive fails before destination restore"
+else
+  pass "restore preflight and separate-target confirmation"
+fi
 
 "$REAL_AGE_KEYGEN" -o "$TEST_DIR/wrong.agekey" >/dev/null 2>&1
 chmod 600 "$TEST_DIR/wrong.agekey"

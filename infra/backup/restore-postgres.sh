@@ -54,7 +54,14 @@ object_count="$(psql -X -v ON_ERROR_STOP=1 -Atqc \
 
 # Preflight age authentication and PostgreSQL custom format without creating a plaintext file.
 if ! age --decrypt --identity "$BACKUP_AGE_IDENTITY_FILE" "$temporary_file" 2>/dev/null \
-  | pg_restore --list >/dev/null 2>&1; then
+  | {
+      list_status=0
+      drain_status=0
+      pg_restore --list >/dev/null 2>&1 || list_status=$?
+      cat >/dev/null || drain_status=$?
+      if ((list_status != 0)); then exit "$list_status"; fi
+      exit "$drain_status"
+    }; then
   fail "decryption or custom-format archive validation failed; destination remains untouched."
 fi
 
