@@ -179,6 +179,26 @@ test("live client unwraps envelopes and builds contract requests", async () => {
   assert.equal(create.calls[0].init.method, "POST");
 });
 
+test("live client reads all categories and maps owner-managed public store information", async () => {
+  const calls: Call[] = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    if (String(url).includes("/catalog/categories")) {
+      const page = calls.filter((call) => call.url.includes("/catalog/categories")).length;
+      return new Response(JSON.stringify(page === 1
+        ? { data: [{ slug: "women", name: "Women", description: null, parentSlug: null }], meta: { nextCursor: "next" } }
+        : { data: [{ slug: "men", name: "Men", description: null, parentSlug: null }], meta: { nextCursor: null } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { businessName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348000000000", whatsappUrl: "https://wa.me/2348000000000", businessAddress: "Lagos" } }), { status: 200 });
+  }) as typeof fetch;
+  const live = createLiveApi("http://localhost:4000", impl);
+  assert.deepEqual((await live.listCategories()).data.map((category) => category.slug), ["women", "men"]);
+  assert.equal(calls.filter((call) => call.url.includes("/catalog/categories")).length, 2);
+  const info = await live.getStoreInfo();
+  assert.deepEqual(info, { storeName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348000000000", whatsapp: "https://wa.me/2348000000000", supportHours: null });
+  assert.ok(calls.some((call) => call.url === "http://localhost:4000/v1/store-info"));
+});
+
 test("live client maps Problem Details, 404 products and network failures", async () => {
   const problem = { type: "about:blank", title: "Too many requests", status: 429, code: "RATE_LIMITED", correlationId: "c-1" };
   const limited = fakeFetch(429, problem, { "Retry-After": "12" });
@@ -200,9 +220,10 @@ test("live client maps Problem Details, 404 products and network failures", asyn
 });
 
 test("api mode, retry-after parsing and navigation", () => {
-  assert.equal(resolveApiMode({}), "mock");
+  assert.equal(resolveApiMode({}), "live");
+  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_MODE: "mock" }), "mock");
   assert.equal(resolveApiMode({ AURAY_API_URL: "http://api" }), "live");
-  assert.equal(resolveApiMode({ AURAY_API_URL: "http://api", AURAY_API_MODE: "mock" }), "mock");
+  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_URL: "http://api", AURAY_API_MODE: "mock" }), "mock");
   assert.equal(parseRetryAfter("5"), 5);
   assert.equal(parseRetryAfter(new Date(10_000).toUTCString(), 0), 10);
   assert.equal(parseRetryAfter("soon"), null);
@@ -222,12 +243,13 @@ test("production reads the compose API origin and never silently serves the mock
   assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "live");
   assert.throws(() => assertApiConfigured({ NODE_ENV: "production" }), /No API configured/);
   assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }));
-  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), /not allowed in production/);
-  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }), /not allowed in production/);
-  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "development" }));
-  assert.equal(resolveApiMode({ NODE_ENV: "development" }), "mock");
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), /No API configured/);
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }));
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "development" }), /No API configured/);
+  assert.equal(resolveApiMode({ NODE_ENV: "development" }), "live");
   assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
   assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }), "mock");
+  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "live");
 
   const originalEnv = { NODE_ENV: process.env.NODE_ENV, AURAY_API_MODE: process.env.AURAY_API_MODE, AURAY_API_URL: process.env.AURAY_API_URL, AURAY_API_INTERNAL_ORIGIN: process.env.AURAY_API_INTERNAL_ORIGIN };
   try {
@@ -237,7 +259,7 @@ test("production reads the compose API origin and never silently serves the mock
     delete process.env.AURAY_API_INTERNAL_ORIGIN;
     const storefront = await import("../src/lib/api");
     assert.equal(storefront.mockApi(), null, "mock checkout/payment fixtures are unavailable in production");
-    assert.throws(() => storefront.api(), /not allowed in production/);
+    assert.throws(() => storefront.api(), /No API configured/);
   } finally {
     for (const [key, value] of Object.entries(originalEnv)) {
       if (value === undefined) Reflect.deleteProperty(process.env, key);

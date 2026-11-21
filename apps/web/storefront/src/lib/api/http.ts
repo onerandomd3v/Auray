@@ -15,6 +15,7 @@ import type {
   Product,
   ProductQuery,
   StorefrontApi,
+  StoreInfo,
 } from "./types";
 
 type FetchOptions = {
@@ -93,7 +94,15 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
   const { request } = createHttpClient(baseUrl, fetchImpl);
   return {
     async listCategories(query) {
-      return (await request<Category[]>(`/catalog/categories${productQueryString(query)}`, { revalidate: 300 })) as Page<Category>;
+      if (query) return (await request<Category[]>(`/catalog/categories${productQueryString(query)}`, { revalidate: 300 })) as Page<Category>;
+      const data: Category[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await request<Category[]>(`/catalog/categories${productQueryString({ limit: 100, cursor })}`, { revalidate: 300 });
+        data.push(...page.data);
+        cursor = (page.meta as { nextCursor?: string | null } | undefined)?.nextCursor ?? undefined;
+      } while (cursor);
+      return { data, meta: { nextCursor: null } };
     },
     async listProducts(query) {
       return (await request<Product[]>(`/catalog/products${productQueryString(query)}`, { revalidate: 60 })) as Page<Product>;
@@ -135,8 +144,14 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
       ).data;
     },
     async getStoreInfo() {
-      // The owner-managed settings endpoint arrives with COD-432. Until then show no contact details.
-      return null;
+      const info = (await request<{ businessName: string; supportEmail: string | null; supportPhone: string | null; whatsappUrl: string | null; businessAddress: string | null } | null>("/store-info", { revalidate: 60 })).data;
+      return info ? {
+        storeName: info.businessName,
+        supportEmail: info.supportEmail,
+        supportPhone: info.supportPhone,
+        whatsapp: info.whatsappUrl,
+        supportHours: null,
+      } satisfies StoreInfo : null;
     },
   };
 }

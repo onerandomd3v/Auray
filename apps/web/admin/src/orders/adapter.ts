@@ -40,10 +40,9 @@ export const apiOrdersAdapter: OrdersAdapter = {
 
 let developmentAdapter: Promise<OrdersAdapter> | undefined;
 
-/** Development may preview with fixtures; production uses the authenticated same-origin order BFF. */
+/** The authenticated same-origin order BFF is the default; fixtures require explicit development opt-in. */
 export async function getOrdersAdapter(): Promise<OrdersAdapter> {
-  if (process.env.NODE_ENV !== "development") return apiOrdersAdapter;
-  if (process.env.NEXT_PUBLIC_ADMIN_E2E === "1") return apiOrdersAdapter;
+  if (process.env.NODE_ENV !== "development" || process.env.NEXT_PUBLIC_ADMIN_DATA_MODE !== "mock" || process.env.NEXT_PUBLIC_ADMIN_E2E === "1") return apiOrdersAdapter;
   developmentAdapter ??= import("./mock-adapter").then((module) => module.mockOrdersAdapter).catch((error: unknown) => {
     developmentAdapter = undefined;
     throw error;

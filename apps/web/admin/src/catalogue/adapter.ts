@@ -47,13 +47,15 @@ function unavailable<T>(): Promise<T> {
 
 let developmentAdapter: Promise<CatalogueAdapter> | undefined;
 
-/** Sample data is development-only. Production uses the authenticated same-origin BFF, which fails closed when unconfigured. */
+/** The authenticated same-origin BFF is the default; fixtures require explicit development opt-in. */
 export async function getCatalogueAdapter(): Promise<CatalogueAdapter> {
-  if (process.env.NODE_ENV !== "development") {
-    if (typeof window === "undefined") return unavailableCatalogueAdapter;
-    const module = await import("./api-adapter");
-    return module.apiCatalogueAdapter;
-  }
+  if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1") return loadMockCatalogueAdapter();
+  if (typeof window === "undefined") return unavailableCatalogueAdapter;
+  const module = await import("./api-adapter");
+  return module.apiCatalogueAdapter;
+}
+
+function loadMockCatalogueAdapter(): Promise<CatalogueAdapter> {
   developmentAdapter ??= import("./mock-adapter").then((module) => module.mockCatalogueAdapter).catch((error: unknown) => {
     developmentAdapter = undefined;
     throw error;

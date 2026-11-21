@@ -99,12 +99,16 @@ test("adapter hook surfaces initialization failure and retries the real loader",
 
 test("development adapter loader initializes the actual mock adapter", async () => {
   const previous = process.env.NODE_ENV;
+  const previousMode = process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
   Object.defineProperty(process.env, "NODE_ENV", { value: "development", configurable: true, enumerable: true, writable: true });
+  process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = "mock";
   try {
     assert.equal(await getCatalogueAdapter(), mockCatalogueAdapter);
   } finally {
     if (previous === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
     else Object.defineProperty(process.env, "NODE_ENV", { value: previous, configurable: true, enumerable: true, writable: true });
+    if (previousMode === undefined) delete process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
+    else process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = previousMode;
   }
 });
 

@@ -37,9 +37,9 @@ import type { PolicyDraft, PublishedPolicy } from "./types";
 
 let developmentAdapter: Promise<PolicyAdapter> | undefined;
 
-/** Development fixtures remain opt-in; production uses the authenticated same-origin BFF in the browser. */
+/** The authenticated same-origin BFF is the default; fixtures require explicit development opt-in. */
 export async function getPolicyAdapter(): Promise<PolicyAdapter> {
-  if (process.env.NODE_ENV === "development") return loadDevelopmentAdapter();
+  if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1") return loadDevelopmentAdapter();
   return typeof window === "undefined" ? unavailablePolicyAdapter : livePolicyAdapter;
 }
 
@@ -47,7 +47,7 @@ export async function getPolicyAdapterForEnvironment(
   environment: string | undefined,
   loadDevelopment: () => Promise<PolicyAdapter> = loadDevelopmentAdapter,
 ): Promise<PolicyAdapter> {
-  if (environment !== "development") return unavailablePolicyAdapter;
+  if (environment !== "development" || process.env.NEXT_PUBLIC_ADMIN_DATA_MODE !== "mock" || process.env.NEXT_PUBLIC_ADMIN_E2E === "1") return unavailablePolicyAdapter;
   return loadDevelopment();
 }
 

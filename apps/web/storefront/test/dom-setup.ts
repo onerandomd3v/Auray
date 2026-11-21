@@ -17,6 +17,9 @@ class InertIntersectionObserver {
 /** Installs a jsdom window at `url` before the file's tests and cleans the DOM after each test. */
 export function setupDom(url = "http://localhost:3000/") {
   before(async () => {
+    // UI tests deliberately opt into synthetic fixtures; normal development is live API mode.
+    Reflect.set(process.env, "NODE_ENV", "development");
+    process.env.AURAY_API_MODE = "mock";
     dom = new JSDOM("<!doctype html><html lang=\"en\"><body></body></html>", { url, pretendToBeVisual: true });
     const w = dom.window;
     Object.assign(globalThis, {
