@@ -52,7 +52,9 @@ export async function createApiApplication(module: Type<unknown> = AppModule): P
 async function bootstrap(): Promise<void> {
   const { port } = validateEnvironment(process.env);
   const app = await createApiApplication();
-  await app.listen(port, "0.0.0.0");
+  // Localhost commonly resolves to ::1 on Windows; keep the existing IPv4 bind in production.
+  const host = process.env.NODE_ENV === "production" ? "0.0.0.0" : "::";
+  await app.listen(port, host);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
