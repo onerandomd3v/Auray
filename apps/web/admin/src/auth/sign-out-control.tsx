@@ -7,8 +7,6 @@ import { adminFetch } from "../client/admin-fetch";
 export function SignOutControl() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (process.env.NODE_ENV === "development") return null;
-
   async function signOut() {
     setBusy(true); setError("");
     try {

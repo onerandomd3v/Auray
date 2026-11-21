@@ -16,7 +16,7 @@ Public Next.js app (port 3000). Design rules are in the root `DESIGN.md`, and br
 
 Server components call `api()` from `src/lib/api`:
 
-- **Live:** used when `AURAY_API_URL` or `AURAY_API_INTERNAL_ORIGIN` is set. It calls the NestJS public API (`/v1`), unwraps `{ data }` envelopes and throws `ApiError` for RFC 9457 problems. Production always uses this mode.
+- **Live:** the default in local development and production. Set `AURAY_API_URL` or `AURAY_API_INTERNAL_ORIGIN`; startup fails with a configuration error if neither is set. It calls the NestJS public API (`/v1`), unwraps `{ data }` envelopes and throws `ApiError` for RFC 9457 problems.
 
 ### Live mode
 
@@ -43,7 +43,7 @@ AURAY_API_URL=http://localhost:4000 pnpm --filter @auray/storefront smoke:live
 It lists categories and products, opens a product, reads the current policy and prices one in-stock variant with the advisory preview. It never creates an order or starts a payment.
 
 The contract test (`test/live-contract.test.tsx`) runs the live client and the bag, checkout, receipt and policy flows against the official fixtures in `docs/fixtures/public-commerce.json` on every `pnpm test`.
-- **Mock (development only):** used when no API origin is configured, or when `AURAY_API_MODE=mock` is explicitly set in development. It's an in-memory version of the contract in `docs/public-commerce-api.md`, with a small synthetic catalogue using the `@auray/brand` placeholder images. It supports filters, sorting, opaque cursors, server-side totals, idempotent checkout and private guest orders. Production rejects mock mode and fails closed if no API origin is configured.
+- **Mock (development only):** selected only when `AURAY_API_MODE=mock` is explicitly set. It's an in-memory version of the contract in `docs/public-commerce-api.md`, with a small synthetic catalogue using the `@auray/brand` placeholder images. It supports filters, sorting, opaque cursors, server-side totals, idempotent checkout and private guest orders. Production ignores the mock flag and requires a configured API origin.
 
 Set `AURAY_MOCK_LATENCY_MS=600` to see the loading states.
 

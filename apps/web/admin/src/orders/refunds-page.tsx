@@ -13,7 +13,8 @@ import type { RefundPaymentReview } from "./types";
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 
 export function RefundsPage({ adapter: providedAdapter, Shell = AdminShell }: { adapter?: RefundAdapter; Shell?: ShellComponent }) {
-  const adapter = providedAdapter ?? (process.env.NODE_ENV === "development" ? mockRefundAdapter : apiRefundAdapter);
+  const isMock = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1";
+  const adapter = providedAdapter ?? (isMock ? mockRefundAdapter : apiRefundAdapter);
   const [payments, setPayments] = useState<RefundPaymentReview[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,7 +64,7 @@ export function RefundsPage({ adapter: providedAdapter, Shell = AdminShell }: { 
   }
 
   return <Shell>
-    {process.env.NODE_ENV === "development" && !providedAdapter && <PreviewStatus />}
+    {isMock && !providedAdapter && <PreviewStatus />}
     <PageHeader eyebrow="Owner payments" title="Refund review" description="Review payment eligibility and refund history before requesting a refund. The owner service verifies eligibility again when you confirm." />
     {loading && <LoadingState label="Loading refund review" />}
     {!loading && error !== null && <Feedback title="Refund review could not be loaded" action={<Button variant="quiet" onClick={() => setAttempt((current) => current + 1)}>Try again</Button>}>The authenticated owner refund review is unavailable. No eligibility or amount has been inferred.</Feedback>}
