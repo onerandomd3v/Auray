@@ -6,7 +6,7 @@ The active published policy is available without an admin session at `GET /v1/po
 
 ## Initial policy activation
 
-After applying migrations, the owner-approved initial policy can be activated explicitly with `pnpm --filter @auray/api policy:activate-initial`. This command requires a configured `DATABASE_URL`, checks the pinned contents of `docs/business-policy.md`, and is never run automatically at API startup. See [`docs/policy-versioning.md`](../../docs/policy-versioning.md) for the COD-395 transaction contract and COD-407 integration boundary.
+After the owner completes initial TOTP enrollment, the owner can set up the initial policy in Admin → Policies: save the complete approved text as a draft, inspect its saved preview, and explicitly confirm publication. The authenticated API creates and audits the first immutable version; later changes use the same workflow. The separate `pnpm --filter @auray/api policy:activate-initial` command remains a controlled path for the exact pinned `docs/business-policy.md` source and is not run automatically. See [`docs/policy-versioning.md`](../../docs/policy-versioning.md) for the checkout contract and publication behavior.
 
 ## Catalogue routes
 

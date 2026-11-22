@@ -16,11 +16,11 @@ function copyDraft(draft: PolicyDraft | null): PolicyDraft | null {
   return draft ? { ...draft } : null;
 }
 
-export function createMockPolicyAdapter(): PolicyAdapter {
+export function createMockPolicyAdapter(initialPolicy: PublishedPolicy | null = sampleActivePolicy): PolicyAdapter {
   let draft: PolicyDraft | null = null;
-  let current = copyPublished(sampleActivePolicy);
-  const versions: PublishedPolicy[] = [copyPublished(sampleActivePolicy)];
-  let nextId = 2;
+  let current = initialPolicy ? copyPublished(initialPolicy) : null;
+  const versions: PublishedPolicy[] = current ? [copyPublished(current)] : [];
+  let nextId = current ? current.version + 1 : 1;
 
   return {
     async getDraft() { return copyDraft(draft); },
@@ -43,7 +43,7 @@ export function createMockPolicyAdapter(): PolicyAdapter {
       };
       return { ...draft };
     },
-    async getCurrent() { return copyPublished(current); },
+    async getCurrent() { return current ? copyPublished(current) : null; },
     async publish(input) {
       if (!draft) throw new PolicyError("No draft is saved.", "POLICY_DRAFT_NOT_FOUND", 409);
       if (input.confirm !== true || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1) {
@@ -52,16 +52,16 @@ export function createMockPolicyAdapter(): PolicyAdapter {
       if (draft.revision !== input.expectedRevision) {
         throw new PolicyError("The policy draft has changed.", "POLICY_DRAFT_STALE", 409);
       }
-      if (current.versionId !== input.expectedActiveVersionId) {
+      if ((current?.versionId ?? null) !== input.expectedActiveVersionId) {
         throw new PolicyError("The active version has changed.", "POLICY_ACTIVE_VERSION_STALE", 409);
       }
-      if (draft.content === current.content) {
+      if (current && draft.content === current.content) {
         throw new PolicyError("The draft is unchanged.", "POLICY_DRAFT_UNCHANGED", 409);
       }
       const id = String(nextId++).padStart(12, "0");
       const published: PublishedPolicy = Object.freeze({
         versionId: `71000000-0000-4000-8000-${id}`,
-        version: current.version + 1,
+        version: (current?.version ?? 0) + 1,
         publishedAt: new Date().toISOString(),
         content: draft.content,
       });

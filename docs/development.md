@@ -12,6 +12,15 @@ docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose
 
 This uses a separate `auray_local_db_data` volume and binds PostgreSQL only to loopback port `5433`. It does not start or reuse the production-like Compose stack. The API database role is `auray_dev`; the persistent development database is `auray_dev`, while destructive integration tests must use the separate `auray_test` database. Never point integration tests at the persistent development database: the API integration harness clears application tables in `auray_test`.
 
+For a new development database, apply the schema and activate the initial pinned policy before testing checkout:
+
+```powershell
+pnpm --filter @auray/api db:migrate
+pnpm --filter @auray/api policy:activate-initial
+```
+
+Both commands use `DATABASE_URL` from `apps/api/.env.local` (or the supplied process environment), so verify it targets the intended `auray_dev` database first. The activation command manually publishes the owner-approved text in `docs/business-policy.md` as version 1 and sets it active. It is idempotent and does not run automatically during API startup or migrations. The separate `auray_test` database is for integration tests only; do not initialize the persistent development policy against it.
+
 For local Admin-to-API authentication, keep `ADMIN_AUTH_ORIGIN` in `apps/api/.env.local` equal to `ADMIN_PUBLIC_ORIGIN` in `apps/web/admin/.env.local`. The `ADMIN_BFF_KEY_ID` and 32-byte base64url `ADMIN_BFF_KEY` in the Admin file must identify the same key in the API's `ADMIN_BFF_KEYS` JSON keyring. Configure a separate active 32-byte base64url key in `ADMIN_AUTH_ENCRYPTION_KEYS` / `ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID` for local TOTP secret encryption. Generate the Admin client-ID and trusted-proxy HMAC keys separately. Keep these values in ignored local files only. Set `ADMIN_API_PRIVATE_NETWORK_VERIFIED=false` for localhost; loopback development does not verify the production private-network boundary.
 
 The fresh local database has no owner account, business settings, active policy, categories or products. Do not invent owner credentials or business content. When the actual owner supplies an initial email and password, the single-owner bootstrap procedure is:
@@ -25,7 +34,7 @@ Remove-Item Env:ADMIN_BOOTSTRAP_EMAIL, Env:ADMIN_BOOTSTRAP_PASSWORD
 Remove-Variable securePassword
 ```
 
-The owner must complete mandatory TOTP enrollment at first sign-in. Initial policy activation separately requires approved policy text and the explicit `pnpm --filter @auray/api policy:activate-initial` command.
+The owner must complete mandatory TOTP enrollment at first sign-in. The initial database setup above activates the pinned policy. If an environment has no active policy, the owner can also initialize it in Admin → Policies by saving the complete owner-approved text as a draft, inspecting its preview, then selecting **Review publication** and confirming **Publish initial policy**. The API creates version 1 and records the owner and publication in its audit log. Checkout remains unavailable until a policy is active. Later policy edits use the same draft, preview and publish workflow.
 
 ## Start applications
 

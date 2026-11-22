@@ -2,7 +2,9 @@
 
 ## Initial activation
 
-`apps/api/scripts/activate-initial-policy.ts` is a manually invoked setup command. Run migrations first, then invoke `pnpm --filter @auray/api policy:activate-initial` against the intended database. The command requires its explicit confirmation flag, reads only `docs/business-policy.md`, normalizes Windows CRLF line endings to LF, and checks the pinned UTF-8 SHA-256 for the owner-approved source at commit `bb51f71413b67dd90f2331c98768c223bd05dd77`. It does not run during API startup or deployment.
+For a new database, run migrations and then manually invoke `pnpm --filter @auray/api policy:activate-initial` against the intended database. This controlled setup command reads the exact pinned `docs/business-policy.md` source, normalizes Windows CRLF line endings to LF, and checks the pinned UTF-8 SHA-256 for the owner-approved source at commit `bb51f71413b67dd90f2331c98768c223bd05dd77`. Verify `DATABASE_URL` identifies the intended database before running it. The command requires its explicit confirmation flag, is safe to repeat, and does not run during API startup, migrations, or deployment. This is a manual first-run database setup step; checkout remains unavailable until the policy is active.
+
+If an environment has no active policy, the authenticated owner can also open Admin → Policies, save the complete approved text as a draft, inspect the saved preview, and explicitly confirm publication. The API creates version 1, sets the active pointer and writes publication/activation audit events with the authenticated owner ID in one transaction. Later policy edits use this same owner workflow.
 
 The operation publishes and activates version 1 in one transaction. Repeating it when the exact version 1 is active succeeds without creating a version or audit duplicate. Repeating it after a later version is active returns a no-op success and leaves the current pointer unchanged. A changed source or conflicting version 1 fails safely. The database records separate append-only publication and activation audit events with source path, source commit and content hash. No public or unauthenticated publishing endpoint is provided.
 
@@ -26,10 +28,11 @@ All paths below are under `/v1/admin/policies` and require the COD-385 BFF key p
 
 | Method and path | Request | Response |
 | --- | --- | --- |
+| `GET /current` | none | `{data: PublishedPolicy \| null}`; requires a live owner session |
 | `GET /draft` | none | `{data: PolicyDraft \| null}` |
 | `PUT /draft` | `{content, expectedRevision}` | `{data: PolicyDraft}`; use `null` only to create the first draft, then supply the last seen integer revision |
 | `GET /draft/preview` | none | `{data: PolicyDraft}`; render saved text with escaped HTML and no executable Markdown/HTML |
-| `POST /publish` | `{expectedRevision, expectedActiveVersionId, confirm: true}` | `{data: PublishedPolicy}` after one atomic publication |
+| `POST /publish` | `{expectedRevision, expectedActiveVersionId, confirm: true}`; `expectedActiveVersionId` is `null` only when no policy is active | `{data: PublishedPolicy}` after one atomic publication |
 | `GET /history?beforeVersion=N` | optional positive safe-integer cursor | `{data: PublishedPolicy[]}` newest first, at most 50 rows |
 | `GET /history/:versionId` | published UUID | `{data: PublishedPolicy}` |
 

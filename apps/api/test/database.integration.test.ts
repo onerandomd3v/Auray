@@ -1152,7 +1152,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       { ...operatorGrantRequest, method: "POST" },
     ), /Unauthorized/, "operator recovery grant cannot activate MFA without a new owner-selected password");
     await assert.rejects(auth.completeRecoveryEnrollment(
-      totpCode(operatorEnrollment.totpSecret), "too short",
+      totpCode(operatorEnrollment.totpSecret), "short7!",
       { ...operatorGrantRequest, method: "POST" },
     ), /Unauthorized/, "operator recovery rejects a weak owner-selected password");
     assert.equal((await pool.query("select mfa_state from admin_users where id=1")).rows[0]!.mfa_state, "recovery_pending");

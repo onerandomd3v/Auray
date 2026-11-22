@@ -20,8 +20,8 @@ type ShellComponent = ComponentType<{ children: ReactNode }>;
 type PublicationReview = Readonly<{
   draftRevision: number;
   draftContent: string;
-  activeVersionId: string;
-  activeVersion: number;
+  activeVersionId: string | null;
+  activeVersion: number | null;
 }>;
 type QueuedWorkspaceRefresh = Readonly<{ adapter: PolicyAdapter; replaceEditor: boolean }>;
 
@@ -255,12 +255,12 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   }
 
   function reviewPublication() {
-    if (!adapter || operationBusy || !draft || !current || dirty || draftContentRef.current !== draft.content || draftNeedsReload) return;
+    if (!adapter || operationBusy || !draft || dirty || draftContentRef.current !== draft.content || draftNeedsReload) return;
     setPublicationReview({
       draftRevision: draft.revision,
       draftContent: draft.content,
-      activeVersionId: current.versionId,
-      activeVersion: current.version,
+      activeVersionId: current?.versionId ?? null,
+      activeVersion: current?.version ?? null,
     });
     setPublishError(null);
     setPublishDialogOpen(true);
@@ -275,9 +275,9 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   async function publishDraft() {
     const reviewed = publicationReview;
-    if (!adapter || !reviewed || operationBusy || !draft || !current || draftNeedsReload) return;
+    if (!adapter || !reviewed || operationBusy || !draft || draftNeedsReload) return;
     if (draft.revision !== reviewed.draftRevision || draft.content !== reviewed.draftContent ||
-        draftContentRef.current !== reviewed.draftContent || current.versionId !== reviewed.activeVersionId || dirty) {
+        draftContentRef.current !== reviewed.draftContent || (current?.versionId ?? null) !== reviewed.activeVersionId || dirty) {
       const staleReview = new PolicyError("The policy changed after this publication was reviewed.", "POLICY_REVIEW_STALE", 409);
       setPublishError(staleReview);
       setConflictError(staleReview);
@@ -337,7 +337,9 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   return <Shell>
     {isMock && <PreviewStatus />}
-    <PageHeader eyebrow="Owner settings" title="Policies" description="Edit the saved business policy, review the active version and publish future changes." />
+    <PageHeader eyebrow="Owner settings" title="Policies" description={current
+      ? "Review the active business policy, edit a draft and publish future changes."
+      : "Set up, review and publish the first customer-facing business policy."} />
 
     {adapterError !== null && <Alert title="Policy management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>
       The policy workspace could not be initialized. No policy data is available in this build.
@@ -405,17 +407,21 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             {current ? <div className="flex flex-wrap items-center gap-3">
               <Badge tone="success">Version {current.version} · Active</Badge>
               <span className="text-caption text-text-muted">Published {formatDate(current.publishedAt)}</span>
-            </div> : <Alert title="No active policy version">The initial policy has not been activated. Publishing is unavailable until an active version exists.</Alert>}
+            </div> : <Alert title="Set up your first policy">
+              Add the complete, owner-approved policy text customers should review. Save it as a draft, inspect the preview, then review and publish the initial version. Checkout stays unavailable until it is active.
+            </Alert>}
             <p className="mt-3 text-caption text-text-muted">New versions apply to future checkouts. Previously placed orders retain their accepted policy snapshot.</p>
           </div>
 
           <section className="mt-8 border-t border-border pt-6" aria-labelledby="publish-heading">
             <h2 id="publish-heading" className="mb-2 mt-0 font-display text-title font-normal">Publish</h2>
-            <p className="text-body text-text-muted">Publishing creates a new immutable version after confirming the saved draft and active version are still current.</p>
+            <p className="text-body text-text-muted">{current
+              ? "Publishing creates a new immutable version after confirming the saved draft and active version are still current."
+              : "Publishing the reviewed draft creates and activates your first immutable policy version."}</p>
             {dirty && <p className="text-caption text-warning">Save your edits before publishing.</p>}
             {sameAsCurrent && <p className="text-caption text-text-muted">The saved draft matches the active version, so there is nothing new to publish.</p>}
             {draftNeedsReload && <p className="text-caption text-warning">Reload the updated draft revision before making further changes.</p>}
-            <Button disabled={!draft || !current || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>
+            <Button disabled={!draft || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>
               Review publication
             </Button>
           </section>
@@ -472,9 +478,11 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
     <ConfirmationDialog
       open={publishDialogOpen}
-      title="Publish this policy version?"
-      description="This exact saved draft becomes the active Business Policy for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."
-      confirmLabel="Publish version"
+      title={publicationReview?.activeVersionId === null ? "Publish the initial policy?" : "Publish this policy version?"}
+      description={publicationReview?.activeVersionId === null
+        ? "This exact saved draft becomes the first active Business Policy for future checkouts. Review the full text before publishing; the published version cannot be edited or removed."
+        : "This exact saved draft becomes the active Business Policy for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."}
+      confirmLabel={publicationReview?.activeVersionId === null ? "Publish initial policy" : "Publish version"}
       cancelLabel="Continue editing"
       pending={publishing}
       onCancel={closePublicationReview}
@@ -483,7 +491,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       {publishError !== null && <div className="mt-4"><Alert title={isPolicyConflict(publishError) ? "Policy changed before publication" : "Publication failed"}>
         {policyApiErrorMessage(publishError, "publish")}
       </Alert></div>}
-      {publicationReview && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing reviewed draft revision {publicationReview.draftRevision} against active version {publicationReview.activeVersion}. The server will verify both preconditions again.</p>}
+      {publicationReview && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing reviewed draft revision {publicationReview.draftRevision}{publicationReview.activeVersion === null ? "; no policy is active yet." : ` against active version ${publicationReview.activeVersion}.`} The server will verify both preconditions again.</p>}
       {publicationReview && <div className="mt-4 max-h-52 overflow-y-auto border border-border bg-surface-raised p-4" aria-label="Policy text to publish"><PolicyMarkdownPreview content={publicationReview.draftContent} /></div>}
     </ConfirmationDialog>
 
