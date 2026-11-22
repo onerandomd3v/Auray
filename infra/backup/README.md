@@ -57,7 +57,7 @@ RESTORE_PGSSLMODE=prefer
 
 Create a second isolated PostgreSQL instance/database first. The destination name must end in `_restore` or `_drill`; `RESTORE_CONFIRM_TARGET` must exactly match it. The script refuses a nonempty database, downloads only a precisely named encrypted artifact, preflights age decryption and PostgreSQL custom format without creating plaintext on disk, and restores in one transaction. A failed restore reports non-zero. It never drops a database or cleans an existing schema. After restore, verify migrations, financial/order/policy/stock/audit/outbox counts and representative relations; then run an application read against the restored database. Record actual elapsed time and source/destination identifiers without recording credentials, private key data, or personal data.
 
-## Daily schedule and COD-414 alert handoff
+## Daily schedule and alert handoff
 
 The checked-in `auray-postgres-backup.service` and `.timer` are templates. Install them only after replacing `/opt/auray` with the reviewed deployment checkout and configuring the external environment file and SSH credentials. Review the service privileges and Docker socket access with the deployment operator. To enable after production authorization:
 
@@ -68,13 +68,13 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now auray-postgres-backup.timer
 ```
 
-Do not run those activation commands during local validation or this PR. The service records `auray_postgres_backup_succeeded` or `auray_postgres_backup_failed` JSON events without secret fields and exits non-zero on all failures. COD-414 monitoring must alert on a failed service run and on absence of a successful event within 26 hours. The repository has no selected monitoring/notification receiver yet, so delivery of alerts remains a production integration requirement; systemd journal output alone is not proof that an operator was notified.
+Do not run those activation commands during local validation. The service records `auray_postgres_backup_succeeded` or `auray_postgres_backup_failed` JSON events without secret fields and exits non-zero on all failures. Monitoring must alert on a failed service run and on the absence of a successful event within 26 hours. The repository has no selected monitoring/notification receiver, so delivered alerts remain a production integration requirement; systemd journal output alone is not proof that an operator was notified.
 
 ## Isolated local restore drill
 
 `infra/compose.backup-drill.yml` starts two PostgreSQL 18 containers on an internal Docker network, with separate tmpfs data directories and no published database ports. Use synthetic credentials stored in a mode-0600 env file outside Git and outside the repository. Do not point this compose project at production data. A repeat drill should:
 
-1. Start the two databases with a protected env file containing `BACKUP_DRILL_USER`, `BACKUP_DRILL_PASSWORD`, `BACKUP_DRILL_SOURCE_DB=auray_cod414_source`, and `BACKUP_DRILL_RESTORE_DB=auray_cod414_restore`:
+1. Start the two databases with a protected env file containing `BACKUP_DRILL_USER`, `BACKUP_DRILL_PASSWORD`, `BACKUP_DRILL_SOURCE_DB=auray_backup_source`, and `BACKUP_DRILL_RESTORE_DB=auray_backup_restore`:
 
    ```sh
    docker compose --env-file /secure/path/backup-drill.env -p auray-backup-drill -f infra/compose.backup-drill.yml up -d --wait
@@ -88,7 +88,7 @@ Do not run those activation commands during local validation or this PR. The ser
 
 This local procedure validates archive integrity and application-level recovery. A separate-failure-domain backup host and delivered monitoring alert still require a production integration test.
 
-## Production requirements still owned by COD-414 / COD-433
+## Production requirements
 
 - Provision and independently verify a separate-failure-domain destination, SSH host identity, account restrictions, capacity, permissions, encryption recipient custody, and private-key recovery escrow.
 - Agree the actual RPO/RTO with the owner; local drill duration is not an approved objective.

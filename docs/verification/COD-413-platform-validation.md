@@ -1,5 +1,7 @@
 # COD-413 Platform Validation
 
+> Historical validation snapshot: findings, issue states, PR revisions and environment evidence below are dated 2026-11-20. This is not a live project-status register; current tasks and blockers belong in Linear. Do not infer current deployment state from this report.
+
 **Run date:** 2026-11-20<br>
 **Reviewed application source:** COD-413 application review used PR #51 source at `f1c54921625d9a2d37a3b29524485ed05a50f3a7`, based on `main` at `2a209a26f8f4f38a0d46b69f08724bb6574b8da3`; the current PR also adds COD-414 backup infrastructure and verification artifacts.<br>
 **Environment:** local Windows workspace; Docker Engine 29.7.2 and Compose v5.4; isolated PostgreSQL 18.7 source and restore containers; age 1.3.2; GitHub Actions on historical tested revision `b5c72b1` for API/PostgreSQL verification. No production credentials, customer records, live refunds, or production endpoints were used.

@@ -34,7 +34,7 @@ Send a concise native subagent message containing:
 6. Evidence, commands/tests, and failures observed.
 7. Requested output: recommendation, steps, risks, tests, external evidence, and approval need.
 
-Avoid persistent packet files for routine escalations. Record consequential approved decisions in the issue or existing decision register.
+Avoid persistent packet files for routine escalations. Record consequential approved decisions in the relevant existing product, architecture, security or operations guidance; use Linear for assigned work, blockers and implementation progress.
 
 ## Sol response format
 

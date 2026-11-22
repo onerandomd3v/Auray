@@ -1,36 +1,46 @@
 # Architecture
 
-## System
-Auray is a **pnpm/TypeScript monorepo** with three independently buildable/deployable applications:
+## System overview
+
+Auray is a pnpm TypeScript monorepo with three independently buildable and deployable applications. The storefront and Admin are separate Next.js applications; the NestJS API is the authority for commerce and owner operations. `packages/brand` contains shared visual assets and tokens. Other packages are added only for genuinely shared contracts or configuration.
 
 ```text
 apps/
-  web/
-    storefront/  Next.js customer commerce UI
-    admin/       Next.js single-owner management UI
-  api/           NestJS modular-monolith REST API and webhooks
-packages/       Only genuinely shared contracts/configuration
-infra/          Deployment manifests and scripts as implemented
-docs/           Engineering standards, decisions and operations
+  web/storefront/  Next.js public storefront
+  web/admin/       Next.js single-owner dashboard and server-side BFF
+  api/             NestJS modular-monolith REST API and webhooks
+packages/brand/    Shared brand assets and tokens
+infra/             Docker Compose, Caddy, admin proxy and backup tooling
+docs/              Product, API, security, development and operations guidance
 ```
 
-Example public hostnames for configuration (actual domain/subdomains depend on the client's DNS; this is not an architecture approval gap): apex/www for storefront, `admin.<domain>` for admin, `api.<domain>` for API, `media.<domain>` for public product images.
+Public hostnames are deployment configuration: storefront, Admin, API and product media may use separate hosts. Cloudflare provides the configured DNS/proxy/WAF/TLS edge, Caddy routes application traffic on the client-provided VPS, and Docker Compose runs the services. PostgreSQL remains on a private network. These files describe the deployment design; they do not prove that client DNS, firewall, secrets, provider accounts or a live deployment have been verified.
 
-Cloudflare fronts HTTP application traffic (DNS, proxy, WAF, Full strict TLS). Caddy routes on the client VPS to Docker Compose services. PostgreSQL stays private. R2 stores product images. Bachs handles product checkout. SendByte delivers transactional email. Neither Next.js app accesses PostgreSQL directly.
+## Application responsibilities
 
-## Responsibilities
-- **Storefront:** public product catalogue, variant selection, cart, guest checkout, policy checkbox, secure confirmation and receipts.
-- **Admin:** one owner manages categories/products/variant stock, published policies, order/delivery progress and delivery notes.
-- **NestJS:** authoritative money, validation, guest/order access, business rules, stock reservations, payment event reconciliation, admin auth, email outbox, signing and provider adapters.
-- **Database:** order snapshots, exact inventory/reservation state, payment attempts/webhook event ledger, policy versions, audit records and notification outbox.
+- **Storefront:** server-rendered public catalogue and policy reads, cart, guest checkout, payment initiation, private receipt and order status. It calls the API and does not access PostgreSQL or decide authoritative prices, stock or payment state. Live API mode is the default; the explicit development mock is for synthetic testing.
+- **Admin:** owner catalogue, product media and variant stock, orders, refunds, fulfilment, delivery observations, policy versions and business settings. Browser requests go through fixed same-origin BFF routes. The BFF owns browser cookies and CSRF handling; NestJS independently authenticates and authorizes privileged operations. Mock data is development/test-only.
+- **NestJS API:** public commerce routes, admin authentication and owner routes, validation, pricing, reservations, checkout and payment reconciliation, policy acceptance/versioning, fulfilment, audit records, notifications and provider adapters.
+- **PostgreSQL and Drizzle:** durable business state, reviewed forward migrations, transaction boundaries, uniqueness/idempotency constraints, audit history, reservation accounting and transactional notification outbox. Integration tests use an isolated PostgreSQL database.
 
-## Domain lifecycle
-Payment, fulfilment and reservation state machines are distinct. `checkout.completed` does not mean `Paid`. A verified Bachs successful collection plus matching order/currency/amount is required. Duplicate/out-of-order webhooks and late payments must be idempotent. A reservation cannot be released solely on a guessed timer; see [decisions](decisions.md).
+## Backend modules and providers
 
-Delivery fees are quoted and paid **outside** the website. The product checkout amount excludes delivery and must disclose this before payment.
+The API is a modular monolith organized around catalogue, inventory, commerce, policy, admin authentication, business settings, notifications, database and provider modules. External SDK details stay behind narrow interfaces:
 
-## Portability
-Use narrow internal interfaces for payment, transactional email and object storage. Keep provider-specific capability handling and signed event normalization in adapters. Do not make framework, ORM or database portable for its own sake.
+- **Bachs** handles product-payment checkout, signed webhook intake, provider inquiry/reconciliation and owner-authorized refunds. A browser return or webhook alone does not prove payment.
+- **SendByte** delivers transactional email from a PostgreSQL outbox using stable idempotency identities, retries and signed delivery webhooks. Dispatch is a scheduled one-shot process, not an API background worker.
+- **Cloudflare R2** stores product media through the object-storage adapter; browser clients never receive storage credentials.
 
-## Decision and implementation status
-The architecture above is **approved**. The current repository implements application scaffolding only; catalogue, inventory, authentication, checkout, payments, emails, persistence and deployment are not yet built. Implementation state does not reopen these decisions. See the [README project status](../README.md#project-status) and [product requirements](product-requirements.md).
+Adapters provide provider boundaries; PostgreSQL, Drizzle, NestJS and Next.js are not abstracted for portability. Sandbox evidence and remaining account/deployment checks are recorded in the [provider adapter guide](provider-adapters.md) and dated [verification reports](verification/).
+
+## Commerce invariants
+
+Payment, order, inventory reservation and fulfilment are separate state machines. The API calculates and verifies product prices. Stock reservations and payment transitions are transactional and idempotent; ambiguous, late or mismatched provider outcomes retain stock for reconciliation or enter review. A successful Bachs result must match the stored attempt, order reference, amount and currency before an order is marked paid. Delivery is quoted and paid outside the website; delivery observations never prove product payment. The active immutable policy is displayed at checkout, and the exact accepted version and timestamp are saved with each order. See the [product requirements](product-requirements.md), [guest-order lifecycle](guest-order-lifecycle.md), and [policy versioning](policy-versioning.md).
+
+## Admin security boundary
+
+The browser talks only to the Admin BFF. The BFF stores opaque API sessions in host-only HttpOnly cookies, checks Origin and CSRF on mutations, and calls fixed API routes with server-only credentials. The API enforces owner authorization again. In production, the configured Caddy/admin-proxy path signs trusted client identity; PostgreSQL and the API remain private. Deployment verification of the external network path and secrets remains a release requirement; see [security](security.md), [admin authentication](admin-authentication.md), and [operations](operations.md).
+
+## Verification boundary
+
+The repository contains implemented catalogue, authentication, checkout, inventory, payments, refunds, policy, notifications, settings and fulfilment paths, with unit, HTTP, PostgreSQL integration and UI tests. Those tests provide code-level evidence, not proof of production DNS, firewall, provider configuration, live email, real R2 delivery, owner acceptance or backup recovery on the client environment. Track outstanding work in Linear and retain dated evidence in `docs/verification/`; do not treat historical reports as current deployment status.
