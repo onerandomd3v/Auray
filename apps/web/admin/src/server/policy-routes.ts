@@ -15,7 +15,7 @@ export async function readPolicyRoute(request: Request, section: "draft" | "prev
 }
 
 export async function currentPolicyRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
-  return resultResponse(request, await callAdminApi(request, "/v1/policies/current", "GET", "none", undefined, dependencies), false);
+  return resultResponse(request, await callAdminApi(request, "/v1/admin/policies/current", "GET", "session", undefined, dependencies));
 }
 
 export async function savePolicyRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
@@ -31,7 +31,8 @@ export async function publishPolicyRoute(request: Request, dependencies: AdminBf
   const body = await readJsonObject(request, 2048);
   if (body instanceof Response) return body;
   if (Object.keys(body).length !== 3 || Object.keys(body).some((key) => !["expectedRevision", "expectedActiveVersionId", "confirm"].includes(key)) ||
-      !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 1 || typeof body.expectedActiveVersionId !== "string" || !uuid.test(body.expectedActiveVersionId) || body.confirm !== true)
+      !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 1 ||
+      !(body.expectedActiveVersionId === null || typeof body.expectedActiveVersionId === "string" && uuid.test(body.expectedActiveVersionId)) || body.confirm !== true)
     return adminError(400, "POLICY_PUBLISH_INPUT_INVALID", "Review the publication details and try again.");
   return resultResponse(request, await callAdminApi(request, "/v1/admin/policies/publish", "POST", "session", body, dependencies));
 }

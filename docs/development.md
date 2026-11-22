@@ -25,7 +25,7 @@ Remove-Item Env:ADMIN_BOOTSTRAP_EMAIL, Env:ADMIN_BOOTSTRAP_PASSWORD
 Remove-Variable securePassword
 ```
 
-The owner must complete mandatory TOTP enrollment at first sign-in. Initial policy activation separately requires approved policy text and the explicit `pnpm --filter @auray/api policy:activate-initial` command.
+The owner must complete mandatory TOTP enrollment at first sign-in. To set up the initial policy, open Admin → Policies, enter the complete owner-approved text, save the draft, inspect its preview, then select **Review publication** and confirm **Publish initial policy**. The API creates version 1 and records the owner and publication in its audit log. Checkout remains unavailable until this first policy is active. Later policy edits use the same draft, preview and publish workflow.
 
 ## Start applications
 

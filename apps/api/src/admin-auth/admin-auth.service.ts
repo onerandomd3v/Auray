@@ -363,7 +363,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       throw new HttpException("Rate limited.", HttpStatus.TOO_MANY_REQUESTS);
   }
   private checkPasswordShape(password: string): void {
-    if (password.length < 12 || password.length > 256)
+    if (password.length < 8 || password.length > 256)
       throw new UnauthorizedException();
   }
   private async matchPassword(
@@ -1066,7 +1066,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
 }
 
 export async function hashInitialPassword(password: string): Promise<string> {
-  if (password.length < 12 || password.length > 256)
-    throw new Error("Password must contain between 12 and 256 characters.");
+  if (password.length < 8 || password.length > 256)
+    throw new Error("Password must contain between 8 and 256 characters.");
   return hashPassword(password);
 }

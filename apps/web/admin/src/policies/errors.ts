@@ -37,7 +37,7 @@ export function policyApiErrorMessage(error: unknown, action: "load" | "save" | 
     return "This draft matches the active version. Save a policy change before publishing.";
   }
   if (code === "INITIAL_POLICY_NOT_ACTIVATED" || code === "ACTIVE_POLICY_NOT_FOUND") {
-    return "No policy version is active yet. Publishing is unavailable until the initial policy is activated.";
+    return "No policy version is active yet. Save your complete policy draft, review its preview, and publish the initial version from this page.";
   }
   if (code === "POLICY_DRAFT_NOT_FOUND" && action === "preview") {
     return "Save a draft before opening its saved preview.";

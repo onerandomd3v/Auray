@@ -21,7 +21,7 @@ import { AdminBffGuard } from "./admin-bff.guard.js";
 
 class LoginDto {
   @IsEmail() @MaxLength(320) email!: string;
-  @IsString() @MinLength(12) @MaxLength(256) password!: string;
+  @IsString() @MinLength(8) @MaxLength(256) password!: string;
 }
 class MfaDto {
   @IsString() @Matches(/^[A-Za-z0-9_-]{43}$/) challengeToken!: string;
@@ -34,7 +34,7 @@ class RecoveryDto {
 class RecoveryEnrollmentDto {
   @IsString() @Matches(/^\d{6}$/) code!: string;
   @ValidateIf((_body, value) => value !== undefined)
-  @IsString() @MinLength(12) @MaxLength(256) password?: string;
+  @IsString() @MinLength(8) @MaxLength(256) password?: string;
 }
 class RecoveryRotationDto {
   @IsString() @Matches(/^\d{6}$/) code!: string;

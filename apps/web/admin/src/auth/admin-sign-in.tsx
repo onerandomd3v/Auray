@@ -155,7 +155,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
 
       {step === "password" && <form className="grid gap-4" onSubmit={(event) => void beginSignIn(event)}>
         <TextField id="admin-email" label="Email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={320} />
-        <TextField id="admin-password" label="Password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={12} maxLength={256} />
+        <TextField id="admin-password" label="Password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} maxLength={256} />
         <Button type="submit" disabled={busy}>{busy ? "Checking…" : "Continue"}</Button>
       </form>}
 
@@ -179,10 +179,10 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
       {step === "recover-enroll" && <div className="grid gap-5">
         {enrollment ? <>
           <Feedback title="Register a replacement authenticator">Add Auray using the provisioning link or enter this setup key manually: <strong className="break-all">{enrollment.totpSecret}</strong><br /><a className="mt-2 inline-block underline underline-offset-4" href={enrollment.provisioningUri}>Open authenticator app</a></Feedback>
-          {enrollment.requiresPasswordSetup && <TextField id="admin-new-password" label="New owner password" type="password" autoComplete="new-password" value={passwordSetup} onChange={(event) => setPasswordSetup(event.target.value)} required minLength={12} maxLength={256} />}
+          {enrollment.requiresPasswordSetup && <TextField id="admin-new-password" label="New owner password" type="password" autoComplete="new-password" value={passwordSetup} onChange={(event) => setPasswordSetup(event.target.value)} required minLength={8} maxLength={256} />}
           <form className="grid gap-4" onSubmit={(event) => void finishRecovery(event)}>
             <TextField id="admin-new-totp" label="Six-digit code from the new authenticator" inputMode="numeric" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
-            <Button type="submit" disabled={busy || proof.length !== 6 || enrollment.requiresPasswordSetup && passwordSetup.length < 12}>{busy ? "Finishing recovery…" : "Confirm new authenticator"}</Button>
+            <Button type="submit" disabled={busy || proof.length !== 6 || enrollment.requiresPasswordSetup && passwordSetup.length < 8}>{busy ? "Finishing recovery…" : "Confirm new authenticator"}</Button>
           </form>
         </> : <Feedback title="Resume authenticator setup">Your recovery code has been accepted. Your recovery grant is private and can be resumed while it remains valid.</Feedback>}
         {!enrollment && <Button type="button" variant="secondary" disabled={busy} onClick={() => void resumeRecoveryEnrollment()}>{busy ? "Loading setup…" : "Retry setup"}</Button>}

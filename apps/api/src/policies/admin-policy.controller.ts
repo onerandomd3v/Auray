@@ -12,7 +12,8 @@ class SaveDraftDto {
 
 class PublishDraftDto {
   @IsInt() @Min(1) expectedRevision!: number;
-  @IsUUID() expectedActiveVersionId!: string;
+  @ValidateIf((_body, value) => value !== null)
+  @IsUUID() expectedActiveVersionId!: string | null;
   @Equals(true) confirm!: true;
 }
 
@@ -38,6 +39,12 @@ export class AdminPolicyController {
   @Get("draft")
   async draft() {
     return { data: await this.policies.draft() };
+  }
+
+  @Get("current")
+  async current(@Req() request: AuthRequest) {
+    await this.auth.authenticate(request);
+    return { data: await this.policies.currentForAdmin() };
   }
 
   @Put("draft")

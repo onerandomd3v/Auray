@@ -99,9 +99,9 @@ export class PolicyService {
     });
   }
 
-  async publishDraft(expectedRevision: number, expectedActiveVersionId: string, actor: AdminCredential): Promise<PublishedPolicy> {
+  async publishDraft(expectedRevision: number, expectedActiveVersionId: string | null, actor: AdminCredential): Promise<PublishedPolicy> {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
-        typeof expectedActiveVersionId !== "string" || !UUID_PATTERN.test(expectedActiveVersionId))
+        (expectedActiveVersionId !== null && (typeof expectedActiveVersionId !== "string" || !UUID_PATTERN.test(expectedActiveVersionId))))
       throw new UnprocessableEntityException({ code: "POLICY_PUBLISH_PRECONDITION_INVALID" });
     return this.databaseOrThrow().transaction(async (tx) => {
       await tx.execute(sql`set transaction isolation level read committed`);
@@ -115,12 +115,40 @@ export class PolicyService {
       const [active] = await this.query<{ policy_version_id: string; content_sha256: string }>(tx,
         `select a.policy_version_id, p.content_sha256 from active_policy a
          join policy_versions p on p.id=a.policy_version_id where a.id=1 for update of a`);
-      if (!active) throw new ConflictException({ code: "INITIAL_POLICY_NOT_ACTIVATED" });
-      if (active.policy_version_id !== expectedActiveVersionId.toLowerCase())
-        throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: active.policy_version_id });
-      if (active.content_sha256 === sha256(draft.content))
-        throw new ConflictException({ code: "POLICY_DRAFT_UNCHANGED" });
-      const published = await this.publishVersionInTransaction(tx, draft.content, actor.adminId);
+      let published: PublishedPolicy;
+      if (active) {
+        if (expectedActiveVersionId === null || active.policy_version_id !== expectedActiveVersionId.toLowerCase())
+          throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: active.policy_version_id });
+        if (active.content_sha256 === sha256(draft.content))
+          throw new ConflictException({ code: "POLICY_DRAFT_UNCHANGED" });
+        published = await this.publishVersionInTransaction(tx, draft.content, actor.adminId);
+      } else {
+        if (expectedActiveVersionId !== null)
+          throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: null });
+        const existingVersions = await this.query<{ id: string }>(tx, "select id from policy_versions limit 1");
+        if (existingVersions.length > 0)
+          throw new ConflictException({ code: "INITIAL_POLICY_VERSION_INCONSISTENT" });
+        const contentSha256 = sha256(draft.content);
+        const [initial] = await this.query<PublishedPolicy>(tx,
+          `insert into policy_versions(version_number, content, content_sha256, published_by)
+           values (1, $1, $2, $3)
+           returning id as "versionId", version_number as "version", published_at as "publishedAt", content`,
+          [draft.content, contentSha256, actor.adminId]);
+        if (!initial) throw new InternalServerErrorException();
+        await this.query(tx,
+          `insert into active_policy(id, policy_version_id, activated_by)
+           values (1, $1, $2)`,
+          [initial.versionId, actor.adminId]);
+        await this.writeAudit(tx, "policy.initial_version_published", initial.versionId, {
+          version: 1,
+          contentSha256,
+        }, actor.adminId);
+        await this.writeAudit(tx, "policy.initial_version_activated", initial.versionId, {
+          version: 1,
+          contentSha256,
+        }, actor.adminId);
+        published = initial;
+      }
       await this.query(tx,
         "update policy_drafts set revision=revision+1, updated_at=clock_timestamp() where id=1");
       return published;
@@ -178,6 +206,16 @@ export class PolicyService {
     const row = rows.rows[0] as unknown as PolicyRow | undefined;
     if (!row) throw new NotFoundException({ code: "ACTIVE_POLICY_NOT_FOUND" });
     return row;
+  }
+
+  /** Owner workspace status: an empty database has no current policy yet. */
+  async currentForAdmin(): Promise<PublishedPolicy | null> {
+    const rows = await this.query<PublishedPolicy>(this.databaseOrThrow(),
+      `select p.id as "versionId", p.version_number as "version", p.published_at as "publishedAt", p.content
+       from active_policy a
+       join policy_versions p on p.id=a.policy_version_id
+       where a.id=1`);
+    return rows[0] ?? null;
   }
 
   /**

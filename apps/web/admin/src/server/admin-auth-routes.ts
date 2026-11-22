@@ -25,7 +25,7 @@ export async function loginRoute(request: Request, dependencies: AdminBffDepende
   const parsed = await readJsonObject(request, 2048);
   if (parsed instanceof Response) return parsed;
   if (!onlyKeys(parsed, ["email", "password"]) || typeof parsed.email !== "string" || parsed.email.length > 320 ||
-      typeof parsed.password !== "string" || parsed.password.length < 12 || parsed.password.length > 256)
+      typeof parsed.password !== "string" || parsed.password.length < 8 || parsed.password.length > 256)
     return adminError(400, "LOGIN_INPUT_INVALID", "Enter a valid email and password.");
   const result = await callAdminApi(request, "/v1/admin/auth/login", "POST", "none", { email: parsed.email, password: parsed.password }, dependencies);
   if (!isAdminApiResult(result)) return result;
@@ -112,7 +112,7 @@ export async function confirmRecoveryEnrollmentRoute(request: Request, dependenc
   const parsed = await readJsonObject(request, 2048);
   if (parsed instanceof Response) return parsed;
   if (!onlyKeys(parsed, ["code", "password"]) || typeof parsed.code !== "string" || !/^\d{6}$/.test(parsed.code) ||
-      (parsed.password !== undefined && (typeof parsed.password !== "string" || parsed.password.length < 12 || parsed.password.length > 256)))
+      (parsed.password !== undefined && (typeof parsed.password !== "string" || parsed.password.length < 8 || parsed.password.length > 256)))
     return adminError(400, "RECOVERY_ENROLLMENT_INVALID", "Review the authenticator code and password.");
   const body: Record<string, unknown> = { code: parsed.code };
   if (parsed.password !== undefined) body.password = parsed.password;

@@ -21,7 +21,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
   /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
-  /^\/v1\/admin\/policies\/(?:draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/policies\/(?:current|draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/settings\/business$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/(?:fulfilment(?:\/history)?|delivery-quotes(?:\/[0-9a-f-]{36}\/status)?|delivery-payment-events)$/i,
   /^\/v1\/admin\/orders$/i,

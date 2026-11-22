@@ -17,7 +17,7 @@ export type PolicyAdapter = Readonly<{
   getDraftPreview(): Promise<PolicyDraft>;
   saveDraft(content: string, expectedRevision: number | null): Promise<PolicyDraft>;
   getCurrent(): Promise<PublishedPolicy | null>;
-  publish(input: Readonly<{ expectedRevision: number; expectedActiveVersionId: string; confirm: true }>): Promise<PublishedPolicy>;
+  publish(input: Readonly<{ expectedRevision: number; expectedActiveVersionId: string | null; confirm: true }>): Promise<PublishedPolicy>;
   listHistory(beforeVersion?: number): Promise<readonly PublishedPolicy[]>;
   getVersion(versionId: string): Promise<PublishedPolicy>;
 }>;
