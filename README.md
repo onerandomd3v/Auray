@@ -43,4 +43,4 @@ CI runs independent Workspace, Storefront, Admin and API checks. See [product re
 
 <hr>
 
-<p align="left"><strong>Built and maintained by <img src="docs/assets/codeddevs-icon-512.png" alt="CodedDevs logo" width="18" height="18" style="vertical-align: middle; transform: translateY(-1px);" /> <a href="https://codeddevs.org">CodedDevs Technology LTD</a></strong></p>
+<p align="left"><strong>Built and maintained by : <img src="docs/assets/codeddevs-icon-512.png" alt="CodedDevs logo" width="18" height="18" style="vertical-align: middle; transform: translateY(-1px);" /> <a href="https://codeddevs.org">CodedDevs Technology LTD</a></strong></p>
