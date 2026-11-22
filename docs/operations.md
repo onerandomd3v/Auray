@@ -44,7 +44,7 @@ An ambiguous attempt has a persisted stable idempotency key, immutable request h
    docker compose exec -T api node dist/admin-scripts/scripts/reconcile-bachs-payments.js --close-no-session-reference=AUR-ORDER --evidence-ref=log_... --confirm-no-session
    ```
 
-Never retry or close an attempt when the provider evidence is incomplete or contradictory. Keep the reservation and escalate to Bachs support; do not create a replacement payment attempt or invent a new idempotency key. An order with a confirmed charge but no active stock reservation is recorded as `on_hold` with provider charge, amount paid, currency, fee attribution, payment method and refundability snapshot. Disable automatic fulfilment, preserve its audit history and route it for manual financial review. Refund execution remains under COD-408 and must use a fresh provider inquiry.
+Never retry or close an attempt when the provider evidence is incomplete or contradictory. Keep the reservation and escalate to Bachs support; do not create a replacement payment attempt or invent a new idempotency key. An order with a confirmed charge but no active stock reservation is recorded as `on_hold` with provider charge, amount paid, currency, fee attribution, payment method and refundability snapshot. Disable automatic fulfilment, preserve its audit history and route it for manual financial review. Refund execution must use a fresh provider inquiry.
 
 ## SendByte outbox dispatch
 

@@ -1,4 +1,4 @@
-# Owner fulfilment and off-platform delivery API (COD-403)
+# Owner fulfilment and off-platform delivery API
 
 All routes below are available through the admin same-origin BFF under `/api/admin/orders/{orderReference}` and forward to the versioned Nest API paths shown below. They require the authenticated owner session. BFF writes require same-origin `Origin` and matching CSRF cookie/header; Nest also verifies BFF transport credentials, owner session and CSRF/origin. Responses are `Cache-Control: no-store`. The order reference is validated and does not grant customer access.
 

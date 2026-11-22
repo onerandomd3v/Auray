@@ -1,28 +1,31 @@
-# Verification and test standard
+# Testing and verification
 
-## Build gates
-Each PR requires applicable lint, TypeScript checks, focused tests and builds. All four GitHub Actions checks must pass on the current PR revision; never infer that scaffold tests cover unimplemented commerce functionality.
+## Automated checks
 
-## Domain tests expected as functionality lands
-- **Inventory:** concurrent last-unit reservations; duplicate releases; variant availability; no negative stock; correct item snapshots.
-- **Checkout/policies:** required email/phone/address, server-side price validation, unauthorized cart manipulation and idempotency; owner draft/preview/publish, only active policy displayed publicly, immutable historic versions, correct order acceptance timestamps and rejection of stale acceptance when the active version changes.
-- **Payments/refunds:** signature verification, wrong amount/currency, duplicated/out-of-order/late Bachs events, underpayment, dispute, post-outage reconciliation, exactly-once stock consumption; owner-only refund initiation, amount/currency/refundable-balance constraints, duplicate submission/idempotency, provider pending/success/failure reconciliation and audit preservation. Refund API functionality is subject to Bachs sandbox validation.
-- **Email:** SendByte stable idempotency keys, outbox transaction atomicity, retries with lease, signed webhooks, provider downtime never reverting payment.
-- **Admin:** secure session creation/revocation/inactivity, authorization enforcement through API, CSRF/origin checks, login throttling, audit.
-- **Guest:** token expiry/revocation, order reference not authorization, no private caching or token leakage.
-- **Media:** constrained R2 uploads, type/size verification, authorization and safe object naming.
-- **Admin media and stock interactions:** deterministic tests for a stale inventory refresh completing after a newer stock save; metadata and stock saves sharing a per-variant exclusion window; stock Enter submitting only the stock form; an initial media read completing after an upload; upload/reorder/delete serialization; alt-text edits made during a pending save; delete failure feedback remaining visible in its confirmation dialog; and preview/object URL ownership across list, remount, metadata update and delete. These UI tests do not replace API authorization, R2 validation or PostgreSQL reservation concurrency tests.
-- **Operations:** independent deploy rollback/smoke checks, backup restore evidence, origin restriction and reconciliation recovery.
+The four GitHub Actions workflows run the checks appropriate to each area:
 
-The COD-414 synthetic PostgreSQL restore fixture and integrity assertions are under `infra/backup/fixtures/`. Apply them only to the disposable backup-drill stack in `infra/compose.backup-drill.yml`; do not reuse development, integration-test or production databases.
+- **API:** lint, TypeScript checks, unit/HTTP tests, PostgreSQL integration tests and build. CI provisions a dedicated PostgreSQL 18 database.
+- **Admin:** lint, TypeScript checks, unit/interaction tests and build, plus a focused HTTP integration test through the production Caddy configuration, admin-proxy signer and actual BFF routes.
+- **Storefront:** lint, TypeScript checks, unit/interaction tests and build.
+- **Workspace:** package/lockfile verification, public API contract fixtures, brand checks, backup/restore script verification, admin-proxy tests and production Compose/Caddy configuration checks.
 
-## Required test environment discipline
-Use a real isolated PostgreSQL instance for transaction/concurrency/migration integration tests. Bachs and SendByte tests start in sandboxes with synthetic customer data. Production credentials and customer data are not test fixtures.
+Run relevant commands on the current revision and report actual results. Root commands are `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:contracts`, and `pnpm verify:workspace`. API PostgreSQL integration tests require `AURAY_TEST_DATABASE_URL` to point to the isolated `auray_test` database; the harness refuses other database names. Never use development or production data in test suites.
 
-## Admin CI and browser E2E
-Admin lint, typecheck, unit and interaction tests run automatically in the `admin-checks` workflow. This suite includes the lightweight HTTP proxy trust-boundary integration test. CI also runs a focused Node HTTP integration test through the production Caddy configuration, admin-proxy signer and actual admin BFF routes, plus the signer unit tests and the workspace checks for production Compose network isolation and the rendered Caddy route.
+## Coverage in the current suites
 
-Playwright browser E2E tests remain available through `pnpm --filter @auray/admin test:e2e` for local QA or explicit verification, but do not run automatically on every push or pull request. Passing CI is evidence for the automated checks only; it is not owner UAT, production deployment verification or production acceptance.
+- **API and PostgreSQL:** owner authentication and authorization; policy draft/publication and acceptance; guest checkout and private order access; transactional inventory reservation under concurrency; payment initiation/reconciliation and webhook idempotency; refunds; fulfilment; catalogue/media and business settings; transactional notification outbox; and migration behavior.
+- **Storefront:** catalogue/cart/checkout/policy/receipt behavior, mock journeys, live API contract fixtures, token privacy, and bounded SEO pagination.
+- **Admin:** owner interactions and BFF routing for authentication, catalogue, variants/stock, media, orders, refunds, fulfilment, policies and business settings. The suite also checks proxy trust boundaries.
+- **Operations/workspace:** Compose/Caddy network configuration, signed admin proxy behavior, public API fixture synchronization, and backup/restore script safety. The backup-drill fixture under `infra/backup/fixtures/` may only be applied to the disposable stack in `infra/compose.backup-drill.yml`.
+
+Coverage is not exhaustive for every browser, provider or deployment scenario. Unit and fixture-backed tests do not prove provider-account behavior, production networking, inbox placement, live media delivery or owner acceptance.
+
+## Browser and external verification
+
+Admin Playwright tests are available with `pnpm --filter @auray/admin test:e2e`; they run locally against synthetic fixtures and are not part of every PR check. Storefront smoke commands are documented in [`apps/web/storefront/README.md`](../apps/web/storefront/README.md); the live API smoke is read-only.
+
+Bachs/SendByte sandbox results and operational drills are recorded as dated evidence in [`docs/verification/`](verification/). Production merchant capabilities, deployed DNS/WAF/origin restrictions, external webhook delivery, backup scheduling/restore, monitoring, and owner UAT remain separate evidence requirements described in [`docs/provider-adapters.md`](provider-adapters.md), [`docs/operations.md`](operations.md), and [`infra/backup/README.md`](../infra/backup/README.md). Historical reports are point-in-time evidence, not a current project-status register. Track outstanding tasks and blockers in Linear.
 
 ## PR evidence
-Include commands actually run, outcomes, changed behaviour, tests added and provider dependencies. Open questions must be classified as missing external evidence, not a presumed reopening of approved architecture.
+
+Describe changed behavior, tests added, commands actually run, results, risks, and unresolved external dependencies. Do not claim CI or tests pass unless observed on the current PR revision. Automated checks do not imply production readiness or approval to change product requirements.

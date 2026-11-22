@@ -24,4 +24,4 @@ No owner-authorized guest-detail correction endpoint exists. The UI keeps that a
 
 Guest-order link recovery follows the same fail-closed boundary. The order page displays a disabled recovery action and the API route is unavailable through the BFF. The proposed support-case verification and handoff procedures are documented in [guest order lifecycle](guest-order-lifecycle.md); neither is active until explicitly approved by the project owner.
 
-No order mutation, refund mutation or fulfilment mutation is provided by these read routes. Refunds stay on the COD-410/COD-408 contract; delivery updates stay within COD-405.
+These read routes do not mutate orders, refunds or fulfilment. Refund mutations use separately authorized owner routes; fulfilment and off-platform delivery mutations are documented in [fulfilment API](fulfilment-api.md).

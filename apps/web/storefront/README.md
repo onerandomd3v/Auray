@@ -69,7 +69,7 @@ Preset private orders use the token `mock-guest-token-for-preset-orders`. Open t
 - `AUR-MOCK-FAILED`: payment failed
 - `AUR-MOCK-PAID`: paid; processing; delivery fee unpaid
 
-Store and support details are synthetic in the mock (`support@example.invalid`). In live mode they stay empty until the owner-managed settings API (COD-432) exists. Never hard-code owner contact details.
+Store and support details are synthetic in the mock (`support@example.invalid`). Live mode reads them from the owner-managed business settings API and leaves them empty until the owner initializes those settings. Never hard-code owner contact details.
 
 ## Commands
 

@@ -168,7 +168,7 @@ Use `docker compose restart <service>` for a process restart. Use `docker compos
 
 ## Backup and restore requirements
 
-COD-414 backup tooling and the isolated restore procedure are documented in [the backup/restore operator guide](backup/README.md). The reusable scripts stream a custom-format PostgreSQL dump into `age`, publish only after successful dump/encryption/upload/checksum validation, and retain seven daily plus four weekly encrypted artifacts on the configured SSH destination. The restore command requires a separately created empty `_restore` or `_drill` database and never drops or cleans a database.
+Backup tooling and the isolated restore procedure are documented in [the backup/restore operator guide](backup/README.md). The reusable scripts stream a custom-format PostgreSQL dump into `age`, publish only after successful dump/encryption/upload/checksum validation, and retain seven daily plus four weekly encrypted artifacts on the configured SSH destination. The restore command requires a separately created empty `_restore` or `_drill` database and never drops or cleans a database.
 
 The systemd daily timer is a template and remains inactive in this repository. Production activation still requires the owner's RPO/RTO, an independently controlled off-server destination, verified SSH/age key custody, monitoring delivery for backup failure/staleness, and a production-like restore rehearsal. Keep encryption keys outside the VPS and backups. Determine whether and how R2 media needs independent backup; R2 alone is not a backup plan. A local restore does not prove production retention, schedule execution, alert delivery, or RPO/RTO.
 
@@ -183,7 +183,7 @@ The systemd daily timer is a template and remains inactive in this repository. P
 - Start API and frontends, check health/readiness and origin routing, verify host-only Secure admin cookies and CORS behavior, and confirm database is not externally reachable.
 - Complete provider-specific Bachs and SendByte sandbox/account checks before enabling live credentials or real transactions.
 - Configure monitoring, log retention/redaction, uptime checks, disk alerts, payment reconciliation and SendByte outbox schedules.
-- Complete and record database restore and operational recovery drills, then obtain deployment/operations acceptance. These actions are outside this pre-deployment implementation phase.
+- Complete and record database restore and operational recovery drills, then obtain deployment/operations acceptance. These remain deployment acceptance requirements.
 
 ## Local runtime test-data discipline
 

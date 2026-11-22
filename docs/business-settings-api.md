@@ -1,6 +1,6 @@
 # Business settings API
 
-COD-432 provides one owner-managed business record for customer-facing store identity and support contacts. It does not configure email sender identity, provider credentials, marketing, or customer accounts.
+The owner-managed business settings API provides one record for customer-facing store identity and support contacts. It does not configure email sender identity, provider credentials, marketing, or customer accounts.
 
 ## Owner contract
 
@@ -65,6 +65,6 @@ Responses use `Cache-Control: public, max-age=0, s-maxage=60, stale-while-revali
 
 If a legacy database row has a blank business name, the migration preserves it without seeding a replacement. The public endpoint treats that row as uninitialized until the owner saves a valid business name; the owner read keeps the row available for correction.
 
-For COD-388, map `businessName` to the existing storefront `StoreInfo.storeName`, `whatsappUrl` to `StoreInfo.whatsapp`, and the same-named email and phone properties directly. `businessAddress` can be used where the storefront contract supports it. Support hours are not currently part of the approved API contract, so the storefront should not depend on them from this endpoint.
+The storefront maps `businessName` to `StoreInfo.storeName`, `whatsappUrl` to `StoreInfo.whatsapp`, and the same-named email and phone properties directly. `businessAddress` can be used where the storefront contract supports it. Support hours are not part of the approved API contract, so the storefront must not depend on them from this endpoint.
 
 The support email here is only a customer-facing contact. It does not update SendByte sender identity, verify a sending domain, or alter transactional email delivery.

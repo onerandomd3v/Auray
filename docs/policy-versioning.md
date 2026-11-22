@@ -10,21 +10,21 @@ The operation publishes and activates version 1 in one transaction. Repeating it
 
 Policy drafts use the singleton `policy_drafts` table. Rows in `policy_versions` are immutable published versions; `active_policy` is the one-row authoritative pointer. Public reads join only through that pointer, so draft text is never returned.
 
-## COD-395 checkout contract
+## Checkout acceptance
 
-On a new order path, COD-395 must open one PostgreSQL `READ COMMITTED` transaction, acquire the checkout-attempt mutex required by COD-390, and call `PolicyService.validateCheckoutAcceptance(tx, input)` before inserting the order. Persist the returned `versionId`, exact `content`, and database `acceptedAt` values on the order in that same transaction. Keep the transaction and its policy row lock through commit. Skip policy validation on an idempotent replay that returns an already-created order and its original acceptance snapshot. Do not hold this transaction open over Bachs or other network requests.
+For each new order, the API opens one PostgreSQL `READ COMMITTED` transaction, acquires the checkout-attempt mutex, and calls `PolicyService.validateCheckoutAcceptance(tx, input)` before inserting the order. It persists the returned `versionId`, exact `content`, and database `acceptedAt` values on the order in that same transaction. The transaction and policy row lock remain held through commit. An idempotent replay of an existing order returns its original acceptance snapshot without revalidating acceptance. No Bachs or other network request runs inside this transaction.
 
-The service requires `policyAccepted === true` and a UUID `acceptedPolicyVersionId`. Missing/false acceptance and malformed IDs fail with 422. A non-current ID fails with 409 `POLICY_VERSION_STALE`, including the current version ID and number. If no active policy exists, checkout fails closed with 503. The public `GET /v1/policies/current` route is unauthenticated and returns the COD-383 `PolicyEnvelope`; it returns 404 if initial activation has not happened.
+The service requires `policyAccepted === true` and a UUID `acceptedPolicyVersionId`. Missing/false acceptance and malformed IDs fail with 422. A non-current ID fails with 409 `POLICY_VERSION_STALE`, including the current version ID and number. If no active policy exists, checkout fails closed with 503. The public `GET /v1/policies/current` route is unauthenticated and returns the `PolicyEnvelope`; it returns 404 if initial activation has not happened.
 
 The validation service first locks only `active_policy(id = 1)` with `FOR SHARE`, then reads the immutable policy by the returned ID in a second statement. This must be called inside the order transaction and the lock must remain held through commit. All policy writers use the transaction-scoped advisory lock before selecting or allocating a version, then lock/update the active pointer and append audit events in that transaction. If checkout locks first, publication waits until the order commits. If publication commits first, checkout sees the new pointer and rejects stale acceptance. Retry the whole order transaction after PostgreSQL serialization/deadlock errors.
 
-## COD-407 owner publication integration
+## Owner draft and publication
 
-COD-407 owns the authenticated backend draft, preview, publication and history lifecycle. COD-406 owns the admin screens and explicit owner confirmation UX. The authorized publish operation calls `PolicyService.publishVersionInTransaction(tx, content, authenticatedAdminId)` inside its transaction after confirming its draft and owner authorization. That method serializes publishers, creates the next immutable published version, switches the active pointer and writes publication/activation audit events atomically. Do not expose it through an unauthenticated route or call it from a deployment hook. Admin authentication and session rules remain owned by COD-385.
+Authenticated owner routes provide draft editing, preview, publication and immutable history. An authorized publish calls `PolicyService.publishVersionInTransaction(tx, content, authenticatedAdminId)` inside its transaction after confirming the saved draft revision and owner authorization. It serializes publishers, creates the next immutable version, switches the active pointer and writes publication/activation audit events atomically. Never expose publication through an unauthenticated route or call it from a deployment hook.
 
-### Backend contract for COD-406
+### Admin BFF contract
 
-All paths below are under `/v1/admin/policies` and require the COD-385 BFF key plus a live owner session. Mutations additionally require the exact admin Origin and browser-supplied session CSRF header. The admin BFF must explicitly allowlist these fixed routes; it must never accept arbitrary API paths from the browser.
+All paths below are under `/v1/admin/policies` and require the BFF transport key plus a live owner session. Mutations additionally require the exact admin Origin and browser-supplied session CSRF header. The Admin BFF explicitly allowlists these fixed routes; it never accepts arbitrary API paths from the browser.
 
 | Method and path | Request | Response |
 | --- | --- | --- |

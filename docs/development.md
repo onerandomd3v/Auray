@@ -1,29 +1,41 @@
 # Development
 
-## Local prerequisites
-Node.js 24, pnpm 10.20.0, and PostgreSQL 18. Put API-only local settings in the ignored `apps/api/.env.local`; supplied process environment values take precedence. Local settings load only outside production, test, and CI environments. For a dedicated Docker development database, set a unique random `AURAY_LOCAL_DB_PASSWORD` and matching `DATABASE_URL` / `AURAY_TEST_DATABASE_URL` values in that ignored file, then start only the isolated database service:
+## Prerequisites and local environment
 
-Start the database and create `auray_test` once:
+Use Node.js 24, pnpm 10.20.0 and PostgreSQL 18. API-only local configuration belongs in the ignored `apps/api/.env.local`; process environment values take precedence. The API loads this file only outside production, tests and CI. Storefront and Admin configuration belongs in their own ignored local environment files. Never commit local credentials or real customer data.
 
-```bash
+## Local PostgreSQL setup
+
+For the dedicated Docker development database, set a unique random `AURAY_LOCAL_DB_PASSWORD`, `DATABASE_URL`, and `AURAY_TEST_DATABASE_URL` in `apps/api/.env.local`. Start PostgreSQL and create the isolated integration-test database once:
+
+```powershell
 docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose.local-db.yml up -d --wait postgres
 docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose.local-db.yml exec -T postgres createdb -U auray_dev -O auray_dev auray_test
 ```
 
-This uses a separate `auray_local_db_data` volume and binds PostgreSQL only to loopback port `5433`. It does not start or reuse the production-like Compose stack. The API database role is `auray_dev`; the persistent development database is `auray_dev`, while destructive integration tests must use the separate `auray_test` database. Never point integration tests at the persistent development database: the API integration harness clears application tables in `auray_test`.
+The Compose service creates the persistent `auray_dev` database and publishes PostgreSQL only on loopback port `5433` (`127.0.0.1:5433` on Windows, `5432` inside the container). It uses the separate `auray_local_db_data` volume and does not start the production-like stack. `auray_test` is reserved for destructive integration tests; the test harness clears application tables there. Never point tests at the persistent development database.
 
-For a new development database, apply the schema and activate the initial pinned policy before testing checkout:
+For a new development database, verify `DATABASE_URL` targets `auray_dev`, then apply schema migrations and manually activate the pinned initial policy before testing checkout:
 
 ```powershell
 pnpm --filter @auray/api db:migrate
 pnpm --filter @auray/api policy:activate-initial
 ```
 
-Both commands use `DATABASE_URL` from `apps/api/.env.local` (or the supplied process environment), so verify it targets the intended `auray_dev` database first. The activation command manually publishes the owner-approved text in `docs/business-policy.md` as version 1 and sets it active. It is idempotent and does not run automatically during API startup or migrations. The separate `auray_test` database is for integration tests only; do not initialize the persistent development policy against it.
+The activation command publishes `docs/business-policy.md` as immutable policy version 1. It is idempotent and is not run automatically by migrations or API startup. Checkout remains unavailable until an active policy exists. See [policy versioning](policy-versioning.md) for the controlled source and behavior.
 
-For local Admin-to-API authentication, keep `ADMIN_AUTH_ORIGIN` in `apps/api/.env.local` equal to `ADMIN_PUBLIC_ORIGIN` in `apps/web/admin/.env.local`. The `ADMIN_BFF_KEY_ID` and 32-byte base64url `ADMIN_BFF_KEY` in the Admin file must identify the same key in the API's `ADMIN_BFF_KEYS` JSON keyring. Configure a separate active 32-byte base64url key in `ADMIN_AUTH_ENCRYPTION_KEYS` / `ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID` for local TOTP secret encryption. Generate the Admin client-ID and trusted-proxy HMAC keys separately. Keep these values in ignored local files only. Set `ADMIN_API_PRIVATE_NETWORK_VERIFIED=false` for localhost; loopback development does not verify the production private-network boundary.
+Generate migrations from the schema and review the SQL before applying a change:
 
-The fresh local database has no owner account, business settings, active policy, categories or products. Do not invent owner credentials or business content. When the actual owner supplies an initial email and password, the single-owner bootstrap procedure is:
+```bash
+pnpm --filter @auray/api db:generate -- --name describe_change
+pnpm --filter @auray/api db:migrate
+```
+
+`db:migrate` applies checked-in forward migrations to `DATABASE_URL`; it does not create the PostgreSQL server or database. Before a production migration, take and verify a backup. Recovery uses a separate restore database and the deployment procedure in [operations](operations.md) and [`infra/backup/README.md`](../infra/backup/README.md); do not use destructive reverse SQL against live commerce records.
+
+## Owner and Admin setup
+
+A fresh database has no owner account, business settings, categories or products. Supply the actual initial owner email and password through the interactive PowerShell prompt, after migrations:
 
 ```powershell
 $env:ADMIN_BOOTSTRAP_EMAIL = Read-Host 'Owner email'
@@ -34,54 +46,43 @@ Remove-Item Env:ADMIN_BOOTSTRAP_EMAIL, Env:ADMIN_BOOTSTRAP_PASSWORD
 Remove-Variable securePassword
 ```
 
-The owner must complete mandatory TOTP enrollment at first sign-in. The initial database setup above activates the pinned policy. If an environment has no active policy, the owner can also initialize it in Admin → Policies by saving the complete owner-approved text as a draft, inspecting its preview, then selecting **Review publication** and confirming **Publish initial policy**. The API creates version 1 and records the owner and publication in its audit log. Checkout remains unavailable until a policy is active. Later policy edits use the same draft, preview and publish workflow.
+The owner completes mandatory TOTP enrollment at first sign-in. For local Admin-to-API authentication, set `ADMIN_AUTH_ORIGIN` in `apps/api/.env.local` to the same origin as `ADMIN_PUBLIC_ORIGIN` in `apps/web/admin/.env.local`. The Admin BFF key ID/value must match the API's `ADMIN_BFF_KEYS` keyring. TOTP encryption keys and the client-ID and trusted-proxy HMAC keys must be configured separately. Keep `ADMIN_API_PRIVATE_NETWORK_VERIFIED=false` for localhost; production verification is a separate deployment requirement. See [`docs/admin-authentication.md`](admin-authentication.md) and [`apps/web/admin/README.md`](../apps/web/admin/README.md).
 
-## Start applications
+## Run the applications
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev
-pnpm --filter @auray/storefront dev  # http://localhost:3000
-pnpm --filter @auray/admin dev       # http://localhost:3001
-pnpm --filter @auray/api dev         # http://localhost:4000/health
 ```
 
-`pnpm dev` runs all three independently deployable applications. Configure and verify the API database before starting database-backed workflows. A local Windows PostgreSQL service does not require Docker.
+This starts the standalone apps together: storefront at `http://localhost:3000`, Admin at `http://localhost:3001`, and API at `http://localhost:4000` (`/health` is the liveness route, `/ready` checks PostgreSQL). You can also start them separately with `pnpm --filter @auray/storefront dev`, `pnpm --filter @auray/admin dev`, and `pnpm --filter @auray/api dev` in separate terminals.
 
-## Verification
+Storefront and Admin use the real API path by default and fail with a configuration/service error when required API settings are missing. Configure the storefront API origin and the Admin BFF/API credentials as described in each app's README. Mock adapters require explicit development/test configuration; their writes do not persist. The browser apps never connect to PostgreSQL directly.
+
+## Tests and verification
+
+From the repository root:
 
 ```bash
-pnpm verify:workspace
 pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:contracts
+pnpm verify:workspace
 ```
 
-Use `pnpm --filter @auray/<app> <command>` for a focused check. GitHub Actions runs independent checks with the committed frozen pnpm lockfile. The scaffold tests cover simple route/page output, not commerce or security features.
+Current automated coverage includes:
 
-## Styling
+- **API:** unit and HTTP tests plus PostgreSQL integration tests for migrations, transaction/concurrency invariants, checkout, inventory, admin authorization, payments, policy versioning, notifications and persistence. Set `AURAY_TEST_DATABASE_URL` to the isolated local `auray_test` database before running `pnpm --filter @auray/api test`; the harness rejects other database names.
+- **Storefront:** unit and interaction tests, mock customer journeys, live API contract fixtures, private receipt behavior and bounded live/site smoke commands. `smoke:live` is read-only and does not create an order or payment.
+- **Admin:** unit and interaction tests for owner screens and BFF boundaries, plus an optional Playwright browser suite. CI exercises the Caddy-to-signer-to-BFF HTTP trust boundary without running the optional Playwright suite.
+- **Workspace:** public API fixture contracts, brand assets, Compose/Caddy topology, admin proxy signing, and encrypted backup/restore script checks.
 
-Both standalone Next.js apps use **Tailwind CSS v4.3.4**, with the official `@tailwindcss/postcss` integration and local `postcss.config.mjs` files. Their global styles import `tailwindcss`, and Tailwind utility classes are the default styling approach. Brand tokens, fonts, logos and icons come from the `@auray/brand` workspace package (`packages/brand/`), documented in root `BRAND.md`; never hard-code brand values in an app. Use custom CSS only when justified.
+The four GitHub Actions workflows run applicable lint, TypeScript, tests and builds; API CI provisions isolated PostgreSQL. Browser E2E, owner UAT, provider-account operations, live email/media delivery and client deployment verification are separate evidence. Passing CI does not prove production readiness. Track outstanding work in Linear and record external verification in dated reports under [`docs/verification/`](verification/).
 
-## Environments
-Only sanitized `.env.example` files belong in Git. API runtime, Drizzle and API operator scripts use `apps/api/.env.local` for local development. Explicit process values take precedence, and CI/production do not load this developer file. Generate migrations from the schema and review their SQL before applying them:
+Use `pnpm --filter @auray/<app> <command>` for focused checks. Admin browser QA is `pnpm --filter @auray/admin test:e2e`; install its browser with `pnpm --filter @auray/admin exec playwright install chromium` if needed. It uses synthetic fixtures and is not owner UAT.
 
-```bash
-pnpm --filter @auray/api db:generate -- --name describe_change
-pnpm --filter @auray/api db:migrate
-pnpm --filter @auray/api test
-```
+## Engineering workflow
 
-`db:migrate` applies checked-in migrations to the configured `DATABASE_URL`; it is a manual developer command and never runs on API startup. First verify target host, database, owner and migration history; do not assume the sample database already exists. The integration test applies migrations twice to verify repeatability and enforces that its target is the local `auray_test` database. Drizzle migrations are forward-only: before a production migration, take and verify a database backup; recovery means restoring that backup into a separate database, validating it, and switching the application only through the deployment runbook. Do not use destructive reverse SQL against live commerce records.
-
-## Git workflow
-Follow the branch naming, review, and merge rules in the root [`AGENTS.md`](../AGENTS.md). `main` is the only permanent branch; run and report the relevant real checks before requesting review.
-
-## Dependency policy
-Use Node 24 and pnpm 10.20.0. Update and commit the root `pnpm-lock.yaml` whenever a dependency changes. CI uses `pnpm install --frozen-lockfile`. Pin GitHub Actions to full reviewed commit SHAs.
-
-## Database testing
-Use the isolated local PostgreSQL `auray_test` database for Drizzle migration/inventory/payment concurrency tests. Set `AURAY_TEST_DATABASE_URL` to that database before running `pnpm --filter @auray/api test`; the integration harness rejects any other database name. Document the target DB, backup and rollback plan before production migrations. To run the bounded Bachs reconciliation worker once, use `pnpm --filter @auray/api payments:reconcile -- --limit=50`. Manual session adoption requires all of `--adopt-reference`, `--session-id`, and `--confirm-adopt`; first verify the session in Bachs independently. Never print provider payloads or credentials.
-
-Before any database mutation, check the PostgreSQL listener with `pg_isready -h 127.0.0.1 -p <port>` and verify the target identity with a read-only query. For Windows local startup, use separate PowerShell terminals for API, storefront and admin commands above. The Admin still uses development preview adapters until the Phase 2 integration work; its preview does not demonstrate persistent owner operations.
+Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use approved short-lived PR branches; `main` is the only permanent branch.

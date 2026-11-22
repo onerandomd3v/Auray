@@ -1,6 +1,6 @@
 # Auray repository instructions
 
-Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/decisions.md`, `docs/development.md` and relevant nested `AGENTS.md` before changes. The signed PRD and approved TDD govern product and architecture; repository Markdown translates their approved, non-commercial technical requirements into coding-agent instructions. Do not infer new requirements from unavailable documents or claim implementation equals approval.
+Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/development.md` and relevant nested `AGENTS.md` before changes. The signed PRD and approved TDD govern product and architecture; repository Markdown translates their approved, non-commercial technical requirements into coding-agent instructions. Do not infer new requirements from unavailable documents or claim implementation equals approval.
 
 ## Repository and Git
 - Canonical repository: `onerandomd3v/Auray`; target `main` only. No long-lived development branch.
@@ -8,7 +8,8 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 - Do not create Linear issues without authorization. Once the backlog is approved, use assigned issue IDs in branches and PRs; never invent IDs. Document actual verification, risk and impact in each PR.
 - Use separate Git worktrees for parallel implementation work; avoid multiple agents editing the same worktree.
 - Preserve app boundaries: `apps/web/storefront`, `apps/web/admin`, `apps/api`; avoid unnecessary shared packages.
-- Never change approved product or architecture decisions, introduce services, or reinterpret client policy without approval. `docs/decisions.md` explicitly distinguishes approved choices from provider sandbox verification.
+- Never change approved product or architecture requirements, introduce services, or reinterpret client policy without approval. Do not silently expand contract terms; approved follow-on requirements must be reconciled with the signed PRD/SOW by the project owner before delivery claims.
+- Treat provider sandbox and deployment checks as evidence gates. Do not infer provider capabilities or production readiness from unit tests, configuration, or local runs alone.
 - No secrets, private client documents, customer data, or credentials in Git; no production access or migrations without explicit authorization.
 
 ## Required technical choices
@@ -27,14 +28,13 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 
 ## Development and verification
 - Look at existing code before editing, use reviewed Drizzle SQL migrations, test financial/inventory/security changes with real PostgreSQL where relevant.
-- Never claim CI or tests pass unless actually run. Treat placeholder/scaffold checks as such.
+- Never claim CI or tests pass unless actually run. Distinguish automated test evidence from provider, deployment, and owner-acceptance evidence.
 - Follow approved brand/design artifacts when available; don't invent a design system.
 - Read the closest nested `AGENTS.md` for app-specific instructions.
 
 ## References
 - `docs/product-requirements.md`: approved product behaviours and acceptance invariants
 - `docs/architecture.md`: boundaries and deployable components
-- `docs/decisions.md`: approved decisions, explicitly open validations
 - `docs/development.md`: local setup, verification and Git workflow
 - `docs/security.md`: authentication, checkout, webhook and data protection
 - `docs/operations.md`: Cloudflare, VPS, backups, migrations and recovery

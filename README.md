@@ -39,6 +39,4 @@ pnpm test
 pnpm build
 ```
 
-CI runs independently for Workspace, Storefront, Admin and API. Start with [agent instructions](AGENTS.md), [approved product requirements](docs/product-requirements.md), [architecture](docs/architecture.md), [engineering decisions](docs/decisions.md), and [development](docs/development.md).
-
-`main` is the only permanent branch. Short-lived PR branches must follow the naming standard in `AGENTS.md`; no `codex/` branches. Issue tracking happens through assigned Linear work when authorized.
+CI runs independent Workspace, Storefront, Admin and API checks. See [product requirements](docs/product-requirements.md), [architecture](docs/architecture.md), [development setup](docs/development.md), and [operations](docs/operations.md) for the system and its operating guidance. Repository contribution instructions are in [`AGENTS.md`](AGENTS.md).

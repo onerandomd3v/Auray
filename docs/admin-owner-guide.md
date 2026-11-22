@@ -41,11 +41,11 @@ This guide describes the owner screens available on the current reviewed applica
 
 - Review the payment attempt, eligible amount and history before requesting a refund.
 - Confirm the exact amount and request only the intended operation. If the result is uncertain, use the displayed status/history before retrying; the same pending intent may be locked to prevent duplicates.
-- A refund outcome does not rewrite the original payment record. Refund production readiness still depends on verified Bachs sandbox and reconciliation evidence.
+- A refund outcome does not rewrite the original payment record. Dated Bachs sandbox evidence is available; production merchant permissions, refund reconciliation and owner acceptance still require separate verification.
 
-## Delivery and fulfilment limitation
+## Delivery and fulfilment
 
-The COD-405 fulfilment and delivery workflow is merged into the admin application. Use an approved owner deployment and a non-production order for the first walkthrough.
+Use an approved owner deployment and a non-production order for the first walkthrough.
 
 - The order detail page shows product payment, order, fulfilment and delivery-payment states separately. Fulfilment and delivery controls remain read-only until the API verifies the product payment as succeeded.
 - Use **Mark processing**, then **Mark dispatched**, **Mark delivered** and **Mark returned** in sequence. Confirm each change in the dialog. A successful change reloads the order summary and audit history.

@@ -1,6 +1,6 @@
 # Public commerce API contract
 
-This document and [OpenAPI 3.1](public-commerce.openapi.json) define the mockable public storefront contract. They specify intended behavior; they do not imply that these routes or integrations are implemented. Examples in [fixtures](fixtures/public-commerce.json) are synthetic.
+This document and [OpenAPI 3.1](public-commerce.openapi.json) define the public storefront contract implemented by the NestJS API. The contract test checks the OpenAPI examples against the sanitized [fixtures](fixtures/public-commerce.json). Passing contract or unit tests does not establish provider-account behavior or production deployment readiness.
 
 ## Conventions
 
@@ -30,7 +30,7 @@ This document and [OpenAPI 3.1](public-commerce.openapi.json) define the mockabl
 
 The Bachs webhook at `POST /webhooks/bachs` verifies `X-Bachs-Signature-V2` against Nest's captured raw request bytes and durably records the event ID before acknowledging it. Duplicate delivery is idempotent. Webhook payloads are reconciliation hints; the API confirms success from Bachs checkout and payment inquiries, checking the order reference, base amount, NGN currency, charge identity and documented processing-fee attribution before consuming reserved stock. Browser returns and webhook success alone do not mark an order paid.
 
-If Bachs payment initiation is unavailable, the result must not claim success or expose an unverified provider method. The backend owns retry eligibility and must confirm prior checkout closure/reconcile stock before any new attempt. This contract intentionally defines no public same-order payment-retry capability: guest order tokens authorize reads only. A new checkout requires a deliberate new submission and server-side reconciliation of any prior attempt.
+If Bachs payment initiation is unavailable, the result must not claim success or expose an unverified provider method. The backend owns retry eligibility and must confirm prior checkout closure/reconcile stock before any new attempt. The public contract does not provide an operation to create a new payment attempt for the same order. The existing payment-initiation token can resume only its same persisted attempt; a new checkout requires a deliberate new submission and server-side reconciliation of any prior attempt.
 
 `GET /guest/orders/{orderReference}` requires `Authorization: Bearer <guestAccessToken>` and returns a private, read-only projection suitable for receipt/status polling. It exposes only safe item snapshots, product total, payment outcome, fulfilment status, and manual delivery-payment status. It does not expose customer contact/address, provider references, webhook/refund internals, or other orders. Unknown, expired, revoked, or mismatched credentials return the same `404 GUEST_ORDER_NOT_FOUND` response to reduce order enumeration. Do not cache this response.
 
@@ -47,9 +47,9 @@ These fields are intentionally independent. A delivery quote or delivery-payment
 
 Malformed requests use `400`; semantic field validation uses `422 VALIDATION_FAILED`. Use `404` for missing public resources or invalid scoped tokens; `409` for stale policy, changed cart inventory, reused idempotency key still in progress, or checkout state conflicts; `429 RATE_LIMITED` with `Retry-After`; and `503 SERVICE_UNAVAILABLE` for transient dependency failures. Do not represent a failed payment initiation as a paid order. Repeat an ambiguous initiation with the same payment token to read the existing attempt; do not make a new provider request unless reconciliation establishes that is safe.
 
-## Mock consumption
+## Contract fixtures and mock mode
 
-Use the sanitized JSON fixtures to implement loading, empty, error, out-of-stock, stale-policy, checkout pending, payment failed, and confirmed-paid views. They mirror the named OpenAPI examples; the contract test keeps both representations synchronized. Keep fixture data synthetic. Frontend should depend on documented response fields only; it must not use order references as credentials, calculate authoritative totals, or set state from provider return query parameters. A payment return should trigger a GET of the private order resource and render its server-provided state.
+The sanitized JSON fixtures provide synthetic examples for loading, empty, error, out-of-stock, stale-policy, checkout pending, payment failed, and confirmed-paid views. They mirror named OpenAPI examples; the contract test keeps both representations synchronized. Keep fixture data synthetic. Frontend behavior must depend on documented response fields only; it must not use order references as credentials, calculate authoritative totals, or set state from provider return query parameters. A payment return triggers a GET of the private order resource and renders its server-provided state.
 
 ## Not specified here
 
