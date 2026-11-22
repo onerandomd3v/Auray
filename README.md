@@ -25,6 +25,15 @@ pnpm --filter @auray/admin dev
 pnpm --filter @auray/api dev
 ```
 
+Before starting database-backed workflows, configure `apps/api/.env.local` and start the dedicated local PostgreSQL database as described in the [development guide](docs/development.md). For a new development database, apply its migrations and manually activate the initial policy:
+
+```bash
+pnpm --filter @auray/api db:migrate
+pnpm --filter @auray/api policy:activate-initial
+```
+
+Both commands use `DATABASE_URL`, so verify it points to the intended development database before running them. The activation command publishes the pinned policy from `docs/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [development guide](docs/development.md) for database creation, owner bootstrap, and the full local workflow.
+
 ## Verification
 
 ```bash
