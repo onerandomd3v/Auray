@@ -40,3 +40,7 @@ pnpm build
 ```
 
 CI runs independent Workspace, Storefront, Admin and API checks. See [product requirements](docs/product-requirements.md), [architecture](docs/architecture.md), [development setup](docs/development.md), and [operations](docs/operations.md) for the system and its operating guidance. Repository contribution instructions are in [`AGENTS.md`](AGENTS.md).
+
+<hr>
+
+<p align="left"><strong>Built and maintained by <img src="docs/assets/codeddevs-icon-512.png" alt="CodedDevs logo" width="18" height="18" style="vertical-align: middle; transform: translateY(-1px);" /> <a href="https://codeddevs.org">CodedDevs Technology LTD</a></strong></p>
