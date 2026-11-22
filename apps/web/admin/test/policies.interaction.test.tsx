@@ -159,6 +159,21 @@ test("the server-side production policy adapter fails closed without browser ses
   assert.equal(mockLoads, 0);
 });
 
+test("the owner can review and publish the first policy from an empty workspace", async () => {
+  const adapter = createMockPolicyAdapter(null);
+  await adapter.saveDraft("# Owner-approved policy\n\nThese are the terms customers will review.", null);
+  renderPolicies(adapter);
+  await testing.screen.findByLabelText("Policy text (Markdown)");
+  assert.ok(testing.screen.getByText("Set up your first policy"));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
+  const dialog = testing.screen.getByRole("dialog", { name: "Publish the initial policy?" });
+  assert.match(dialog.textContent ?? "", /no policy is active yet/i);
+  assert.match(dialog.textContent ?? "", /Owner-approved policy/);
+  testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Publish initial policy" }));
+  await testing.screen.findByText("Version 1 published");
+  assert.ok(testing.screen.getByText("Version 1 · Active"));
+});
+
 test("a failed publication leaves confirmation open and permits one retry", async () => {
   const base = createMockPolicyAdapter();
   await base.saveDraft("# Revised policy\n\nNew reviewed terms.", null);
@@ -452,7 +467,7 @@ test("publication submits the reviewed draft revision and active version even if
   const initialCurrent = published(9);
   let serverDraft = initialDraft;
   let serverCurrent = initialCurrent;
-  const requests: Array<{ expectedRevision: number; expectedActiveVersionId: string; confirm: true }> = [];
+  const requests: Array<{ expectedRevision: number; expectedActiveVersionId: string | null; confirm: true }> = [];
   const adapter: PolicyAdapter = {
     async getDraft() { return serverDraft; },
     async getDraftPreview() { return serverDraft; },
