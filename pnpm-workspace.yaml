@@ -2,3 +2,6 @@ packages:
   - 'apps/web/*'
   - 'apps/api'
   - 'packages/*'
+
+overrides:
+  '@typescript-eslint/typescript-estree@8.46.0>minimatch': 11.0.1
