@@ -73,8 +73,10 @@ export function createAdminProxy({
     headers["x-auray-client-address-signature"] = signature;
 
     const requestPath = incoming.url ?? "/";
-    const upstreamUrl = new URL(requestPath, adminOrigin);
-    if (!requestPath.startsWith("/") || requestPath.startsWith("//") || upstreamUrl.origin !== adminOrigin.origin) {
+    const upstreamUrl = requestPath.startsWith("/") && !requestPath.startsWith("//")
+      ? URL.parse(requestPath, adminOrigin)
+      : null;
+    if (!upstreamUrl || upstreamUrl.origin !== adminOrigin.origin) {
       outgoing.writeHead(400, { "cache-control": "no-store" });
       outgoing.end();
       return;

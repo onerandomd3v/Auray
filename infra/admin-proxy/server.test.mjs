@@ -85,6 +85,18 @@ test("signs trusted address, removes spoofed identity metadata, and preserves ca
     "x-private-hop": "remove-me",
     origin: "https://admin.example.test",
   };
+  for (const path of ["http://admin.example.test/", "//admin.example.test/"]) {
+    const rejected = await httpRequest(signerPort, { headers: forged, path });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers["cache-control"], "no-store");
+  }
+  const parse = t.mock.method(URL, "parse", () => null);
+  const unparseable = await httpRequest(signerPort, { headers: forged, path: "/invalid-target-fixture" });
+  parse.mock.restore();
+  assert.equal(unparseable.status, 400);
+  assert.equal(unparseable.headers["cache-control"], "no-store");
+  assert.equal(captured, undefined, "rejected targets do not reach the upstream");
+
   const response = await httpRequest(signerPort, { headers: forged, path: "/api/admin/auth/login" });
   assert.equal(response.status, 200);
   const normalized = "203.0.113.4";
