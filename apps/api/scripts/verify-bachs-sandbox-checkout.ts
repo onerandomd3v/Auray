@@ -1,13 +1,42 @@
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { lstat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { ProviderError } from "../src/providers/contracts.js";
 import { loadApiLocalEnv } from "../src/config/local-env.js";
 
 loadApiLocalEnv();
+
+const unsafeOutputPath = "The checkout URL file requires a path inside the system temporary directory with trusted, non-symlink parent directories.";
+
+export async function saveCheckoutUrl(checkoutUrlFile: string, checkoutUrl: string): Promise<void> {
+  const outputPath = resolve(checkoutUrlFile);
+  const relativePath = relative(resolve(tmpdir()), outputPath);
+  const uid = process.geteuid?.();
+  if (uid === undefined || !relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    throw new Error(unsafeOutputPath);
+  }
+
+  const parent = dirname(outputPath);
+  let directory = parse(parent).root;
+  let parentIsShared = false;
+  for (const component of ["", ...parent.slice(directory.length).split(sep).filter(Boolean)]) {
+    directory = join(directory, component);
+    // Check top-down: an untrusted user cannot replace a trusted entry in a
+    // checked parent. In a shared sticky parent, the child must also be non-writable by others.
+    const info = await lstat(directory);
+    const shared = (info.mode & 0o022) !== 0;
+    const sticky = (info.mode & 0o1000) !== 0;
+    if (!info.isDirectory() || (info.uid !== 0 && info.uid !== uid) || (shared && (!sticky || parentIsShared))) {
+      throw new Error(unsafeOutputPath);
+    }
+    parentIsShared = shared;
+  }
+
+  await writeFile(outputPath, checkoutUrl, { encoding: "utf8", flag: "wx", mode: 0o600 });
+}
 
 async function verifyCheckout(): Promise<void> {
   const apiKey = process.env.BACHS_API_KEY;
@@ -91,12 +120,7 @@ async function verifyCheckout(): Promise<void> {
     const inquiry = await gateway.getPaymentStatus(checkout.providerSessionId);
     const checkoutUrlFile = process.env.AURAY_SANDBOX_CHECKOUT_URL_FILE;
     if (checkoutUrlFile) {
-      const outputPath = resolve(checkoutUrlFile);
-      const relativePath = relative(resolve(tmpdir()), outputPath);
-      if (!relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
-        throw new Error("The local checkout URL file must be inside the system temporary directory.");
-      }
-      await writeFile(outputPath, checkout.checkoutUrl, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      await saveCheckoutUrl(checkoutUrlFile, checkout.checkoutUrl);
       process.stdout.write("checkout_url_saved_for_local_browser=true\n");
     }
     process.stdout.write(`checkout_session_id=${checkout.providerSessionId}\n`);
@@ -111,7 +135,7 @@ async function verifyCheckout(): Promise<void> {
   } catch (error) {
     if (error instanceof ProviderError) {
       process.stderr.write(`Bachs sandbox verification failed (${error.kind}).\n`);
-    } else if (error instanceof Error && error.message === "Bachs returned a non-HTTPS checkout URL.") {
+    } else if (error instanceof Error && (error.message === "Bachs returned a non-HTTPS checkout URL." || error.message === unsafeOutputPath)) {
       process.stderr.write(`${error.message}\n`);
     } else {
       process.stderr.write("Bachs sandbox verification failed; response details were suppressed.\n");
