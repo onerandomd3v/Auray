@@ -58,6 +58,27 @@ test("guest details are validated, normalised and mapped back from API paths", (
   assert.equal(fieldForPath("items[0].variantId"), null);
 });
 
+test("email validation preserves the format rules at and below the length limit", () => {
+  const email = `${"a".repeat(308)}@example.com`;
+  assert.equal(validateDetails(details({ email: ` ${email.toUpperCase()} ` })).details?.email, email);
+  assert.equal(validateDetails(details({ email: `${email}m` })).errors.email, "Use 320 characters or fewer.");
+  assert.equal(validateDetails(details({ email: "ada@.example.com" })).details?.email, "ada@.example.com");
+  assert.equal(validateDetails(details({ email: "ada@.example" })).details, null);
+  assert.equal(validateDetails(details({ email: "ada@example." })).details, null);
+});
+
+test("server checkout rejects oversized email before format validation or API calls", async () => {
+  const api: StorefrontApi = {
+    ...mock(),
+    async createCheckout() {
+      assert.fail("invalid details must not reach the checkout API");
+    },
+  };
+  const result = await placeOrder(api, input({ details: details({ email: `a@${".".repeat(400)}@` }) }),
+    () => assert.fail("invalid details must not create a session"), mockOnly);
+  assert.deepEqual(result, { kind: "invalid", errors: { email: "Use 320 characters or fewer." } });
+});
+
 test("the checkout cookie round-trips and rejects tampering", () => {
   const session: CheckoutSession = { orderReference: "AUR-1", guestAccessToken: "g".repeat(40), paymentInitiationToken: "p".repeat(40) };
   assert.deepEqual(decodeSession(encodeSession(session)), session);

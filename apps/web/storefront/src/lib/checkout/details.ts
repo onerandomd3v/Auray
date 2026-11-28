@@ -20,7 +20,8 @@ export const DETAILS_LIMITS: Record<DetailsField, number> = {
   country: 2,
 };
 
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Use the first dot after the initial domain character so the separator cannot be retried.
+const EMAIL = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/;
 const COUNTRY = /^[A-Z]{2}$/;
 
 /**
@@ -37,6 +38,7 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
 
   if (!draft.name) errors.name = "Enter your full name.";
   if (!draft.email) errors.email = "Enter your email address.";
+  else if (draft.email.length > DETAILS_LIMITS.email) errors.email = `Use ${DETAILS_LIMITS.email} characters or fewer.`;
   else if (!EMAIL.test(draft.email)) errors.email = "Enter an email address like name@example.com.";
   const digits = draft.phone.replace(/\D/g, "");
   if (!draft.phone) errors.phone = "Enter a phone number we can reach you on.";
