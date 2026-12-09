@@ -6,6 +6,22 @@ One client-provided VPS with Docker Compose and Caddy serving independently depl
 ## Environments
 Local dev, CI, and production. No permanent staging infrastructure required; use isolated integration tests and Bachs/SendByte sandbox. No production credentials in PRs or CI logs.
 
+## Temporary cloud staging
+
+This topology is temporary staging guidance only. It does not replace the production deployment standard above or establish provider-account, sandbox, security, or production readiness.
+
+### Deployment-only configuration
+
+- Create separate Vercel projects for `apps/web/storefront` and `apps/web/admin`, each with that application directory as its Root Directory. Keep the pnpm workspace root and lockfile available to the build, enable inclusion of source files outside the Root Directory for the shared `@auray/brand` package and Next.js output tracing, use Node.js 24, and let each project run its package `build` script. Set `NEXT_PUBLIC_SITE_URL` at build time. Set each exact public HTTPS origin in the app/API settings: `ADMIN_PUBLIC_ORIGIN` must match `ADMIN_AUTH_ORIGIN`; `AURAY_STOREFRONT_ORIGIN` must match the deployed storefront origin.
+- On Vercel Admin, store all Admin BFF and client-identity keys as server-only environment variables. Set `ADMIN_API_ORIGIN` to the exact public HTTPS Railway API origin and set `ADMIN_API_HTTPS_TRANSPORT_VERIFIED=true` only after reviewing that route and verifying the API BFF key/key ID pairing. Do not set `ADMIN_API_PRIVATE_NETWORK_VERIFIED=true` for a public cross-provider path. Set `ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE=vercel` only when traffic enters Vercel directly; do not put another proxy in front of this ingress mode. The API still requires its BFF transport key, owner session, exact origin and CSRF checks.
+- Deploy Railway's API service from the repository root build context using `apps/api/Dockerfile`; the Dockerfile copies workspace files from that root. Let Railway provide `PORT`, use the image's `node dist/main.js` command and `/ready` health check, and configure API secrets/origins in Railway variables. Do not set a migration command on the API service or run migrations automatically at startup.
+- Use Neon's pooled connection string as runtime `DATABASE_URL`. For the reviewed, separately invoked migration job, supply the direct endpoint as `DATABASE_MIGRATION_URL`; leave migrations an explicit operator action and do not use the pooled endpoint for schema migration operations.
+- Add two Railway scheduled services from the same API image so each command exits after one bounded batch: `node dist/admin-scripts/scripts/dispatch-sendbyte-outbox.js --limit=50` and `node dist/admin-scripts/scripts/reconcile-bachs-payments.js --limit=50`. Run each once per minute with the matching database and provider credentials. Keep one scheduler per environment; a skipped/overlapping run or sustained failure must alert an operator and the next run should retry through existing outbox leases and payment reconciliation. Never add a cron-triggered recovery flag such as `--retry-failed` to the recurring command.
+
+### Application compatibility changes
+
+The Admin BFF supports an explicitly verified HTTPS transport for cross-provider staging while retaining its BFF key, owner-session, origin, CSRF and per-route authorization checks. Its opt-in Vercel ingress adapter signs only Vercel's platform client-IP header and fails closed outside the Vercel runtime; the existing signed Caddy proxy path remains the default. The API migration config accepts an optional direct `DATABASE_MIGRATION_URL` and falls back to `DATABASE_URL` for existing environments. None of these changes alter commerce or payment state transitions or database schema.
+
 Required production configuration for the storefront: `NEXT_PUBLIC_SITE_URL` set to the public storefront origin. It is inlined at build time, so set it in the image build environment; without it, social preview URLs point at localhost.
 
 ## Releases

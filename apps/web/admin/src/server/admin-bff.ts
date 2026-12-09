@@ -226,8 +226,10 @@ export async function callAdminApi(
   const apiOrigin = exactOrigin(env.ADMIN_API_ORIGIN, production, true);
   const publicOrigin = exactOrigin(env.ADMIN_PUBLIC_ORIGIN, production);
   if (!apiOrigin || !publicOrigin) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The authenticated owner service is not configured.");
-  if (production && env.ADMIN_API_PRIVATE_NETWORK_VERIFIED !== "true")
-    return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The private owner API network has not been verified.");
+  const privateNetworkVerified = env.ADMIN_API_PRIVATE_NETWORK_VERIFIED === "true";
+  const httpsTransportVerified = env.ADMIN_API_HTTPS_TRANSPORT_VERIFIED === "true" && apiOrigin.startsWith("https://");
+  if (production && !privateNetworkVerified && !httpsTransportVerified)
+    return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "The owner API transport has not been verified.");
   if (!isAllowedAdminApiPath(path)) return adminError(404, "ADMIN_ROUTE_UNAVAILABLE", "The requested owner operation is unavailable.");
   if (method !== "GET" && request.headers.get("origin") !== publicOrigin) return adminError(403, "ORIGIN_INVALID", "Refresh the page and try again.");
 
@@ -265,16 +267,23 @@ export async function callAdminApi(
 
   const requiresClientIdentity = /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment(?:\/confirm)?|mfa\/recovery-codes\/rotate)$/.test(path);
   if (requiresClientIdentity) {
-    const addressHeader = env.ADMIN_TRUSTED_CLIENT_ADDRESS_HEADER ?? "x-auray-client-address";
+    const identitySource = env.ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE ?? "signed-proxy";
+    const addressHeader = identitySource === "vercel"
+      ? "x-vercel-forwarded-for"
+      : env.ADMIN_TRUSTED_CLIENT_ADDRESS_HEADER ?? "x-auray-client-address";
     const normalizedAddressHeader = addressHeader.trim().toLowerCase();
-    if (!/^x-[a-z0-9-]+$/.test(normalizedAddressHeader) || ["x-forwarded-for", "x-real-ip", "x-auray-client-id", "x-auray-bff-key", "x-auray-bff-key-id", "authorization"].includes(normalizedAddressHeader))
+    if ((identitySource !== "signed-proxy" && identitySource !== "vercel") ||
+        (identitySource === "vercel" && env.VERCEL !== "1") ||
+        !/^x-[a-z0-9-]+$/.test(normalizedAddressHeader) || ["x-forwarded-for", "x-real-ip", "x-auray-client-id", "x-auray-bff-key", "x-auray-bff-key-id", "authorization"].includes(normalizedAddressHeader))
       return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
     const address = request.headers.get(normalizedAddressHeader) ?? (env.NODE_ENV === "development" ? "127.0.0.1" : null);
     if (!address || isIP(address) === 0) return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted client identity is not configured.");
     const normalizedAddress = canonicalClientAddress(address);
     if (production) {
       const proxyKey = decodeKey(env.ADMIN_TRUSTED_PROXY_HMAC_KEY);
-      const signature = request.headers.get("x-auray-client-address-signature");
+      const signature = identitySource === "vercel"
+        ? proxyKey && createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${normalizedAddress}`).digest("base64url")
+        : request.headers.get("x-auray-client-address-signature");
       if (!proxyKey || !signature || !/^[A-Za-z0-9_-]{43}$/.test(signature))
         return adminError(503, "ADMIN_INTEGRATION_UNAVAILABLE", "Trusted proxy identity is not configured.");
       const expected = createHmac("sha256", proxyKey).update(`auray-admin-proxy-address-v1\0${normalizedAddress}`).digest();
