@@ -39,7 +39,11 @@ async function main(): Promise<void> {
     } else {
       const result = await payments.reconcilePending(limit);
       const ambiguousInitiations = await payments.listAmbiguousInitiations();
-      process.stdout.write(`${JSON.stringify({ ...result, ambiguousInitiations })}\n`);
+      if (args.includes("--summary-only")) {
+        process.stdout.write(`Bachs reconciliation batch complete: ${result.scanned} scanned, ${result.succeeded} succeeded, ${result.held} held, ${result.closed} closed, ${ambiguousInitiations.length} ambiguous initiations.\n`);
+      } else {
+        process.stdout.write(`${JSON.stringify({ ...result, ambiguousInitiations })}\n`);
+      }
     }
   } finally {
     await pool.end();

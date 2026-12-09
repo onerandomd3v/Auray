@@ -4,7 +4,7 @@ This matrix describes automated evidence available in the current repository. Un
 
 | Area | Automated evidence | What it does not establish |
 | --- | --- | --- |
-| Owner sign-in, MFA, recovery, session and logout | `admin-auth-bff.interaction.test.tsx`, `admin-sign-in.interaction.test.tsx`; BFF session, cookie, CSRF/origin and recovery cases; proxy trust-boundary integration in CI | Deployed proxy identity signing, private API network, production secret handoff, or actual owner acceptance |
+| Owner sign-in, MFA, recovery, session and logout | `admin-auth-bff.interaction.test.tsx`, `admin-sign-in.interaction.test.tsx`; BFF session, cookie, CSRF/origin and recovery cases; proxy trust-boundary integration in CI | Deployed proxy identity signing, private API route or reviewed HTTPS+BFF-key transport, production secret handoff, or actual owner acceptance |
 | Products, categories, variants and stock | `catalogue.test.tsx`, category/product/variant interaction tests; validation, save, stale-response and stock-conflict behavior | Owner approval of product data or production persistence |
 | Media | `product-media.interaction.test.tsx`: validation, failure recovery, serialization and preview lifecycle | Real deployed R2 object access, production authorization and media recovery |
 | Orders and business settings | `orders.interaction.test.tsx`, `orders-bff.test.tsx`, `business-settings.interaction.test.tsx`: supported filters, details, safe errors, session handling, version conflicts and retries | Guest contact correction (no owner mutation route is exposed), production network behavior or owner acceptance |

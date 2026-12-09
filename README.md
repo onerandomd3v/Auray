@@ -27,7 +27,7 @@ pnpm --filter @auray/api db:migrate
 pnpm --filter @auray/api policy:activate-initial
 ```
 
-Both commands use `DATABASE_URL`, so verify it points to the intended development database before running them. The activation command publishes the pinned policy from `docs/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [development guide](docs/development.md) for database creation, owner bootstrap, and the full local workflow.
+`db:migrate` uses `DATABASE_MIGRATION_URL` when set and otherwise uses `DATABASE_URL`; policy activation uses `DATABASE_URL`. Verify each points to the intended development database before running its command. The activation command publishes the pinned policy from `docs/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [development guide](docs/development.md) for database creation, owner bootstrap, and the full local workflow.
 
 ## Verification
 

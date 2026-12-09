@@ -9,7 +9,7 @@ loadApiLocalEnv();
 
 export async function dispatchSendByteOutbox(): Promise<void> {
   if (!process.env.DATABASE_URL || !process.env.SENDBYTE_API_KEY) throw new Error("DATABASE_URL and SENDBYTE_API_KEY are required.");
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2_000, max: 2 });
   try {
     const service = new NotificationsService(pool, new SendByteEmailSender(process.env.SENDBYTE_API_KEY, process.env.SENDBYTE_WEBHOOK_SECRET));
     const result = await service.dispatch(Number(process.argv.find((arg) => arg.startsWith("--limit="))?.slice(8) ?? 25), process.argv.includes("--retry-failed"));

@@ -404,6 +404,82 @@ test("same-origin validation and trusted client identity fail closed", async () 
   assert.equal(calls, 0);
 });
 
+test("Vercel ingress signs only its platform client IP and still requires verified HTTPS transport", async () => {
+  const address = "203.0.113.44";
+  const env = {
+    ...dependencies.env,
+    ADMIN_API_PRIVATE_NETWORK_VERIFIED: "false",
+    ADMIN_API_HTTPS_TRANSPORT_VERIFIED: "true",
+    ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE: "vercel",
+    VERCEL: "1",
+  } as NodeJS.ProcessEnv;
+  const req = new Request("https://admin.example.test/api/admin/auth/login", {
+    method: "POST",
+    headers: {
+      origin: "https://admin.example.test",
+      "content-type": "application/json",
+      "x-vercel-forwarded-for": address,
+      "x-auray-client-address": "198.51.100.27",
+      "x-auray-client-address-signature": token(),
+    },
+    body: JSON.stringify({ email: "owner@example.test", password: "example" }),
+  });
+  let clientId = "";
+  const result = await callAdminApi(req, "/v1/admin/auth/login", "POST", "none", { email: "owner@example.test", password: "example" }, {
+    ...dependencies,
+    env,
+    fetcher: async (_input, init) => {
+      clientId = new Headers(init?.headers).get("x-auray-client-id") ?? "";
+      return response({});
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(clientId, createHmac("sha256", Buffer.from(dependencies.env.ADMIN_CLIENT_ID_HMAC_KEY!, "base64url"))
+    .update(`auray-admin-client-v1\0${address}`).digest("base64url"));
+});
+
+test("Vercel ingress rejects missing, malformed, chained, or non-Vercel client identity", async () => {
+  let calls = 0;
+  const invalidCases: Array<[string | undefined, string]> = [["1", ""], ["1", "not-an-ip"], ["1", "203.0.113.1, 198.51.100.1"], [undefined, "203.0.113.1"]];
+  for (const [platform, address] of invalidCases) {
+    const env = {
+      ...dependencies.env,
+      ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE: "vercel",
+      VERCEL: platform,
+    } as NodeJS.ProcessEnv;
+    const req = new Request("https://admin.example.test/api/admin/auth/login", {
+      method: "POST",
+      headers: { origin: "https://admin.example.test", "content-type": "application/json", "x-vercel-forwarded-for": address },
+      body: JSON.stringify({ email: "owner@example.test", password: "example" }),
+    });
+    const result = await callAdminApi(req, "/v1/admin/auth/login", "POST", "none", { email: "owner@example.test", password: "example" }, {
+      ...dependencies,
+      env,
+      fetcher: async () => { calls += 1; return response({}); },
+    });
+    assert.ok(result instanceof Response);
+    assert.equal(result.status, 503);
+  }
+  assert.equal(calls, 0);
+});
+
+test("HTTPS transport verification cannot authorize an insecure API origin", async () => {
+  let calls = 0;
+  const result = await callAdminApi(request("/api/admin/proxy", {}), "/v1/admin/orders", "GET", "session", undefined, {
+    ...dependencies,
+    env: {
+      ...dependencies.env,
+      ADMIN_API_ORIGIN: "http://api:4000",
+      ADMIN_API_PRIVATE_NETWORK_VERIFIED: "false",
+      ADMIN_API_HTTPS_TRANSPORT_VERIFIED: "true",
+    },
+    fetcher: async () => { calls += 1; return response({ data: [] }); },
+  });
+  assert.ok(result instanceof Response);
+  assert.equal(result.status, 503);
+  assert.equal(calls, 0);
+});
+
 test("trusted IPv6 identity is canonical before signature verification and pseudonymization", async () => {
   const canonicalIds: string[] = [];
   for (const [address, canonicalAddress] of [
