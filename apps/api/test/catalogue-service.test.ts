@@ -43,21 +43,26 @@ test("reserved variants reject identity and price changes while allowing only va
     (error: unknown) => typeof error === "object" && error !== null && "getStatus" in error && (error as {getStatus():number}).getStatus() === 409);
 });
 
-test("variant SKU uniqueness conflicts return an actionable owner error", async () => {
-  let call = 0;
-  const tx = { execute: async () => {
-    call += 1;
-    if (call === 1) return { rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
-    throw { code: "23505" };
-  } };
-  const database = { transaction: async <T>(callback: (transaction: typeof tx) => Promise<T>) => callback(tx) } as unknown as Database;
-  const catalogue = new CatalogueService(database);
-  await assert.rejects(
-    catalogue.adminVariantCreate("00000000-0000-4000-8000-000000000001", { sku: "LINEN-OLIVE-M", size: "M", color: "Olive", priceKobo: 1000 }),
-    (error: unknown) => {
-      if (typeof error !== "object" || error === null || !("getStatus" in error) || !("getResponse" in error)) return false;
-      const conflict = error as { getStatus(): number; getResponse(): unknown };
-      return conflict.getStatus() === 409 && JSON.stringify(conflict.getResponse()).includes("SKU already in use");
-    },
-  );
+test("variant unique constraints return distinct structured SKU and option conflicts", async () => {
+  for (const [constraint, code] of [
+    ["product_variants_sku_unique", "SKU_CONFLICT"],
+    ["product_variants_product_size_color_uq", "VARIANT_OPTIONS_CONFLICT"],
+  ]) {
+    let call = 0;
+    const tx = { execute: async () => {
+      call += 1;
+      if (call === 1) return { rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
+      throw { code: "23505", constraint };
+    } };
+    const database = { transaction: async <T>(callback: (transaction: typeof tx) => Promise<T>) => callback(tx) } as unknown as Database;
+    const catalogue = new CatalogueService(database);
+    await assert.rejects(
+      catalogue.adminVariantCreate("00000000-0000-4000-8000-000000000001", { sku: "LINEN-OLIVE-M", size: "M", color: "Olive", priceKobo: 1000 }),
+      (error: unknown) => {
+        if (typeof error !== "object" || error === null || !("getStatus" in error) || !("getResponse" in error)) return false;
+        const conflict = error as { getStatus(): number; getResponse(): unknown };
+        return conflict.getStatus() === 409 && JSON.stringify(conflict.getResponse()).includes(code);
+      },
+    );
+  }
 });

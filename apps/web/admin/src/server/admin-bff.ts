@@ -327,9 +327,21 @@ export async function callAdminApi(
     422: "Review the entered information and try again.",
     429: "Too many requests. Wait a moment and try again.",
   };
+  const variantWrite = /^\/v1\/admin\/catalog\/(?:products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i.test(path);
+  const variantConflictCode = upstream.status === 409 && variantWrite &&
+      (candidateCode === "SKU_CONFLICT" || candidateCode === "VARIANT_OPTIONS_CONFLICT")
+    ? candidateCode
+    : null;
+  const safeCode = candidateCode === "SKU_CONFLICT" || candidateCode === "VARIANT_OPTIONS_CONFLICT"
+    ? variantConflictCode ?? "OWNER_REQUEST_FAILED"
+    : candidateCode;
   const error: Record<string, unknown> = {
-    code: candidateCode,
-    message: safeMessages[upstream.status] ?? "The owner service is temporarily unavailable.",
+    code: safeCode,
+    message: variantConflictCode === "SKU_CONFLICT"
+      ? "That SKU is already in use. Enter a different SKU and try again."
+      : variantConflictCode === "VARIANT_OPTIONS_CONFLICT"
+        ? "A variant with this size and colour already exists for this product. Change the size or colour."
+        : safeMessages[upstream.status] ?? "The owner service is temporarily unavailable.",
   };
   if (path === "/v1/admin/settings/business" && candidateCode === "BUSINESS_SETTINGS_VERSION_CONFLICT" &&
       (errorRecord.currentVersion === null || Number.isSafeInteger(errorRecord.currentVersion) && Number(errorRecord.currentVersion) >= 1))

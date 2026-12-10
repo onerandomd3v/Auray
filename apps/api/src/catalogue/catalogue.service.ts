@@ -227,7 +227,7 @@ export class CatalogueService {
   async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
   async adminVariants(productId:string):Promise<Row[]> { await this.adminProduct(productId); return this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 order by v.sku`,[productId]); }
   async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
-  async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=await this.execute(tx,"select id from products where id=$1 for update",[productId]); if(!p.length) throw new NotFoundException(); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapWriteError(e,"SKU already in use. Choose a different SKU and try again.");} }
+  async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=await this.execute(tx,"select id from products where id=$1 for update",[productId]); if(!p.length) throw new NotFoundException(); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapVariantWriteError(e);} }
   async adminVariantUpdate(id:string,b:Row):Promise<Row> {
     requireUuid(id);
     try { return await this.db().transaction(async(tx)=>{
@@ -249,7 +249,16 @@ export class CatalogueService {
       if(stock) await this.execute(tx,"update variant_stock set on_hand=$2,updated_at=now() where variant_id=$1",[id,onHand]);
       else await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,$2,0)",[id,onHand]);
       return {...v,onHand};
-    }); } catch(e){return this.mapWriteError(e,"SKU already in use. Choose a different SKU and try again.");} }
+    }); } catch(e){return this.mapVariantWriteError(e);} }
+  private mapVariantWriteError(e:unknown):never {
+    if(postgresCode(e)==="23505") {
+      const constraint=postgresConstraint(e);
+      if(constraint==="product_variants_sku_unique") throw new ConflictException({code:"SKU_CONFLICT"});
+      if(constraint==="product_variants_product_size_color_uq") throw new ConflictException({code:"VARIANT_OPTIONS_CONFLICT"});
+      throw new ConflictException({code:"CATALOGUE_CONFLICT"});
+    }
+    return this.mapWriteError(e);
+  }
   private mapWriteError(e:unknown,uniqueConflictMessage="A catalogue value already exists."):never { const code=postgresCode(e); if(code==="23505") throw new ConflictException(uniqueConflictMessage); if(code==="23503"||code==="22P02") throw new BadRequestException(); if(e instanceof BadRequestException||e instanceof NotFoundException||e instanceof ConflictException) throw e; throw e; }
 }
 
@@ -280,6 +289,15 @@ function postgresCode(error:unknown):unknown {
   while(typeof current==="object"&&current!==null&&!visited.has(current)) {
     visited.add(current);
     if("code" in current&&typeof (current as {code?:unknown}).code==="string") return (current as {code:string}).code;
+    current=(current as {cause?:unknown}).cause;
+  }
+  return undefined;
+}
+function postgresConstraint(error:unknown):string|undefined {
+  const visited=new Set<object>(); let current:unknown=error;
+  while(typeof current==="object"&&current!==null&&!visited.has(current)) {
+    visited.add(current);
+    if("constraint" in current&&typeof (current as {constraint?:unknown}).constraint==="string") return (current as {constraint:string}).constraint;
     current=(current as {cause?:unknown}).cause;
   }
   return undefined;

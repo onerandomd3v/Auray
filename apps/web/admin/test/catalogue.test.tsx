@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AdminHomePage } from "../src/catalogue/admin-home";
-import { CatalogueError } from "../src/catalogue/errors";
+import { CatalogueError, userMessage } from "../src/catalogue/errors";
 import { attemptSave } from "../src/catalogue/form-save";
 import { koboToNgn, koboToNgnInput, ngnToKobo } from "../src/catalogue/money";
 import { mockCategories, mockProducts } from "../src/catalogue/mock-fixtures";
@@ -42,6 +42,11 @@ test("SKU suggestions normalize product, colour and size and resolve known colli
   assert.equal(suggestVariantSku("linen-set", "M", "Olive Green", ["LINEN-SET-OLIVE-GREEN-M"]), "LINEN-SET-OLIVE-GREEN-M-2");
   assert.notEqual(suggestVariantSku("linen-wrap", "M", "Olive Green", []), "LINEN-SET-OLIVE-GREEN-M");
   assert.ok(suggestVariantSku("x".repeat(180), "One size", "Écru", []).length <= 100);
+});
+
+test("structured variant conflicts show distinct actionable catalogue feedback", () => {
+  assert.equal(userMessage(new CatalogueError("SKU conflict", "SKU_CONFLICT", 409)), "That SKU is already in use. Enter a different SKU and try again.");
+  assert.equal(userMessage(new CatalogueError("Option conflict", "VARIANT_OPTIONS_CONFLICT", 409)), "A variant with this size and colour already exists for this product. Change the size or colour.");
 });
 
 test("NGN input converts to integer kobo and string responses format exactly", () => {
