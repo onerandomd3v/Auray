@@ -8,6 +8,7 @@ import { koboToNgn, koboToNgnInput, ngnToKobo } from "../src/catalogue/money";
 import { mockCategories, mockProducts } from "../src/catalogue/mock-fixtures";
 import { mockCatalogueAdapter } from "../src/catalogue/mock-adapter";
 import { validateCategory, validateProduct, validateVariant } from "../src/catalogue/validation";
+import { suggestVariantSku } from "../src/catalogue/sku";
 import { Feedback, LoadingState, EmptyState } from "../src/components/feedback";
 import { TextField } from "../src/components/form-field";
 import { getCatalogueAdapter, resolveCatalogueAdapter, unavailableCatalogueAdapter } from "../src/catalogue/adapter";
@@ -34,6 +35,13 @@ test("variant configuration validates SKU, size, colour and safe integer kobo", 
   assert.deepEqual(validateVariant({ sku: "SKU-1", size: "M", color: "Olive", priceKobo: 250050 }), {});
   assert.equal(validateVariant({ sku: "", size: "", color: "", priceKobo: -1 }).sku, "Enter a SKU up to 100 characters.");
   assert.equal(validateVariant({ sku: "SKU", size: "M", color: "Olive", priceKobo: Number.MAX_SAFE_INTEGER + 1 }).priceKobo, "Enter a non-negative NGN price with up to two decimal places.");
+});
+
+test("SKU suggestions normalize product, colour and size and resolve known collisions", () => {
+  assert.equal(suggestVariantSku("linen-set", "M", "Olive Green", []), "LINEN-SET-OLIVE-GREEN-M");
+  assert.equal(suggestVariantSku("linen-set", "M", "Olive Green", ["LINEN-SET-OLIVE-GREEN-M"]), "LINEN-SET-OLIVE-GREEN-M-2");
+  assert.notEqual(suggestVariantSku("linen-wrap", "M", "Olive Green", []), "LINEN-SET-OLIVE-GREEN-M");
+  assert.ok(suggestVariantSku("x".repeat(180), "One size", "Écru", []).length <= 100);
 });
 
 test("NGN input converts to integer kobo and string responses format exactly", () => {

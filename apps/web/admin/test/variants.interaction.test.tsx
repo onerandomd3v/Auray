@@ -12,6 +12,24 @@ function ManagedVariantRow({ adapter, initial = validVariant(), refreshInventory
   const [variant, setVariant] = useState(initial);
   return <VariantRow adapter={adapter} variant={variant} onSaved={setVariant} refreshInventory={refreshInventory} />;
 }
+
+test("new variant SKU follows size and colour until the owner overrides it", async () => {
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() { return [validVariant({ sku: "LINEN-SET-OLIVE-M" })]; },
+    async createVariant(_productId, input) { return validVariant({ ...input, priceKobo: String(input.priceKobo) }); },
+  };
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
+  await testing.screen.findByRole("button", { name: "Add variant" });
+  const sku = document.getElementById("new-variant-sku") as HTMLInputElement;
+  testing.fireEvent.change(document.getElementById("new-variant-color")!, { target: { value: "Olive" } });
+  testing.fireEvent.change(document.getElementById("new-variant-size")!, { target: { value: "M" } });
+  assert.equal(sku.value, "LINEN-SET-OLIVE-M-2");
+  testing.fireEvent.change(sku, { target: { value: "OWNER-CUSTOM-SKU" } });
+  testing.fireEvent.change(document.getElementById("new-variant-size")!, { target: { value: "L" } });
+  assert.equal(sku.value, "OWNER-CUSTOM-SKU");
+});
+
 test("invalid variant creation focuses its first error and preserves entered values on a failed save", async () => {
   const failedSave = deferred<ReturnType<typeof validVariant>>();
   let saveCalls = 0;
@@ -20,7 +38,7 @@ test("invalid variant creation focuses its first error and preserves entered val
     async listVariants() { return []; },
     async createVariant() { saveCalls += 1; return failedSave.promise; },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const addButton = await testing.screen.findByRole("button", { name: "Add variant" });
   const form = addButton.closest("form")!;
   testing.fireEvent.submit(form);
@@ -199,7 +217,7 @@ test("an older inventory refresh cannot replace a stock save completed while it 
       return validVariant({ ...second, onHand: input.onHand ?? second.onHand });
     },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   await testing.screen.findAllByLabelText("On hand quantity");
   const stocks = testing.screen.getAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "7" } });
@@ -243,7 +261,7 @@ test("a stale inventory refresh preserves newer variant metadata and stock", asy
       return latestEditable;
     },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
   const conflictForm = stockForms[0]!;
   const conflictStock = testing.within(conflictForm).getByLabelText("On hand quantity");
@@ -283,7 +301,7 @@ test("a late earlier inventory refresh cannot replace a newer refresh result", a
     },
     async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "6" } });
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save stock" })[0]!);

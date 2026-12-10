@@ -8,6 +8,8 @@ import { validateOnHand } from "./inventory-validation";
 import { validateVariant } from "./validation";
 import type { FieldErrors } from "./validation";
 import type { Variant, VariantInput } from "./types";
+import type { Product } from "./types";
+import { suggestVariantSku } from "./sku";
 import { Badge, Feedback, LoadingState } from "../components/feedback";
 import { TextField } from "../components/form-field";
 import { Button } from "../components/button";
@@ -16,12 +18,14 @@ import { SubmissionLock } from "./form-save";
 type VariantDraft = { sku: string; size: string; color: string; colorCode: string; price: string; isActive: boolean };
 const blankDraft = (): VariantDraft => ({ sku: "", size: "", color: "", colorCode: "", price: "", isActive: true });
 
-export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapter; productId: string }) {
+export function VariantsEditor({ adapter, product }: { adapter: CatalogueAdapter; product: Product }) {
+  const productId = product.id;
   const [variants, setVariants] = useState<Variant[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<VariantDraft>(blankDraft);
+  const skuManuallyEdited = useRef(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<keyof VariantInput>>({});
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
@@ -90,6 +94,7 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
       inventoryCollectionVersion.current += 1;
       setVariants((current) => [...current, saved].sort((a, b) => a.sku.localeCompare(b.sku)));
       setDraft(blankDraft());
+      skuManuallyEdited.current = false;
       setFieldErrors({});
       setNotice("Variant added. New variants start with no stock.");
     } catch (reason) { setSaveError(userMessage(reason)); }
@@ -107,9 +112,15 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
         <fieldset disabled={adding} className="contents">
         <h3 className="mt-0 mb-4 font-display text-title font-normal">Add a variant</h3>
         <div className="mb-5 grid grid-cols-3 gap-4 max-md:grid-cols-2 max-sm:grid-cols-1">
-          <TextField id="new-variant-sku" label="SKU" value={draft.sku} onChange={(event) => setDraft({ ...draft, sku: event.target.value })} error={fieldErrors.sku} required />
-          <TextField id="new-variant-size" label="Size" value={draft.size} onChange={(event) => setDraft({ ...draft, size: event.target.value })} error={fieldErrors.size} required />
-          <TextField id="new-variant-color" label="Colour" value={draft.color} onChange={(event) => setDraft({ ...draft, color: event.target.value })} error={fieldErrors.color} required />
+          <TextField id="new-variant-sku" label="SKU" value={draft.sku} onChange={(event) => { skuManuallyEdited.current = true; setDraft({ ...draft, sku: event.target.value }); }} error={fieldErrors.sku} required />
+          <TextField id="new-variant-size" label="Size" value={draft.size} onChange={(event) => {
+            const size = event.target.value;
+            setDraft((current) => ({ ...current, size, ...(!skuManuallyEdited.current && current.color ? { sku: suggestVariantSku(product.slug, size, current.color, variants.map((variant) => variant.sku)) } : {}) }));
+          }} error={fieldErrors.size} required />
+          <TextField id="new-variant-color" label="Colour" value={draft.color} onChange={(event) => {
+            const color = event.target.value;
+            setDraft((current) => ({ ...current, color, ...(!skuManuallyEdited.current && current.size ? { sku: suggestVariantSku(product.slug, current.size, color, variants.map((variant) => variant.sku)) } : {}) }));
+          }} error={fieldErrors.color} required />
           <TextField id="new-variant-color-code" label="Colour code" value={draft.colorCode} onChange={(event) => setDraft({ ...draft, colorCode: event.target.value })} error={fieldErrors.colorCode} placeholder="#AABBCC" hint="Optional. A label is still shown to customers." />
           <TextField id="new-variant-price" label="Price (NGN)" inputMode="decimal" value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} error={fieldErrors.priceKobo} required placeholder="0.00" />
         </div>
