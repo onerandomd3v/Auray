@@ -21,6 +21,7 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [adding, setAdding] = useState(false);
+  const [newVariantOpen, setNewVariantOpen] = useState(false);
   const [draft, setDraft] = useState<VariantDraft>(blankDraft);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors<keyof VariantInput>>({});
   const [saveError, setSaveError] = useState("");
@@ -38,7 +39,10 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
     setError(null);
     try {
       const result = await adapter.listVariants(productId);
-      if (currentRequest === requestId.current) setVariants(result);
+      if (currentRequest === requestId.current) {
+        setVariants(result);
+        if (result.length === 0) setNewVariantOpen(true);
+      }
     } catch (reason) {
       if (currentRequest === requestId.current) setError(reason);
     } finally { if (currentRequest === requestId.current) setLoading(false); }
@@ -91,7 +95,9 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
       setVariants((current) => [...current, saved].sort((a, b) => a.sku.localeCompare(b.sku)));
       setDraft(blankDraft());
       setFieldErrors({});
+      setNewVariantOpen(false);
       setNotice("Variant added. New variants start with no stock.");
+      requestAnimationFrame(() => document.getElementById("add-variant-trigger")?.focus());
     } catch (reason) { setSaveError(userMessage(reason)); }
     finally { addLock.current.release(); setAdding(false); }
   }
@@ -102,10 +108,22 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
     {saveError && <Feedback title="Variant could not be saved">{saveError}</Feedback>}
     {error !== null && <Feedback title="Variants could not be loaded" action={<Button type="button" variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
     {loading ? <LoadingState label="Loading variants" /> : !error && <>
-      {variants.length === 0 ? <p className="py-3 text-caption text-text-muted">No variants yet. Add the first size and colour option below.</p> : <div className="grid gap-5">{variants.map((variant) => <VariantRow key={variant.id} adapter={adapter} variant={variant} onSaved={saveRow} refreshInventory={refreshInventory} refreshUpdatesParent />)}</div>}
-      <form ref={addFormRef} className="mt-5 border-t border-border py-5" onSubmit={(event) => void addVariant(event)} noValidate>
+      {variants.length === 0 ? <p className="py-3 text-caption text-text-muted">No variants yet. Add the first size and colour option below.</p> : <section className="grid gap-3" aria-label="Saved variants">{variants.map((variant) => <VariantRow key={variant.id} adapter={adapter} variant={variant} onSaved={saveRow} refreshInventory={refreshInventory} refreshUpdatesParent />)}</section>}
+      <div className="mt-5 border-t border-border py-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 id="new-variant-heading" className="m-0 font-display text-title font-normal">{variants.length === 0 ? "Add a variant" : "Add another variant"}</h3>
+          {newVariantOpen
+            ? <Button variant="quiet" type="button" disabled={adding} onClick={() => {
+              setNewVariantOpen(false);
+              requestAnimationFrame(() => document.getElementById("add-variant-trigger")?.focus());
+            }}>Cancel</Button>
+            : <Button id="add-variant-trigger" type="button" onClick={() => {
+              setNewVariantOpen(true);
+              requestAnimationFrame(() => document.getElementById("new-variant-sku")?.focus());
+            }}>Add variant</Button>}
+        </div>
+      {newVariantOpen && <form ref={addFormRef} onSubmit={(event) => void addVariant(event)} noValidate aria-labelledby="new-variant-heading">
         <fieldset disabled={adding} className="contents">
-        <h3 className="mt-0 mb-4 font-display text-title font-normal">Add a variant</h3>
         <div className="mb-5 grid grid-cols-3 gap-4 max-md:grid-cols-2 max-sm:grid-cols-1">
           <TextField id="new-variant-sku" label="SKU" value={draft.sku} onChange={(event) => setDraft({ ...draft, sku: event.target.value })} error={fieldErrors.sku} required />
           <TextField id="new-variant-size" label="Size" value={draft.size} onChange={(event) => setDraft({ ...draft, size: event.target.value })} error={fieldErrors.size} required />
@@ -115,7 +133,8 @@ export function VariantsEditor({ adapter, productId }: { adapter: CatalogueAdapt
         </div>
         <Button type="submit" disabled={adding}>{adding ? "Adding…" : "Add variant"}</Button>
         </fieldset>
-      </form>
+      </form>}
+      </div>
     </>}
   </section>;
 }
@@ -132,6 +151,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
   const [stockNotice, setStockNotice] = useState("");
   const [savingStock, setSavingStock] = useState(false);
   const [refreshingStock, setRefreshingStock] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const rowLock = useRef(new SubmissionLock());
   const formRef = useRef<HTMLFormElement>(null);
   const onHandRef = useRef(variant.onHand);
@@ -218,7 +238,22 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
 
   const stockDirty = stockDraft !== String(variant.onHand);
 
-  return <article className="border-t border-border py-5">
+  const priceSummary = koboToNgnInput(variant.priceKobo);
+
+  return <article className="min-w-0 border border-border bg-surface-raised">
+      <button id={`variant-trigger-${variant.id}`} type="button" aria-expanded={expanded} aria-controls={`variant-panel-${variant.id}`} onClick={() => setExpanded((current) => !current)} className="flex min-h-14 w-full cursor-pointer flex-wrap items-center gap-x-4 gap-y-2 bg-transparent p-4 text-left text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+        <span aria-hidden="true" className={`inline-flex h-6 w-6 shrink-0 items-center justify-center border border-border-strong text-small transition-transform ${expanded ? "rotate-180" : ""}`}>⌄</span>
+        <span className="grid min-w-0 flex-1 grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3 lg:grid-cols-6">
+          <span className="min-w-0 break-words"><span className="sr-only">SKU: </span><strong>{variant.sku}</strong></span>
+          <span className="min-w-0 break-words text-small">Size: {variant.size}</span>
+          <span className="min-w-0 break-words text-small">Colour: {variant.color}</span>
+          <span className="min-w-0 break-words text-small">Price: NGN {priceSummary}</span>
+          <span className="min-w-0 break-words text-small">Stock: {variant.onHand}</span>
+          <span className="min-w-0"><Badge tone={variant.isActive ? "success" : "neutral"}>{variant.isActive ? "Active" : "Inactive"}</Badge></span>
+        </span>
+        <span className="sr-only">Edit variant {variant.sku} and manage stock</span>
+      </button>
+      {expanded && <div id={`variant-panel-${variant.id}`} role="region" aria-labelledby={`variant-trigger-${variant.id}`} className="border-t border-border p-4">
     <form ref={formRef} onSubmit={(event) => void save(event)} noValidate aria-label={`Edit variant ${variant.sku}`}>
     <fieldset disabled={saving || savingStock || refreshingStock} className="contents">
     <div className="mb-4 flex items-center justify-between"><div><p className="m-0 eyebrow text-text-muted">Variant</p><strong className="text-small font-normal">{variant.sku}</strong></div><Badge tone={draft.isActive ? "success" : "neutral"}>{draft.isActive ? "Active" : "Inactive"}</Badge></div>
@@ -264,5 +299,6 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
     </section>
     </form>
     {error && <Feedback title="Variant was not saved">{error}</Feedback>}
+      </div>}
   </article>;
 }

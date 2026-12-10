@@ -8,10 +8,115 @@ import { deferred, testing, validProduct, validVariant } from "./interaction-tes
 import { CatalogueError } from "../src/catalogue/errors";
 import { validateOnHand } from "../src/catalogue/inventory-validation";
 
+function expandVariantRows() {
+  for (const trigger of document.querySelectorAll("[id^='variant-trigger-']")) testing.fireEvent.click(trigger);
+}
+
+async function findVariantSummary(sku: string) {
+  return testing.screen.findByRole("button", { name: new RegExp(sku) });
+}
+
 function ManagedVariantRow({ adapter, initial = validVariant(), refreshInventory }: { adapter: CatalogueAdapter; initial?: ReturnType<typeof validVariant>; refreshInventory?: () => Promise<ReturnType<typeof validVariant>[] | undefined> }) {
   const [variant, setVariant] = useState(initial);
   return <VariantRow adapter={adapter} variant={variant} onSaved={setVariant} refreshInventory={refreshInventory} />;
 }
+
+test("variant management labels and first-variant form reflect the saved variant count", async () => {
+  const emptyAdapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return []; } };
+  testing.render(<VariantsEditor adapter={emptyAdapter} productId={validProduct().id} />);
+  assert.ok(await testing.screen.findByRole("heading", { name: "Add a variant" }));
+  assert.ok(testing.screen.getByLabelText(/^SKU/));
+  assert.ok(testing.screen.getByRole("button", { name: "Cancel" }));
+});
+
+test("one or more saved variants use the contextual add-another heading and compact summaries", async () => {
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() {
+      return [
+        validVariant({ id: "variant-one", sku: "LINEN-M", size: "M", color: "Olive", priceKobo: "1250000", onHand: 8 }),
+        validVariant({ id: "variant-two", sku: "LINEN-L", size: "L", color: "Olive", priceKobo: "1300000", onHand: 3, isActive: false }),
+      ];
+    },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  await testing.screen.findByRole("heading", { name: "Add another variant" });
+  const summaries = document.querySelectorAll("[id^='variant-trigger-']");
+  assert.equal(summaries.length, 2);
+  assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
+  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
+  assert.ok(testing.screen.getByText("Size: M"));
+  assert.equal(testing.screen.getAllByText("Colour: Olive").length, 2);
+  assert.ok(testing.screen.getByText("Price: NGN 12500"));
+  assert.ok(testing.screen.getByText("Stock: 8"));
+  assert.ok(testing.screen.getByText("Inactive"));
+});
+
+test("saved variants start collapsed and their native disclosure can be expanded and collapsed", async () => {
+  const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return [validVariant()]; } };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  const summary = await findVariantSummary("LINEN-M");
+  const panelId = summary.getAttribute("aria-controls")!;
+  assert.equal(summary.getAttribute("aria-expanded"), "false");
+  assert.equal(summary.tabIndex, 0, "disclosure button is keyboard focusable");
+  assert.equal(testing.screen.queryByRole("form", { name: "Edit variant LINEN-M" }), null);
+
+  testing.fireEvent.click(summary);
+  assert.equal(summary.getAttribute("aria-expanded"), "true");
+  assert.equal(document.getElementById(panelId)?.getAttribute("role"), "region");
+  assert.ok(testing.screen.getByRole("form", { name: "Edit variant LINEN-M" }));
+  testing.fireEvent.click(summary);
+  assert.equal(summary.getAttribute("aria-expanded"), "false");
+  assert.equal(testing.screen.queryByRole("form", { name: "Edit variant LINEN-M" }), null);
+});
+
+test("expanded saved variant edits and saves through the existing adapter contract", async () => {
+  const calls: unknown[] = [];
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() { return [validVariant()]; },
+    async updateVariant(id, input) { calls.push([id, input]); return validVariant({ sku: input.sku ?? "LINEN-M", size: input.size ?? "M" }); },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.fireEvent.click(await findVariantSummary("LINEN-M"));
+  const form = testing.screen.getByRole("form", { name: "Edit variant LINEN-M" });
+  testing.fireEvent.change(testing.within(form).getByLabelText(/^Size/), { target: { value: "L" } });
+  testing.fireEvent.submit(form);
+  await testing.screen.findByText("Saved");
+  assert.deepEqual(calls, [[validVariant().id, { sku: "LINEN-M", size: "L", color: "Olive", colorCode: null, priceKobo: 1250000, isActive: true }]]);
+});
+
+test("new variant form can be cancelled and reopened without losing its draft, then submitted", async () => {
+  const existing = validVariant({ id: "existing", sku: "EXISTING" });
+  let created: ReturnType<typeof validVariant> | undefined;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() { return [existing]; },
+    async createVariant(_productId, input) { created = validVariant({ id: "created", ...input, priceKobo: String(input.priceKobo), onHand: 0 }); return created; },
+  };
+  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
+  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
+  const addForm = testing.screen.getByRole("form", { name: "Add another variant" });
+  const sku = testing.within(addForm).getByLabelText(/^SKU/) as HTMLInputElement;
+  testing.fireEvent.change(sku, { target: { value: "NEW-SKU" } });
+  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Size/), { target: { value: "S" } });
+  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Colour \*/), { target: { value: "Blue" } });
+  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Price \(NGN\)/), { target: { value: "30.25" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
+  assert.equal(testing.screen.queryByRole("form", { name: "Add another variant" }), null);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Add variant" }));
+  const reopenedForm = testing.screen.getByRole("form", { name: "Add another variant" });
+  assert.equal((testing.within(reopenedForm).getByLabelText(/^SKU/) as HTMLInputElement).value, "NEW-SKU");
+  assert.equal((testing.within(reopenedForm).getByLabelText(/^Price \(NGN\)/) as HTMLInputElement).value, "30.25");
+  testing.fireEvent.submit(reopenedForm);
+  await testing.screen.findByText("Variant added. New variants start with no stock.");
+  assert.deepEqual(created && { sku: created.sku, size: created.size, color: created.color, priceKobo: created.priceKobo }, { sku: "NEW-SKU", size: "S", color: "Blue", priceKobo: "3025" });
+  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
+  assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
+  assert.ok(await findVariantSummary("NEW-SKU"));
+});
+
 test("invalid variant creation focuses its first error and preserves entered values on a failed save", async () => {
   const failedSave = deferred<ReturnType<typeof validVariant>>();
   let saveCalls = 0;
@@ -55,6 +160,7 @@ test("invalid variant editing focuses the first invalid field and associates its
     async updateVariant() { saveCalls += 1; return failedSave.promise; },
   };
   testing.render(<VariantRow adapter={adapter} variant={validVariant()} onSaved={() => undefined} />);
+  expandVariantRows();
   const form = testing.screen.getByRole("form", { name: "Edit variant LINEN-M" });
   const sku = testing.screen.getByLabelText(/^SKU/) as HTMLInputElement;
   testing.fireEvent.change(sku, { target: { value: "" } });
@@ -98,6 +204,7 @@ test("stock saves send only onHand, update the authoritative count, and can be c
     },
   };
   testing.render(<ManagedVariantRow adapter={adapter} initial={validVariant({ onHand: 7 })} />);
+  expandVariantRows();
   const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
   testing.fireEvent.change(stock, { target: { value: "12" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save stock" }));
@@ -121,6 +228,7 @@ test("stock Enter submits only the stock form and cannot invoke the metadata sav
     },
   };
   testing.render(<VariantRow adapter={adapter} variant={validVariant({ onHand: 7 })} onSaved={() => undefined} />);
+  expandVariantRows();
   const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
   testing.fireEvent.change(stock, { target: { value: "9" } });
   const stockForm = testing.screen.getByRole("form", { name: `Stock quantity for ${validVariant().sku}` });
@@ -142,6 +250,7 @@ test("metadata and stock mutations for one variant cannot overlap", async () => 
     },
   };
   testing.render(<VariantRow adapter={adapter} variant={validVariant({ onHand: 7 })} onSaved={() => undefined} />);
+  expandVariantRows();
   const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
   testing.fireEvent.change(stock, { target: { value: "12" } });
   const metadataForm = testing.screen.getByRole("form", { name: `Edit variant ${validVariant().sku}` });
@@ -172,6 +281,7 @@ test("stock conflict refreshes authoritative inventory and retains the attempted
     initial={validVariant({ onHand: 8 })}
     refreshInventory={async () => { refreshes += 1; return [validVariant({ onHand: 5 })]; }}
   />);
+  expandVariantRows();
   const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
   testing.fireEvent.change(stock, { target: { value: "4" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save stock" }));
@@ -200,6 +310,8 @@ test("an older inventory refresh cannot replace a stock save completed while it 
     },
   };
   testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  await testing.screen.findByText("CONFLICT", { selector: "strong" });
+  expandVariantRows();
   await testing.screen.findAllByLabelText("On hand quantity");
   const stocks = testing.screen.getAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "7" } });
@@ -244,6 +356,8 @@ test("a stale inventory refresh preserves newer variant metadata and stock", asy
     },
   };
   testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  await testing.screen.findByText("CONFLICT-METADATA", { selector: "strong" });
+  expandVariantRows();
   const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
   const conflictForm = stockForms[0]!;
   const conflictStock = testing.within(conflictForm).getByLabelText("On hand quantity");
@@ -284,6 +398,8 @@ test("a late earlier inventory refresh cannot replace a newer refresh result", a
     async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
   };
   testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  await testing.screen.findByText("REFRESH-FIRST", { selector: "strong" });
+  expandVariantRows();
   const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "6" } });
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save stock" })[0]!);
@@ -311,6 +427,7 @@ test("failed stock save preserves its draft and prevents duplicate submissions",
     async updateVariant() { calls += 1; return pending.promise; },
   };
   testing.render(<ManagedVariantRow adapter={adapter} />);
+  expandVariantRows();
   const stock = testing.screen.getByLabelText("On hand quantity") as HTMLInputElement;
   testing.fireEvent.change(stock, { target: { value: "19" } });
   const save = testing.screen.getByRole("button", { name: "Save stock" });
