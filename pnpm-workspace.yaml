@@ -4,4 +4,5 @@ packages:
   - 'packages/*'
 
 overrides:
+  '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
   '@typescript-eslint/typescript-estree@8.46.0>minimatch': 11.0.1
