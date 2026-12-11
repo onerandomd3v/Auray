@@ -8,6 +8,7 @@ export const adminCookieNames = {
   csrf: "__Host-auray-admin-csrf",
 } as const;
 export const ADMIN_SESSION_IDLE_TIMEOUT_SECONDS = 12 * 60 * 60;
+export const ADMIN_API_REQUEST_TIMEOUT_MS = 20_000;
 
 export type AdminCredentialKind = "none" | "challenge" | "session" | "recovery";
 export type AdminBffDependencies = Readonly<{
@@ -305,7 +306,7 @@ export async function callAdminApi(
       body: method === "GET" || method === "DELETE" ? undefined : multipart ? body as FormData : JSON.stringify(body ?? {}),
       cache: "no-store",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(ADMIN_API_REQUEST_TIMEOUT_MS),
     });
   } catch {
     return adminError(503, "ADMIN_SERVICE_UNAVAILABLE", "The owner service is temporarily unavailable.");
@@ -313,7 +314,11 @@ export async function callAdminApi(
 
   let payload: unknown;
   try { payload = await upstream.json(); }
-  catch { payload = null; }
+  catch {
+    if (upstream.status >= 200 && upstream.status < 300)
+      return adminError(503, "ADMIN_SERVICE_UNAVAILABLE", "The owner service is temporarily unavailable.");
+    payload = null;
+  }
   if (upstream.status >= 200 && upstream.status < 300) return { status: upstream.status, payload };
   const bodyRecord = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
   const errorRecord = typeof bodyRecord.error === "object" && bodyRecord.error !== null ? bodyRecord.error as Record<string, unknown> : bodyRecord;

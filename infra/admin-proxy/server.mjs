@@ -89,7 +89,7 @@ export function createAdminProxy({
       outgoing.writeHead(response.statusCode ?? 502, response.headers);
       response.pipe(outgoing);
     });
-    upstream.setTimeout(15_000, () => upstream.destroy(new Error("Admin upstream timeout")));
+    upstream.setTimeout(25_000, () => upstream.destroy(new Error("Admin upstream timeout")));
     upstream.on("error", () => {
       if (!outgoing.headersSent) outgoing.writeHead(503, { "cache-control": "no-store" });
       outgoing.end();
