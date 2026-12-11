@@ -157,7 +157,10 @@ test("credential proof failures preserve browser cookies while expired sessions 
     currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase",
   }, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "SESSION_EXPIRED" } }, 401) });
   assert.equal(expiredSession.status, 401);
-  assert.match(expiredSession.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.session}=`), "an expired API session still clears the browser cookie");
+  const deletedSessionCookie = expiredSession.headers.getSetCookie().find((cookie) => cookie.startsWith(`${adminCookieNames.session}=`));
+  assert.ok(deletedSessionCookie, "an expired API session still clears the browser cookie");
+  assert.match(deletedSessionCookie, new RegExp(`^${adminCookieNames.session}=;`), "the deleted session cookie has an empty value");
+  assert.match(deletedSessionCookie, /(?:^|;)\s*Max-Age=0(?:;|$)/i, "the deleted session cookie expires immediately");
 });
 
 test("business settings BFF forwards owner updates with session and CSRF credentials", async () => {

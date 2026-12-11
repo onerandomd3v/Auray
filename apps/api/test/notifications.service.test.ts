@@ -146,8 +146,8 @@ test("account security challenge mail is resolved from an active challenge and k
   assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
   assert.equal(sentMessage?.to, "owner@example.test");
   assert.match(sentMessage?.html ?? "", /#token=secret-token/);
-  assert.ok(queries.some((sql) => sql.includes("status in ('processing','cancelled')")),
-    "accepted provider sends retain tracking if challenge revocation races the completion update");
+  assert.ok(queries.some((sql) => sql.includes("where id=$1 and status='processing' and attempt_count=$3")),
+    "normal completion retains the dispatch attempt fence");
 });
 
 test("outbox worker cancels stale account security challenge mail without sending it", async () => {
@@ -165,6 +165,7 @@ test("outbox worker cancels stale account security challenge mail without sendin
 
 test("challenge revocation during SendByte delivery keeps cancellation, provider tracking and webhook matching", async () => {
   let status: "processing" | "cancelled" | "sent" = "processing";
+  let attemptCount = 4;
   let providerMessageId: string | null = null;
   let sends = 0;
   let acceptedEvent = false;
@@ -191,14 +192,27 @@ test("challenge revocation during SendByte delivery keeps cancellation, provider
     query: async (statement: string, values?: unknown[]) => {
       sql.push(statement);
       if (statement.includes("with candidates")) {
-        if (status === "cancelled" || status === "sent") return { rows: [] };
+        const claimPredicate = statement.match(/where available_at[\s\S]*?order by available_at/)?.[0] ?? "";
+        const claimStatuses = [...claimPredicate.matchAll(/status\s*=\s*'([^']+)'/g)].map((match) => match[1]);
+        assert.deepEqual(claimStatuses, ["pending", "processing"], "the database claim predicate includes only pending and expired processing rows");
+        const claimCanSelectCancelled = claimStatuses.includes("cancelled");
+        if ((status === "cancelled" && !claimCanSelectCancelled) || status === "sent") return { rows: [] };
         status = "processing";
+        attemptCount += 1;
         return { rows: [row] };
       }
-      if (statement.includes("set status=case when status='cancelled'")) {
+      if (statement.includes("set status='sent'")) {
         assert.deepEqual(values, [row.id, "provider-accepted-message", row.attempt]);
-        if (status === "processing" || status === "cancelled") {
-          status = status === "cancelled" ? "cancelled" : "sent";
+        if (status === "processing" && attemptCount === row.attempt) {
+          status = "sent";
+          providerMessageId = String(values?.[1]);
+          return { rowCount: 1, rows: [] };
+        }
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.includes("where id=$1 and status='cancelled' and provider_message_id is null")) {
+        assert.deepEqual(values, [row.id, "provider-accepted-message"]);
+        if (status === "cancelled" && providerMessageId === null) {
           providerMessageId = String(values?.[1]);
           return { rowCount: 1, rows: [] };
         }
@@ -212,17 +226,20 @@ test("challenge revocation during SendByte delivery keeps cancellation, provider
   const service = new NotificationsService(pool, sender, auth);
   const inFlight = service.dispatch(1);
   await enteredGate;
-  status = "cancelled"; // Challenge revocation races after resolution, while SendByte is accepting the message.
+  attemptCount += 1; // A later worker reclaimed the lease before challenge revocation.
+  status = "cancelled"; // Challenge revocation races while the older SendByte send is still in flight.
   releaseProvider();
 
   assert.deepEqual(await inFlight, { sent: 1, retried: 0, failed: 0, requeued: 0 });
   assert.equal(status, "cancelled", "provider acceptance does not reactivate a revoked challenge row");
   assert.equal(providerMessageId, "provider-accepted-message", "provider message ID remains available for delivery tracking");
-  assert.match(sql.at(-1)!, /status in \('processing','cancelled'\) and attempt_count=\$3/);
-  assert.match(sql.at(-1)!, /case when status='cancelled' then 'cancelled' else 'sent' end/);
+  assert.match(sql.at(-2)!, /status='processing' and attempt_count=\$3/);
+  assert.match(sql.at(-1)!, /where id=\$1 and status='cancelled' and provider_message_id is null/);
   assert.deepEqual(await service.recordDelivery({ eventId: "sendbyte-event-1", providerMessageId, status: "delivered", retryable: false }), { duplicate: false, matched: true });
   assert.deepEqual(await service.recordDelivery({ eventId: "sendbyte-event-1", providerMessageId, status: "delivered", retryable: false }), { duplicate: true, matched: true });
+  const attemptsBeforeCancelledDispatch = attemptCount;
   assert.deepEqual(await service.dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(attemptCount, attemptsBeforeCancelledDispatch, "the real claim predicate leaves a cancelled row's dispatch attempt unchanged");
   assert.equal(sends, 1, "a cancelled challenge email is never dispatched again");
 });
 

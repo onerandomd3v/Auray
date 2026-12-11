@@ -1101,23 +1101,39 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await pool.query("delete from admin_auth_rate_limits");
         const limitedClient = randomBytes(32).toString("base64url");
         const anotherClient = randomBytes(32).toString("base64url");
-        const assertAdmitted = async (client: string) => {
-          try {
-            await attempt(postRequest(undefined, "https://admin.example.invalid", client));
-          } catch (error) {
-            assert.notEqual(typeof error === "object" && error !== null && "getStatus" in error ? (error as { getStatus(): number }).getStatus() : undefined, 429,
-              `${clientKey} charges shared capacity only after admitting the client`);
-          }
-        };
-        for (let index = 0; index < 5; index += 1) await assertAdmitted(limitedClient);
-        await assert.rejects(attempt(postRequest(undefined, "https://admin.example.invalid", limitedClient)), (error: unknown) =>
-          typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 429);
         const sharedHash = createHash("sha256").update(sharedKey).digest("hex");
-        assert.equal(Number((await pool.query("select attempt_count from admin_auth_rate_limits where bucket_hash=$1 order by window_started_at desc limit 1", [sharedHash])).rows[0]!.attempt_count), 5,
-          `${clientKey} local rejection does not consume shared capacity`);
-        await assertAdmitted(anotherClient);
-        assert.equal(Number((await pool.query("select attempt_count from admin_auth_rate_limits where bucket_hash=$1 order by window_started_at desc limit 1", [sharedHash])).rows[0]!.attempt_count), 6,
+        const currentWindow = async () => (await pool.query<{ started: Date }>(
+          "select to_timestamp(floor(extract(epoch from clock_timestamp()) / 900) * 900) as started")).rows[0]!.started;
+        let stableWindow = false;
+        for (let retry = 0; retry < 3 && !stableWindow; retry += 1) {
+          await pool.query("delete from admin_auth_rate_limits");
+          const started = await currentWindow();
+          const rejected: boolean[] = [];
+          let crossedWindow = false;
+          const run = async (client: string) => {
+            if ((await currentWindow()).getTime() !== started.getTime()) { crossedWindow = true; return; }
+            try { await attempt(postRequest(undefined, "https://admin.example.invalid", client)); rejected.push(false); }
+            catch (error) {
+              rejected.push(typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 429);
+            }
+            if ((await currentWindow()).getTime() !== started.getTime()) crossedWindow = true;
+          };
+          for (let index = 0; index < 5 && !crossedWindow; index += 1) await run(limitedClient);
+          if (!crossedWindow) await run(limitedClient);
+          const localCapacity = Number((await pool.query(
+            "select attempt_count from admin_auth_rate_limits where bucket_hash=$1 and window_started_at=$2", [sharedHash, started])).rows[0]?.attempt_count ?? 0);
+          if (!crossedWindow) await run(anotherClient);
+          crossedWindow ||= (await currentWindow()).getTime() !== started.getTime();
+          if (crossedWindow) continue;
+          stableWindow = true;
+          assert.deepEqual(rejected, [false, false, false, false, false, true, false],
+            `${clientKey} applies local and shared limits within one 15-minute window`);
+          assert.equal(localCapacity, 5, `${clientKey} local rejection does not consume shared capacity`);
+          assert.equal(Number((await pool.query(
+            "select attempt_count from admin_auth_rate_limits where bucket_hash=$1 and window_started_at=$2", [sharedHash, started])).rows[0]!.attempt_count), 6,
           `${clientKey} still charges shared capacity to admitted requests from independent clients`);
+        }
+        assert.ok(stableWindow, `${clientKey} rate-limit fixture did not cross a 15-minute database window`);
       };
       await checkRecoveryRateOrder("password reset request", "password-reset-request-capacity|1", (request) => auth.requestPasswordReset("unknown@example.invalid", request));
       await checkRecoveryRateOrder("password reset proof", "password-reset-proof-capacity|1", (request) =>
@@ -1152,9 +1168,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const firstToken = /#token=([A-Za-z0-9_-]{43})/.exec(firstEmail.html)![1]!;
       assert.equal((await pool.query("select payload from email_outbox where event_type='admin.account_security.password_reset_requested' order by created_at desc limit 1")).rows[0]!.payload.challengeId, firstChallenge.id,
         "transactional outbox stores only a challenge identifier, never its bearer token");
-      await pool.query("update admin_account_security_challenges set expires_at=clock_timestamp()+interval '750 milliseconds' where id=$1", [firstChallenge.id]);
+      const passwordHashBeforeExpiryRace = (await pool.query("select password_hash from admin_users where id=1")).rows[0]!.password_hash;
       await pool.query(`create or replace function expire_reset_challenge_on_attempt() returns trigger language plpgsql as $$
-        begin if new.id='${firstChallenge.id}' and new.attempts=old.attempts+1 then perform pg_sleep(1); end if; return new; end; $$`);
+        begin if new.id='${firstChallenge.id}' and new.attempts=old.attempts+1 then new.expires_at := old.created_at + interval '1 millisecond'; end if; return new; end; $$`);
       await pool.query("create trigger expire_reset_challenge_on_attempt before update of attempts on admin_account_security_challenges for each row execute function expire_reset_challenge_on_attempt()");
       try {
         await assert.rejects(auth.completePasswordReset(firstToken, "recovery_code", rotated.recoveryCodes[1]!, "recovered password phrase", postRequest()), /Unauthorized/,
@@ -1165,6 +1181,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       }
       assert.equal(Number((await pool.query("select count(*)::int as count from admin_recovery_codes where code_hash=$1 and used_at is null", [createHash("sha256").update(rotated.recoveryCodes[1]!).digest("hex")])).rows[0]!.count), 1,
         "expiry at consumption rolls back recovery-code use");
+      assert.equal((await pool.query("select password_hash from admin_users where id=1")).rows[0]!.password_hash, passwordHashBeforeExpiryRace,
+        "expiry at consumption rolls back the credential change");
       assert.equal((await pool.query("select consumed_at from admin_account_security_challenges where id=$1", [firstChallenge.id])).rows[0]!.consumed_at, null,
         "expiry at consumption rolls back the challenge attempt and consumption");
       await pool.query("update admin_account_security_challenges set expires_at=clock_timestamp()+interval '1 hour' where id=$1", [firstChallenge.id]);
@@ -1248,9 +1266,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const emailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
       const verificationEmail = await auth.resolveAccountSecurityEmail(emailChallenge.id);
       const verifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(verificationEmail!.html)![1]!;
-      await pool.query("update admin_account_security_challenges set expires_at=clock_timestamp()+interval '750 milliseconds' where id=$1", [emailChallenge.id]);
       await pool.query(`create or replace function expire_email_challenge_on_attempt() returns trigger language plpgsql as $$
-        begin if new.id='${emailChallenge.id}' and new.attempts=old.attempts+1 then perform pg_sleep(1); end if; return new; end; $$`);
+        begin if new.id='${emailChallenge.id}' and new.attempts=old.attempts+1 then new.expires_at := old.created_at + interval '1 millisecond'; end if; return new; end; $$`);
       await pool.query("create trigger expire_email_challenge_on_attempt before update of attempts on admin_account_security_challenges for each row execute function expire_email_challenge_on_attempt()");
       try {
         await assert.rejects(auth.verifyEmailChange(verifyToken, postRequest()), /Unauthorized/,
