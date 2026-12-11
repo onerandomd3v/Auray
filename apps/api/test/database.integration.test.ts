@@ -1166,6 +1166,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.ok(firstEmail);
       assert.match(firstEmail.html, /#token=[A-Za-z0-9_-]{43}/, "bearer token is carried in the URL fragment");
       const firstToken = /#token=([A-Za-z0-9_-]{43})/.exec(firstEmail.html)![1]!;
+      assert.equal((await pool.query<{ valid: boolean }>("select expires_at > clock_timestamp() as valid from admin_account_security_challenges where id=$1", [firstChallenge.id])).rows[0]!.valid, true,
+        "the reset challenge is valid immediately before the consumption attempt");
       assert.equal((await pool.query("select payload from email_outbox where event_type='admin.account_security.password_reset_requested' order by created_at desc limit 1")).rows[0]!.payload.challengeId, firstChallenge.id,
         "transactional outbox stores only a challenge identifier, never its bearer token");
       const passwordHashBeforeExpiryRace = (await pool.query("select password_hash from admin_users where id=1")).rows[0]!.password_hash;
@@ -1266,6 +1268,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const emailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
       const verificationEmail = await auth.resolveAccountSecurityEmail(emailChallenge.id);
       const verifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(verificationEmail!.html)![1]!;
+      assert.equal((await pool.query<{ valid: boolean }>("select expires_at > clock_timestamp() as valid from admin_account_security_challenges where id=$1", [emailChallenge.id])).rows[0]!.valid, true,
+        "the email-verification challenge is valid immediately before the consumption attempt");
       await pool.query(`create or replace function expire_email_challenge_on_attempt() returns trigger language plpgsql as $$
         begin if new.id='${emailChallenge.id}' and new.attempts=old.attempts+1 then new.expires_at := old.created_at + interval '1 millisecond'; end if; return new; end; $$`);
       await pool.query("create trigger expire_email_challenge_on_attempt before update of attempts on admin_account_security_challenges for each row execute function expire_email_challenge_on_attempt()");
