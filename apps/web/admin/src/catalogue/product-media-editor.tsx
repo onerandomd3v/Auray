@@ -1,15 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { PointerEvent } from "react";
 import { ArrowDown, ArrowUp, ImagePlus, LoaderCircle, RotateCcw, Trash2 } from "lucide-react";
 import Image from "next/image";
 import type { CatalogueAdapter } from "./adapter";
+import { cropProductImage, productImageCropOffsetLimits } from "./crop-product-image";
 import { CatalogueError, userMessage } from "./errors";
 import { validateProductImage } from "./media-validation";
 import { SubmissionLock } from "./form-save";
 import type { ProductMedia } from "./types";
 import { Button, IconButton } from "../components/button";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
+import { Dialog } from "../components/dialog";
 import { Feedback, LoadingState } from "../components/feedback";
 
 type UploadDraft = {
@@ -24,6 +27,8 @@ type UploadDraft = {
   recoveryMediaIds: string[];
 };
 
+type CropSource = { id: number; file: File; previewUrl: string };
+
 const maximumAltTextLength = 500;
 
 function mediaMessage(error: unknown): string {
@@ -33,12 +38,26 @@ function mediaMessage(error: unknown): string {
   return userMessage(error);
 }
 
-export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: CatalogueAdapter; productId: string; isMock: boolean }) {
+export function ProductMediaEditor({ adapter, productId, isMock, processImage = cropProductImage }: {
+  adapter: CatalogueAdapter;
+  productId: string;
+  isMock: boolean;
+  processImage?: typeof cropProductImage;
+}) {
   const [media, setMedia] = useState<ProductMedia[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [selectionErrors, setSelectionErrors] = useState<string[]>([]);
   const [uploads, setUploads] = useState<UploadDraft[]>([]);
+  const [cropQueue, setCropQueue] = useState<CropSource[]>([]);
+  const [cropAltText, setCropAltText] = useState("");
+  const [cropAltError, setCropAltError] = useState("");
+  const [cropError, setCropError] = useState("");
+  const [cropZoom, setCropZoom] = useState(1);
+  const [cropX, setCropX] = useState(0);
+  const [cropY, setCropY] = useState(0);
+  const [cropImageSize, setCropImageSize] = useState<{ width: number; height: number } | null>(null);
+  const [cropBusy, setCropBusy] = useState(false);
   const [altDrafts, setAltDrafts] = useState<Record<string, string>>({});
   const [altErrors, setAltErrors] = useState<Record<string, string>>({});
   const [mediaError, setMediaError] = useState("");
@@ -50,13 +69,17 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const cropPreviewRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
   const mutationVersion = useRef(0);
   const nextUploadId = useRef(0);
   const uploadLock = useRef(new SubmissionLock());
   const altLock = useRef(new SubmissionLock());
   const galleryLock = useRef(new SubmissionLock());
+  const cropLock = useRef(false);
+  const cropDrag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
   const previewUrls = useRef(new Set<string>());
+  const cropSource = cropQueue[0] ?? null;
 
   const releaseUrl = useCallback((url: string) => {
     if (!url.startsWith("blob:")) return;
@@ -95,7 +118,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
 
   function chooseFiles(files: FileList | null) {
     if (!files?.length) return;
-    const nextUploads: UploadDraft[] = [];
+    const nextFiles: CropSource[] = [];
     const errors: string[] = [];
     for (const file of Array.from(files)) {
       const error = validateProductImage(file);
@@ -105,9 +128,9 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       }
       const previewUrl = URL.createObjectURL(file);
       previewUrls.current.add(previewUrl);
-      nextUploads.push({ id: ++nextUploadId.current, file, previewUrl, altText: "", altError: "", status: "ready", error: "", cleanupRequired: false, recoveryMediaIds: [] });
+      nextFiles.push({ id: ++nextUploadId.current, file, previewUrl });
     }
-    setUploads((current) => [...current, ...nextUploads]);
+    setCropQueue((current) => [...current, ...nextFiles]);
     setSelectionErrors(errors);
     setMediaError("");
     setNotice("");
@@ -118,26 +141,83 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     setUploads((current) => current.map((item) => item.id === id ? { ...item, ...update } : item));
   }
 
+  function resetCropControls() {
+    setCropAltText("");
+    setCropAltError("");
+    setCropError("");
+    setCropZoom(1);
+    setCropX(0);
+    setCropY(0);
+    setCropImageSize(null);
+  }
+
+  function cancelCrop() {
+    if (cropBusy) return;
+    for (const source of cropQueue) releaseUrl(source.previewUrl);
+    setCropQueue([]);
+    resetCropControls();
+  }
+
+  function cropOffsetLimits(zoom = cropZoom) {
+    const bounds = cropPreviewRef.current?.getBoundingClientRect();
+    if (!cropImageSize || !bounds || bounds.width < 1 || bounds.height < 1) return { x: 0, y: 0 };
+    return productImageCropOffsetLimits(cropImageSize.width, cropImageSize.height, zoom, bounds.width, bounds.height);
+  }
+
+  function setCropPosition(axis: "x" | "y", value: number, zoom = cropZoom) {
+    const limits = cropOffsetLimits(zoom);
+    const offset = Math.max(-100, Math.min(100, value)) / 100 * limits[axis];
+    if (axis === "x") setCropX(offset);
+    else setCropY(offset);
+  }
+
+  function beginCropDrag(event: PointerEvent<HTMLDivElement>) {
+    if (cropBusy) return;
+    cropDrag.current = { x: event.clientX, y: event.clientY, offsetX: cropX, offsetY: cropY };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }
+
+  function moveCropDrag(event: PointerEvent<HTMLDivElement>) {
+    const start = cropDrag.current;
+    if (!start || cropBusy) return;
+    const limits = cropOffsetLimits();
+    const nextX = Math.max(-limits.x, Math.min(limits.x, start.offsetX + event.clientX - start.x));
+    const nextY = Math.max(-limits.y, Math.min(limits.y, start.offsetY + event.clientY - start.y));
+    setCropX(nextX);
+    setCropY(nextY);
+  }
+
+  function endCropDrag() {
+    cropDrag.current = null;
+  }
+
+  function changeCropZoom(value: number) {
+    const limits = cropOffsetLimits(value);
+    setCropZoom(value);
+    setCropX((current) => Math.max(-limits.x, Math.min(limits.x, current)));
+    setCropY((current) => Math.max(-limits.y, Math.min(limits.y, current)));
+  }
+
   function discardUpload(upload: UploadDraft) {
     if (uploadingId === upload.id) return;
     setUploads((current) => current.filter((item) => item.id !== upload.id));
     releaseUrl(upload.previewUrl);
   }
 
-  async function uploadFile(upload: UploadDraft) {
+  async function uploadFile(upload: UploadDraft): Promise<boolean> {
     const altText = upload.altText.trim();
     if (!altText) {
       updateUpload(upload.id, { altError: "Describe the garment shown in this image." });
-      return;
+      return false;
     }
     if (altText.length > maximumAltTextLength) {
       updateUpload(upload.id, { altError: `Keep alternative text to ${maximumAltTextLength} characters or fewer.` });
-      return;
+      return false;
     }
-    if (!uploadLock.current.tryAcquire()) return;
+    if (!uploadLock.current.tryAcquire()) return false;
     if (!galleryLock.current.tryAcquire()) {
       uploadLock.current.release();
-      return;
+      return false;
     }
     const existingMediaIds = new Set(media.map((item) => item.id));
     mutationVersion.current += 1;
@@ -152,13 +232,60 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
       setUploads((current) => current.filter((item) => item.id !== upload.id));
       if (saved.url !== upload.previewUrl) releaseUrl(upload.previewUrl);
       setNotice("Image uploaded.");
+      return true;
     } catch (error) {
       updateUpload(upload.id, { status: "failed", error: mediaMessage(error), cleanupRequired: true, recoveryMediaIds: [...existingMediaIds] });
       await load();
+      return false;
     } finally {
       uploadLock.current.release();
       galleryLock.current.release();
       setUploadingId(null);
+    }
+  }
+
+  async function cropAndUpload() {
+    if (!cropSource || cropLock.current) return;
+    const altText = cropAltText.trim();
+    if (!altText) {
+      setCropAltError("Describe the garment shown in this image.");
+      return;
+    }
+    if (altText.length > maximumAltTextLength) {
+      setCropAltError(`Keep alternative text to ${maximumAltTextLength} characters or fewer.`);
+      return;
+    }
+    cropLock.current = true;
+    setCropBusy(true);
+    setCropError("");
+    setCropAltError("");
+    setMediaError("");
+    setNotice("");
+    try {
+      const file = await processImage(cropSource.file, { zoom: cropZoom, offsetX: cropX, offsetY: cropY });
+      const previewUrl = URL.createObjectURL(file);
+      previewUrls.current.add(previewUrl);
+      const upload: UploadDraft = {
+        id: ++nextUploadId.current,
+        file,
+        previewUrl,
+        altText,
+        altError: "",
+        status: "ready",
+        error: "",
+        cleanupRequired: false,
+        recoveryMediaIds: [],
+      };
+      setUploads((current) => [...current, upload]);
+      await uploadFile(upload);
+      releaseUrl(cropSource.previewUrl);
+      setCropQueue((current) => current.slice(1));
+      resetCropControls();
+    } catch (error) {
+      setCropError(error instanceof Error ? error.message : "The image could not be cropped. Try again.");
+    } finally {
+      cropLock.current = false;
+      setCropBusy(false);
     }
   }
 
@@ -247,6 +374,10 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     }
   }
 
+  const cropLimits = cropOffsetLimits();
+  const cropOffsetXPercent = cropLimits.x ? Math.round(cropX / cropLimits.x * 100) : 0;
+  const cropOffsetYPercent = cropLimits.y ? Math.round(cropY / cropLimits.y * 100) : 0;
+
   return <div className="grid min-w-0 gap-5">
     <p className="m-0 text-small text-text-muted">Use JPEG, PNG or WebP images up to 10 MB. Alternative text should describe the garment.</p>
     {loadError && <Feedback title="Product images could not be loaded" action={<Button type="button" variant="quiet" onClick={() => void load()}>Try again</Button>}>{loadError}</Feedback>}
@@ -263,6 +394,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
           type="file"
           accept="image/jpeg,image/png,image/webp"
           multiple
+          disabled={cropBusy}
           aria-describedby={`product-images-hint-${productId}`}
           onChange={(event) => chooseFiles(event.currentTarget.files)}
         />
@@ -277,7 +409,7 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
 
     {uploads.length > 0 && <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Images ready to upload">
       {uploads.map((upload) => <article key={upload.id} className="min-w-0 border border-border p-3">
-        <Image className="aspect-[4/5] w-full bg-surface-sunken object-cover" src={upload.previewUrl} alt="" width={1000} height={1250} unoptimized />
+        <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={upload.previewUrl} alt="" width={900} height={1200} unoptimized />
         <p className="mt-3 mb-2 break-words text-caption text-text-muted">{upload.file.name}</p>
         <label className="grid min-w-0 gap-1 text-caption text-text" htmlFor={`upload-alt-${upload.id}`}>Alternative text <span className="text-text-muted">Required</span></label>
         <input
@@ -309,8 +441,8 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
         const busy = savingAltId !== null || uploadingId !== null || moving || deleting;
         return <article key={item.id} className="min-w-0 border border-border p-3">
           {item.storageState === "uploading" || item.storageState === "deleting"
-            ? <div className="grid aspect-[4/5] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload is incomplete. Remove this item to retry safely." : "Image removal is pending. Use Remove image to retry."}</div>
-            : <Image className="aspect-[4/5] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={1000} height={1250} unoptimized />}
+            ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload is incomplete. Remove this item to retry safely." : "Image removal is pending. Use Remove image to retry."}</div>
+            : <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={900} height={1200} unoptimized />}
           <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
           <input
             id={`media-alt-${item.id}`}
@@ -340,6 +472,81 @@ export function ProductMediaEditor({ adapter, productId, isMock }: { adapter: Ca
     </div>}
 
     {uploads.length > 0 && <p className="sr-only" role="status">{uploads.length} image {uploads.length === 1 ? "file is" : "files are"} ready for upload.</p>}
+    <Dialog
+      open={cropSource !== null}
+      labelledBy={`crop-product-image-title-${productId}`}
+      describedBy={`crop-product-image-description-${productId}`}
+      cancelDisabled={cropBusy}
+      onCancel={cancelCrop}
+      className="max-h-[min(94vh,52rem)] w-[min(46rem,calc(100vw-1rem))] p-4 sm:p-7"
+    >
+      {cropSource && <>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id={`crop-product-image-title-${productId}`} className="m-0 font-display text-title font-normal">Crop product image</h2>
+            <p id={`crop-product-image-description-${productId}`} className="mt-2 text-small text-text-muted">Move the image to adjust its framing. This 3:4 preview matches product images in the storefront.</p>
+          </div>
+          <p className="m-0 max-w-full break-all text-caption text-text-muted">{cropSource.file.name}</p>
+        </div>
+        {cropError && <div className="mt-4"><Feedback title="Image could not be prepared">{cropError} Your selected image is still available to try again or cancel.</Feedback></div>}
+        <div
+          ref={cropPreviewRef}
+          className="relative mx-auto mt-5 aspect-[3/4] w-full max-w-sm touch-none select-none overflow-hidden bg-surface-sunken"
+          onPointerDown={beginCropDrag}
+          onPointerMove={moveCropDrag}
+          onPointerUp={endCropDrag}
+          onPointerCancel={endCropDrag}
+          aria-label="Live 3 to 4 product image crop preview. Drag to reposition."
+        >
+          <Image
+            src={cropSource.previewUrl}
+            alt=""
+            fill
+            unoptimized
+            draggable={false}
+            onLoad={(event) => setCropImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+            className="pointer-events-none object-cover"
+            style={{ transform: `translate(${cropX}px, ${cropY}px) scale(${cropZoom})` }}
+          />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 border border-white/80 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.35)]" />
+        </div>
+        <fieldset disabled={cropBusy} className="mt-5 grid gap-4 border-0 p-0">
+          <legend className="sr-only">Adjust image framing</legend>
+          <label className="grid gap-2 text-small text-text" htmlFor={`crop-zoom-${productId}`}>
+            Zoom <span className="text-caption text-text-muted">{cropZoom.toFixed(1)}×</span>
+            <input id={`crop-zoom-${productId}`} type="range" min="1" max="3" step="0.1" value={cropZoom} aria-valuetext={`${cropZoom.toFixed(1)} times zoom`} onChange={(event) => changeCropZoom(Number(event.currentTarget.value))} />
+          </label>
+          <label className="grid gap-2 text-small text-text" htmlFor={`crop-horizontal-${productId}`}>
+            Horizontal position
+            <input id={`crop-horizontal-${productId}`} type="range" min="-100" max="100" step="1" value={cropOffsetXPercent} aria-valuetext={`${cropOffsetXPercent} percent from centre`} onChange={(event) => setCropPosition("x", Number(event.currentTarget.value))} />
+          </label>
+          <label className="grid gap-2 text-small text-text" htmlFor={`crop-vertical-${productId}`}>
+            Vertical position
+            <input id={`crop-vertical-${productId}`} type="range" min="-100" max="100" step="1" value={cropOffsetYPercent} aria-valuetext={`${cropOffsetYPercent} percent from centre`} onChange={(event) => setCropPosition("y", Number(event.currentTarget.value))} />
+          </label>
+        </fieldset>
+        <label className="mt-5 grid gap-1 text-caption text-text" htmlFor={`crop-alt-${productId}`}>Alternative text <span className="text-text-muted">Required</span></label>
+        <input
+          id={`crop-alt-${productId}`}
+          className="min-h-12 w-full border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger"
+          value={cropAltText}
+          maxLength={maximumAltTextLength}
+          disabled={cropBusy}
+          aria-invalid={Boolean(cropAltError)}
+          aria-describedby={cropAltError ? `crop-alt-error-${productId}` : undefined}
+          onChange={(event) => { setCropAltText(event.target.value); setCropAltError(""); }}
+        />
+        {cropAltError && <p id={`crop-alt-error-${productId}`} className="mt-1 text-caption text-danger" role="alert">{cropAltError}</p>}
+        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Button type="button" variant="secondary" className="min-h-12 px-5 py-3" disabled={cropBusy} onClick={cancelCrop}>Cancel</Button>
+          <Button type="button" className="min-h-12 px-5 py-3" disabled={cropBusy || uploadingId !== null || moving || deleting} aria-busy={cropBusy} onClick={() => void cropAndUpload()}>
+            {cropBusy && <LoaderCircle aria-hidden="true" className="animate-spin" size={16} />}
+            {cropBusy ? "Processing and uploading…" : "Crop & upload"}
+          </Button>
+        </div>
+        {cropQueue.length > 1 && <p className="sr-only" aria-live="polite">Image {cropSource.id} of {cropQueue.length} is being cropped.</p>}
+      </>}
+    </Dialog>
     <ConfirmationDialog
       open={pendingDelete !== null}
       title="Remove this product image?"
