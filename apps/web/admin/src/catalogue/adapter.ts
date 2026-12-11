@@ -45,22 +45,11 @@ function unavailable<T>(): Promise<T> {
   ));
 }
 
-let developmentAdapter: Promise<CatalogueAdapter> | undefined;
-
-/** The authenticated same-origin BFF is the default; fixtures require explicit development opt-in. */
+/** The authenticated same-origin BFF is the only runtime data path. */
 export async function getCatalogueAdapter(): Promise<CatalogueAdapter> {
-  if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1") return loadMockCatalogueAdapter();
   if (typeof window === "undefined") return unavailableCatalogueAdapter;
   const module = await import("./api-adapter");
   return module.apiCatalogueAdapter;
-}
-
-function loadMockCatalogueAdapter(): Promise<CatalogueAdapter> {
-  developmentAdapter ??= import("./mock-adapter").then((module) => module.mockCatalogueAdapter).catch((error: unknown) => {
-    developmentAdapter = undefined;
-    throw error;
-  });
-  return developmentAdapter;
 }
 
 export async function resolveCatalogueAdapter(load: () => Promise<CatalogueAdapter> = getCatalogueAdapter): Promise<{ adapter: CatalogueAdapter | null; error: unknown | null }> {

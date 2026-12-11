@@ -2,7 +2,7 @@
  * Synthetic mock catalogue for building the storefront without the API.
  * Products are placeholders (images from @auray/brand placeholders): never present them as real Auray stock.
  */
-import type { Category } from "../types";
+import type { Category } from "../../../src/lib/api/types";
 
 export type MockImageKey =
   | "headwrap"

@@ -57,7 +57,7 @@ pnpm dev
 
 This starts the standalone apps together: storefront at `http://localhost:3000`, Admin at `http://localhost:3001`, and API at `http://localhost:4000` (`/health` is the liveness route, `/ready` checks PostgreSQL). You can also start them separately with `pnpm --filter @auray/storefront dev`, `pnpm --filter @auray/admin dev`, and `pnpm --filter @auray/api dev` in separate terminals.
 
-Storefront and Admin use the real API path by default and fail with a configuration/service error when required API settings are missing. Configure the storefront API origin and the Admin BFF/API credentials as described in each app's README. Mock adapters require explicit development/test configuration; their writes do not persist. The browser apps never connect to PostgreSQL directly.
+Storefront and Admin use the NestJS API at runtime and fail with a configuration/service error when required API settings are missing. Configure the storefront API origin and the Admin BFF/API credentials as described in each app's README. Automated tests may use isolated synthetic fixtures and injected adapters; no runtime environment flag can select synthetic business data. The browser apps never connect to PostgreSQL directly.
 
 ## Tests and verification
 
@@ -75,7 +75,7 @@ pnpm verify:workspace
 Current automated coverage includes:
 
 - **API:** unit and HTTP tests plus PostgreSQL integration tests for migrations, transaction/concurrency invariants, checkout, inventory, admin authorization, payments, policy versioning, notifications and persistence. Set `AURAY_TEST_DATABASE_URL` to the isolated local `auray_test` database before running `pnpm --filter @auray/api test`; the harness rejects other database names.
-- **Storefront:** unit and interaction tests, mock customer journeys, live API contract fixtures, private receipt behavior and bounded live/site smoke commands. `smoke:live` is read-only and does not create an order or payment.
+- **Storefront:** unit and interaction tests, fixture-backed customer journeys, live API contract fixtures, private receipt behavior and bounded live/site smoke commands. `smoke:live` is read-only and does not create an order or payment.
 - **Admin:** unit and interaction tests for owner screens and BFF boundaries, plus an optional Playwright browser suite. CI exercises the Caddy-to-signer-to-BFF HTTP trust boundary without running the optional Playwright suite.
 - **Workspace:** public API fixture contracts, brand assets, Compose/Caddy topology, admin proxy signing, and encrypted backup/restore script checks.
 

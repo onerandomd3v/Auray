@@ -3,7 +3,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OrderReceipt } from "../src/components/receipt/order-receipt";
 import { ApiError } from "../src/lib/api/errors";
-import { createMockApi, MOCK_GUEST_TOKEN, mockVariantId } from "../src/lib/api/mock/api";
+import { createMockApi, MOCK_GUEST_TOKEN, mockVariantId } from "./support/mock-api/api";
 import type { GuestOrder, StorefrontApi } from "../src/lib/api/types";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
 import { establishReceiptCookie, receiptCookieName, receiptCookieOptions, receiptCookieTokenForReference } from "../src/lib/checkout/session";

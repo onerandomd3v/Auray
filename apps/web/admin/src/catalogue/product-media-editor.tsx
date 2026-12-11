@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent } from "react";
-import { ArrowDown, ArrowUp, ImagePlus, LoaderCircle, RotateCcw, Trash2 } from "lucide-react";
+import { ImagePlus, LoaderCircle, RotateCcw, Trash2 } from "lucide-react";
 import Image from "next/image";
 import type { CatalogueAdapter } from "./adapter";
 import { cropProductImage, productImageCropOffsetLimits } from "./crop-product-image";
@@ -42,10 +42,9 @@ function mediaMessage(error: unknown): string {
   return userMessage(error);
 }
 
-export function ProductMediaEditor({ adapter, productId, isMock, processImage = cropProductImage }: {
+export function ProductMediaEditor({ adapter, productId, processImage = cropProductImage }: {
   adapter: CatalogueAdapter;
   productId: string;
-  isMock: boolean;
   processImage?: typeof cropProductImage;
 }) {
   const [media, setMedia] = useState<ProductMedia[]>([]);
@@ -68,7 +67,6 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
   const [notice, setNotice] = useState("");
   const [uploadingId, setUploadingId] = useState<number | null>(null);
   const [savingAltId, setSavingAltId] = useState<string | null>(null);
-  const [moving, setMoving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ProductMedia | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -323,35 +321,6 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
     }
   }
 
-  async function move(item: ProductMedia, direction: -1 | 1) {
-    if (!isMock || !galleryLock.current.tryAcquire()) return;
-    const index = media.findIndex((row) => row.id === item.id);
-    const targetIndex = index + direction;
-    if (index < 0 || targetIndex < 0 || targetIndex >= media.length) {
-      galleryLock.current.release();
-      return;
-    }
-    mutationVersion.current += 1;
-    setMoving(true);
-    setMediaError("");
-    setNotice("");
-    const next = [...media];
-    [next[index], next[targetIndex]] = [next[targetIndex]!, next[index]!];
-    try {
-      const reordered = await Promise.all(next.map((row, position) => adapter.updateProductMedia(row.id, { position })));
-      mutationVersion.current += 1;
-      const savedById = new Map(reordered.map((row) => [row.id, row]));
-      setMedia(next.map((row, position) => ({ ...savedById.get(row.id)!, url: row.url, position })));
-      setNotice("Image order saved.");
-    } catch (error) {
-      setMediaError(mediaMessage(error));
-      await load();
-    } finally {
-      galleryLock.current.release();
-      setMoving(false);
-    }
-  }
-
   async function remove() {
     if (!pendingDelete || !galleryLock.current.tryAcquire()) return;
     mutationVersion.current += 1;
@@ -425,7 +394,7 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
         {upload.altError && <p id={`upload-alt-error-${upload.id}`} className="mt-1 text-caption text-danger" role="alert">{upload.altError}</p>}
         {upload.error && <Feedback title="Upload failed">{upload.error}{upload.cleanupRequired && <p className="mb-0">Remove the incomplete image below before retrying this file. <button type="button" className="underline" onClick={() => void load()}>Refresh images</button></p>}</Feedback>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button type="button" disabled={uploadingId !== null || moving || deleting || upload.cleanupRequired} onClick={() => void uploadFile(upload)}>
+          <Button type="button" disabled={uploadingId !== null || deleting || upload.cleanupRequired} onClick={() => void uploadFile(upload)}>
             {uploadingId === upload.id && <LoaderCircle aria-hidden="true" className="animate-spin" size={16} />}
             {uploadingId === upload.id ? "Uploading…" : upload.status === "failed" ? <><RotateCcw aria-hidden="true" size={15} />Try again</> : "Upload image"}
           </Button>
@@ -438,7 +407,7 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
       {media.map((item, index) => {
         const altText = altDrafts[item.id] ?? item.altText;
         const altDirty = altText !== item.altText;
-        const busy = savingAltId !== null || uploadingId !== null || moving || deleting;
+        const busy = savingAltId !== null || uploadingId !== null || deleting;
         return <article key={item.id} className="min-w-0 border border-border p-3">
           {item.storageState === "uploading" || item.storageState === "deleting"
             ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload is incomplete. Remove this item to retry safely." : "Image removal is pending. Use Remove image to retry."}</div>
@@ -460,10 +429,6 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button type="button" variant="secondary" disabled={!altDirty || busy} onClick={() => void saveAltText(item)}>{savingAltId === item.id ? "Saving…" : "Save text"}</Button>
             {altDirty && <Button type="button" variant="quiet" disabled={busy} onClick={() => setAltDrafts((current) => { const next = { ...current }; delete next[item.id]; return next; })}>Cancel</Button>}
-            {isMock && <>
-              <IconButton label="Move image up" disabled={index === 0 || busy} onClick={() => void move(item, -1)}><ArrowUp aria-hidden="true" size={16} /></IconButton>
-              <IconButton label="Move image down" disabled={index === media.length - 1 || busy} onClick={() => void move(item, 1)}><ArrowDown aria-hidden="true" size={16} /></IconButton>
-            </>}
             <IconButton label="Remove image" disabled={busy} onClick={() => { setDeleteError(""); setPendingDelete(item); }}><Trash2 aria-hidden="true" size={16} /></IconButton>
           </div>
           <p className="sr-only" aria-live="polite">Image {index + 1} of {media.length}</p>
@@ -539,7 +504,7 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
         {cropAltError && <p id={`crop-alt-error-${productId}`} className="mt-1 text-caption text-danger" role="alert">{cropAltError}</p>}
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <Button type="button" variant="secondary" className="min-h-12 px-5 py-3" disabled={cropBusy} onClick={cancelCrop}>Cancel</Button>
-          <Button type="button" className="min-h-12 px-5 py-3" disabled={cropBusy || uploadingId !== null || moving || deleting} aria-busy={cropBusy} onClick={() => void cropAndUpload()}>
+          <Button type="button" className="min-h-12 px-5 py-3" disabled={cropBusy || uploadingId !== null || deleting} aria-busy={cropBusy} onClick={() => void cropAndUpload()}>
             {cropBusy && <LoaderCircle aria-hidden="true" className="animate-spin" size={16} />}
             {cropBusy ? "Processing and uploading…" : "Crop & upload"}
           </Button>

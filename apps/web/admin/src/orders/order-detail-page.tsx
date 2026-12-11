@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
 import { ArrowLeft, KeyRound, Pencil } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
-import { Alert, Badge, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
+import { Alert, Badge, Feedback, LoadingState } from "../components/feedback";
 import { Button } from "../components/button";
 import { Input, SelectField } from "../components/form-field";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
@@ -135,7 +135,6 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
   }
 
   return <Shell>
-    {integration.isMock && !providedAdapter && <PreviewStatus />}
     <div className="mb-4"><Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-caption underline underline-offset-4"><ArrowLeft aria-hidden="true" size={15} />Back to orders</Link></div>
     <PageHeader eyebrow="Order detail" title={displayedOrder?.orderReference ?? "Order"} description={displayedOrder ? `Placed ${formatOrderDate(displayedOrder.createdAt)}` : "Order data is available only through the authenticated owner API."} actions={(displayedOrder || loading || error !== null || integration.error !== null) && <Button variant="secondary" disabled={!displayedOrder || !correctionAvailable || loading || error !== null || integration.error !== null || saving} onClick={openCorrection}><Pencil aria-hidden="true" size={15} />{displayedOrder && !correctionAvailable ? "Guest correction unavailable" : "Correct guest details"}</Button>} />
     {displayedOrder && <section aria-labelledby="guest-access-recovery-heading" className="mb-6 border border-border p-4">

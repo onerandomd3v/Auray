@@ -2,17 +2,14 @@
 
 import { isIP } from "node:net";
 import { cookies, headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { api, mockApi, resolveApiMode } from "../../../lib/api";
-import { MOCK_PAYMENT_PATH, type MockPaymentOutcome } from "../../../lib/api/mock/api";
+import { api } from "../../../lib/api";
 import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
 
 export type { PaymentCheck } from "../../../lib/checkout/place-order";
 
-/** Only a secure hosted-payment URL is followed (plus the local stand-in in mock mode). */
+/** Only a secure hosted-payment URL is followed. */
 function isAllowedCheckoutUrl(url: string): boolean {
-  if (resolveApiMode() === "mock" && url === MOCK_PAYMENT_PATH) return true;
   try {
     return new URL(url).protocol === "https:";
   } catch {
@@ -64,17 +61,4 @@ export async function checkPaymentAction(): Promise<PaymentCheck> {
       process.env.NODE_ENV === "production",
     ),
   );
-}
-
-/** Mock mode only: the stand-in Bachs page settles the payment, then returns like Bachs would. */
-export async function mockPayAction(formData: FormData): Promise<void> {
-  const mock = mockApi();
-  const session = await readSession();
-  const outcome = formData.get("outcome");
-  if (!mock || !session || typeof outcome !== "string" || !["succeeded", "failed", "cancelled", "delayed"].includes(outcome)) {
-    redirect("/checkout/return");
-  }
-  await mock.mockSettlePayment(session.orderReference, session.paymentInitiationToken, outcome as MockPaymentOutcome);
-  // Bachs-style query parameters claiming success: the return page deliberately ignores them.
-  redirect("/checkout/return?status=success");
 }

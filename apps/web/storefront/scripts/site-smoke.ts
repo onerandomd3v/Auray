@@ -2,13 +2,11 @@
  * Production smoke check for a deployed storefront (read-only, no orders, no personal data).
  *
  *   STOREFRONT_URL=https://www.example.com pnpm --filter @auray/storefront smoke:site
- *   STOREFRONT_URL=http://localhost:3000 SMOKE_MODE=mock pnpm --filter @auray/storefront smoke:site
  *
  * Checks that public pages render, that private pages are never cached, indexed or referred, that unknown
- * pages return 404 and, in live mode, that the development stand-in for the Bachs page is unreachable.
+ * pages return 404 and the removed mock payment route is unreachable.
  */
 const base = process.env.STOREFRONT_URL?.replace(/\/+$/, "");
-const mode = process.env.SMOKE_MODE === "mock" ? "mock" : "live";
 if (!base) {
   console.error("Set STOREFRONT_URL, for example https://www.example.com");
   process.exit(2);
@@ -46,9 +44,8 @@ async function main() {
   const missing = await get("/this-page-does-not-exist");
   check(missing.response.status === 404, "unknown page returns 404", String(missing.response.status));
 
-  const stand = await get("/checkout/mock-payment");
-  if (mode === "live") check(stand.response.status === 404, "mock payment page is unreachable in live mode", String(stand.response.status));
-  else check(stand.response.status === 200, "mock payment page is available in mock mode", String(stand.response.status));
+  const mockPayment = await get("/checkout/mock-payment");
+  check(mockPayment.response.status === 404, "removed mock payment route is unreachable", String(mockPayment.response.status));
 
   console.log(failures ? `${failures} check(s) failed.` : "Storefront smoke check passed.");
   process.exit(failures ? 1 : 0);

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import nextConfig from "../next.config";
-import { createMockApi } from "../src/lib/api/mock/api";
+import { createMockApi } from "./support/mock-api/api";
 import { addToBag, bagCount } from "../src/lib/cart/bag";
 import { refreshBag } from "../src/lib/cart/refresh";
 import { parseCatalogueQuery, toProductQuery } from "../src/lib/catalogue/query";
@@ -110,10 +110,11 @@ test("private pages are never cached, indexed or referred, and the public pages 
 
   // Each private page also opts out of static rendering and declares noindex and no-referrer itself.
   const page = (path: string) => readFileSync(new URL(`../src/app/(site)/${path}`, import.meta.url), "utf8");
-  for (const path of ["checkout/page.tsx", "checkout/return/page.tsx", "checkout/mock-payment/page.tsx", "receipt/[reference]/page.tsx"]) {
+  for (const path of ["checkout/page.tsx", "checkout/return/page.tsx", "receipt/[reference]/page.tsx"]) {
     const source = page(path);
     assert.match(source, /export const dynamic = "force-dynamic"/, `${path} is dynamic`);
     assert.match(source, /index: false/, `${path} is noindex`);
     assert.match(source, /referrer: "no-referrer"/, `${path} sends no referrer`);
   }
+  assert.throws(() => page("checkout/mock-payment/page.tsx"), { code: "ENOENT" }, "the mock payment route is removed");
 });

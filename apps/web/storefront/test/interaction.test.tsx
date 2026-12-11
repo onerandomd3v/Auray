@@ -3,10 +3,39 @@
  * against server prices, the checkout form's validation and focus, and opening a private receipt link.
  */
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before } from "node:test";
 import { setupDom, settle, testing } from "./dom-setup";
+import { createMockApi } from "./support/mock-api/api";
 
 setupDom("http://localhost:3000/");
+
+const fixtureApi = createMockApi({ resolveImage: (key) => `/test-media/${key}.webp`, randomToken: () => "r".repeat(64) });
+before(() => {
+  process.env.AURAY_API_URL = "http://api.example.test";
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace(/^\/v1/, "");
+    try {
+      let result: unknown;
+      if (path === "/catalog/categories" && init?.method !== "POST") result = await fixtureApi.listCategories();
+      else if (path === "/catalog/products" && init?.method !== "POST") result = await fixtureApi.listProducts(Object.fromEntries(url.searchParams) as never);
+      else if (path.startsWith("/catalog/products/")) result = await fixtureApi.getProduct(decodeURIComponent(path.slice("/catalog/products/".length)));
+      else if (path === "/policies/current") result = await fixtureApi.getCurrentPolicy();
+      else if (path === "/store-info") result = await fixtureApi.getStoreInfo();
+      else if (path === "/checkouts/preview" && init?.method === "POST") result = await fixtureApi.previewCheckout(JSON.parse(String(init.body)).items);
+      else if (path.startsWith("/guest/orders/")) {
+        const reference = decodeURIComponent(path.slice("/guest/orders/".length));
+        const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /i, "") ?? "";
+        result = await fixtureApi.getGuestOrder(reference, token);
+      } else return Response.json({ title: "Fixture route unavailable", status: 404, code: "NOT_FOUND" }, { status: 404 });
+      return Response.json(result && typeof result === "object" && "data" in result ? result : { data: result });
+    } catch (error) {
+      const status = typeof error === "object" && error !== null && "status" in error ? Number(error.status) : 500;
+      const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "SERVICE_UNAVAILABLE";
+      return Response.json({ title: error instanceof Error ? error.message : "Fixture request failed", status, code }, { status });
+    }
+  };
+});
 
 const loadComponents = async () => ({
   ...(await import("../src/components/product/variant-picker")),

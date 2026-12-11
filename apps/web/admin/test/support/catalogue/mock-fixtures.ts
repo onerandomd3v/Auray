@@ -1,4 +1,4 @@
-import type { Category, Product, Variant } from "./types";
+import type { Category, Product, Variant } from "../../../src/catalogue/types";
 
 export const mockCategories: Category[] = [
   { id: "10000000-0000-4000-8000-000000000001", name: "Sample clothing", slug: "sample-clothing", description: "Development fixture category.", parentId: null, sortOrder: 0, isActive: true },

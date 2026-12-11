@@ -18,8 +18,8 @@ Public hostnames are deployment configuration: storefront, Admin, API and produc
 
 ## Application responsibilities
 
-- **Storefront:** server-rendered public catalogue and policy reads, cart, guest checkout, payment initiation, private receipt and order status. It calls the API and does not access PostgreSQL or decide authoritative prices, stock or payment state. Live API mode is the default; the explicit development mock is for synthetic testing.
-- **Admin:** owner catalogue, product media and variant stock, orders, refunds, fulfilment, delivery observations, policy versions and business settings. Browser requests go through fixed same-origin BFF routes. The BFF owns browser cookies and CSRF handling; NestJS independently authenticates and authorizes privileged operations. Mock data is development/test-only.
+- **Storefront:** server-rendered public catalogue and policy reads, cart, guest checkout, payment initiation, private receipt and order status. It calls the API and does not access PostgreSQL or decide authoritative prices, stock or payment state. The NestJS API is its only runtime commerce data source; missing configuration or API errors remain explicit.
+- **Admin:** owner catalogue, product media and variant stock, orders, refunds, fulfilment, delivery observations, policy versions and business settings. Browser requests go through fixed same-origin BFF routes. The BFF owns browser cookies and CSRF handling; NestJS independently authenticates and authorizes privileged operations. The authenticated API path is the only runtime data source; synthetic fixtures are isolated to automated tests.
 - **NestJS API:** public commerce routes, admin authentication and owner routes, validation, pricing, reservations, checkout and payment reconciliation, policy acceptance/versioning, fulfilment, audit records, notifications and provider adapters.
 - **PostgreSQL and Drizzle:** durable business state, reviewed forward migrations, transaction boundaries, uniqueness/idempotency constraints, audit history, reservation accounting and transactional notification outbox. Integration tests use an isolated PostgreSQL database.
 

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveApiMode } from "../src/lib/api/config";
+import { apiOrigin, assertApiConfigured } from "../src/lib/api/config";
 import { ApiError, errorMessage, parseRetryAfter } from "../src/lib/api/errors";
 import { createLiveApi } from "../src/lib/api/http";
-import { createMockApi, MOCK_GUEST_TOKEN, mockVariantId } from "../src/lib/api/mock/api";
-import { mockProducts } from "../src/lib/api/mock/catalogue";
+import { createMockApi, MOCK_GUEST_TOKEN, mockVariantId } from "./support/mock-api/api";
+import { mockProducts } from "./support/mock-api/catalogue";
 import type { CheckoutRequest } from "../src/lib/api/types";
 import { helpLinks, shopLinks } from "../src/lib/navigation";
 
@@ -219,11 +219,7 @@ test("live client maps Problem Details, 404 products and network failures", asyn
   await rejects(createLiveApi("https://api.example.invalid", html.impl).listCategories(), "SERVICE_UNAVAILABLE", 502);
 });
 
-test("api mode, retry-after parsing and navigation", () => {
-  assert.equal(resolveApiMode({}), "live");
-  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_MODE: "mock" }), "mock");
-  assert.equal(resolveApiMode({ AURAY_API_URL: "http://api" }), "live");
-  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_URL: "http://api", AURAY_API_MODE: "mock" }), "mock");
+test("retry-after parsing and navigation", () => {
   assert.equal(parseRetryAfter("5"), 5);
   assert.equal(parseRetryAfter(new Date(10_000).toUTCString(), 0), 10);
   assert.equal(parseRetryAfter("soon"), null);
@@ -235,30 +231,20 @@ test("api mode, retry-after parsing and navigation", () => {
   assert.deepEqual(helpLinks.map((l) => l.href), ["/policies", "/support"]);
 });
 
-test("production reads the compose API origin and never silently serves the mock catalogue", async () => {
-  const { apiOrigin, assertApiConfigured, resolveApiMode } = await import("../src/lib/api/config");
+test("all runtime environments require the NestJS API and ignore obsolete mock flags", async () => {
   assert.equal(apiOrigin({ AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "http://api:4000");
   assert.equal(apiOrigin({ AURAY_API_URL: "https://a.example", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "https://a.example");
-  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
-  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "live");
   assert.throws(() => assertApiConfigured({ NODE_ENV: "production" }), /No API configured/);
-  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }));
-  assert.throws(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), /No API configured/);
-  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "production", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }));
-  assert.throws(() => assertApiConfigured({ NODE_ENV: "development" }), /No API configured/);
-  assert.equal(resolveApiMode({ NODE_ENV: "development" }), "live");
-  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000" }), "live");
-  assert.equal(resolveApiMode({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }), "mock");
-  assert.equal(resolveApiMode({ NODE_ENV: "production", AURAY_API_MODE: "mock" }), "live");
+  assert.throws(() => assertApiConfigured({ NODE_ENV: "development", AURAY_API_MODE: "mock" }), /No API configured/);
+  assert.doesNotThrow(() => assertApiConfigured({ NODE_ENV: "development", AURAY_API_INTERNAL_ORIGIN: "http://api:4000", AURAY_API_MODE: "mock" }));
 
   const originalEnv = { NODE_ENV: process.env.NODE_ENV, AURAY_API_MODE: process.env.AURAY_API_MODE, AURAY_API_URL: process.env.AURAY_API_URL, AURAY_API_INTERNAL_ORIGIN: process.env.AURAY_API_INTERNAL_ORIGIN };
   try {
-    Reflect.set(process.env, "NODE_ENV", "production");
+    Reflect.set(process.env, "NODE_ENV", "development");
     process.env.AURAY_API_MODE = "mock";
     delete process.env.AURAY_API_URL;
     delete process.env.AURAY_API_INTERNAL_ORIGIN;
     const storefront = await import("../src/lib/api");
-    assert.equal(storefront.mockApi(), null, "mock checkout/payment fixtures are unavailable in production");
     assert.throws(() => storefront.api(), /No API configured/);
   } finally {
     for (const [key, value] of Object.entries(originalEnv)) {

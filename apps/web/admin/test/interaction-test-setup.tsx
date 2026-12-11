@@ -98,5 +98,5 @@ export function deferred<T>() {
 }
 
 export function renderProductEditor(adapter: CatalogueAdapter) {
-  return testing.render(<ProductEditorPageView router={{ push: () => undefined, replace: () => undefined }} catalogue={{ adapter, error: null, isLoading: false, retry: () => undefined, isMock: true }} Shell={BareShell} />);
+  return testing.render(<ProductEditorPageView router={{ push: () => undefined, replace: () => undefined }} catalogue={{ adapter, error: null, isLoading: false, retry: () => undefined }} Shell={BareShell} />);
 }

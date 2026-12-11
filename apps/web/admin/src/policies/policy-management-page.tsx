@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComponentType, FormEvent, ReactNode } from "react";
-import { Alert, Badge, EmptyState, LoadingSkeleton, PreviewStatus } from "../components/feedback";
+import { Alert, Badge, EmptyState, LoadingSkeleton } from "../components/feedback";
 import { AdminShell } from "../components/admin-shell";
 import { Button } from "../components/button";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
@@ -25,15 +25,13 @@ type PublicationReview = Readonly<{
 }>;
 type QueuedWorkspaceRefresh = Readonly<{ adapter: PolicyAdapter; replaceEditor: boolean }>;
 
-export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminShell, isMock: providedMock }: {
+export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminShell }: {
   adapter?: PolicyAdapter;
   Shell?: ShellComponent;
-  isMock?: boolean;
 } = {}) {
   const integration = usePolicyAdapter();
   const adapter = providedAdapter ?? integration.adapter;
   const adapterError = providedAdapter ? null : integration.error;
-  const isMock = providedMock ?? (!providedAdapter && integration.isMock);
 
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [draftContent, setDraftContent] = useState("");
@@ -336,7 +334,6 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   }
 
   return <Shell>
-    {isMock && <PreviewStatus />}
     <PageHeader eyebrow="Owner settings" title="Policies" description={current
       ? "Review the active business policy, edit a draft and publish future changes."
       : "Set up, review and publish the first customer-facing business policy."} />

@@ -5,21 +5,12 @@ import hero from "@auray/brand/images/placeholders/portrait-fan-mustard.webp";
 import story from "@auray/brand/images/placeholders/texture-print-fabric.webp";
 import { ProductGrid } from "../../components/catalogue/product-grid";
 import { ArrowDisc, ButtonLink, Price, Reveal } from "../../components/ui";
-import { api } from "../../lib/api";
+import { loadHomepageData } from "../../lib/homepage-data";
 import { priceRange } from "../../lib/catalogue/variants";
 
 const HERO_WORDS = ["Timeless.", "Versatile.", "You"];
-const HERO_PRODUCT = "mustard-statement-top";
-
 export default async function HomePage() {
-  const [categories, newIn, all, heroProduct] = await Promise.all([
-    api().listCategories(),
-    api().listProducts({ sort: "newest", limit: 4 }),
-    api().listProducts({ limit: 100 }),
-    api()
-      .getProduct(HERO_PRODUCT)
-      .catch(() => null),
-  ]);
+  const { categories, newIn, all, heroProduct } = await loadHomepageData();
   const withCover = categories.data
     .map((category) => ({ category, cover: all.data.find((p) => p.category.slug === category.slug)?.images[0] }))
     .filter((c) => c.cover);

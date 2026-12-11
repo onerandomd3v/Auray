@@ -49,12 +49,5 @@ export function LoadingSkeleton({ label }: { label: string }) {
   </div>;
 }
 
-export function PreviewStatus() {
-  return <p className="mb-4 border-l border-border-strong pl-3 text-caption text-text-muted" role="status">
-    <span><span className="text-text">Sample data.</span> Changes are temporary and are not saved.</span>
-  </p>;
-}
-
 export const Feedback = Alert;
 export const LoadingState = LoadingSkeleton;
-export const MockNotice = PreviewStatus;

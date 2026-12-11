@@ -35,28 +35,9 @@ const livePolicyAdapter: PolicyAdapter = {
 import { adminFetch, apiData } from "../client/admin-fetch";
 import type { PolicyDraft, PublishedPolicy } from "./types";
 
-let developmentAdapter: Promise<PolicyAdapter> | undefined;
-
-/** The authenticated same-origin BFF is the default; fixtures require explicit development opt-in. */
+/** The authenticated same-origin BFF is the only runtime data path. */
 export async function getPolicyAdapter(): Promise<PolicyAdapter> {
-  if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1") return loadDevelopmentAdapter();
   return typeof window === "undefined" ? unavailablePolicyAdapter : livePolicyAdapter;
-}
-
-export async function getPolicyAdapterForEnvironment(
-  environment: string | undefined,
-  loadDevelopment: () => Promise<PolicyAdapter> = loadDevelopmentAdapter,
-): Promise<PolicyAdapter> {
-  if (environment !== "development" || process.env.NEXT_PUBLIC_ADMIN_DATA_MODE !== "mock" || process.env.NEXT_PUBLIC_ADMIN_E2E === "1") return unavailablePolicyAdapter;
-  return loadDevelopment();
-}
-
-function loadDevelopmentAdapter(): Promise<PolicyAdapter> {
-  developmentAdapter ??= import("./mock-adapter").then((module) => module.mockPolicyAdapter).catch((error: unknown) => {
-    developmentAdapter = undefined;
-    throw error;
-  });
-  return developmentAdapter;
 }
 
 export async function resolvePolicyAdapter(load: () => Promise<PolicyAdapter> = getPolicyAdapter) {

@@ -16,7 +16,7 @@
  *
  * Preset guest orders (token MOCK_GUEST_TOKEN, "mock-guest-token-for-preset-orders"): AUR-MOCK-PENDING, AUR-MOCK-FAILED, AUR-MOCK-PAID.
  */
-import { ApiError } from "../errors";
+import { ApiError } from "../../../src/lib/api/errors";
 import type {
   CartLine,
   CategoryQuery,
@@ -35,7 +35,7 @@ import type {
   StoreInfo,
   StorefrontApi,
   Variant,
-} from "../types";
+} from "../../../src/lib/api/types";
 import { mockCategories, mockProducts, type MockImageKey, type MockProductSeed } from "./catalogue";
 
 export const MOCK_GUEST_TOKEN = "mock-guest-token-for-preset-orders";

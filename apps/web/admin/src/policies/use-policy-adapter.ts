@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import type { PolicyAdapter } from "./types";
 import { getPolicyAdapter, resolvePolicyAdapter } from "./adapter";
 
-const isAdminMockMode = process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_ADMIN_DATA_MODE === "mock" && process.env.NEXT_PUBLIC_ADMIN_E2E !== "1";
 
 export function usePolicyAdapter(loadAdapter: () => ReturnType<typeof getPolicyAdapter> = getPolicyAdapter) {
   const [adapter, setAdapter] = useState<PolicyAdapter | null>(null);
@@ -26,6 +25,5 @@ export function usePolicyAdapter(loadAdapter: () => ReturnType<typeof getPolicyA
     error,
     isLoading: adapter === null && error === null,
     retry: () => setAttempt((current) => current + 1),
-    isMock: isAdminMockMode,
   };
 }
