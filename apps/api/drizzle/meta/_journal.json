@@ -169,6 +169,13 @@
       "when": 1795099741228,
       "tag": "0023_business_settings_owner_contract",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796952092186,
+      "tag": "0024_admin_account_security",
+      "breakpoints": true
     }
   ]
 }

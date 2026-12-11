@@ -134,6 +134,66 @@ export async function rotateRecoveryCodesRoute(request: Request, dependencies: A
   return refreshAdminSessionCookies(adminJson(data && Array.isArray(data.recoveryCodes) ? { recoveryCodes: data.recoveryCodes } : result.payload, result.status), request, result.status);
 }
 
+export async function requestPasswordResetRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const parsed = await readJsonObject(request, 1024);
+  if (parsed instanceof Response) return parsed;
+  if (!onlyKeys(parsed, ["email"]) || typeof parsed.email !== "string" || parsed.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsed.email))
+    return adminError(400, "EMAIL_INVALID", "Enter a valid email address.");
+  const result = await callAdminApi(request, "/v1/admin/auth/password/forgot", "POST", "none", { email: parsed.email }, dependencies);
+  return isAdminApiResult(result) ? adminJson({ accepted: true }, result.status) : result;
+}
+
+export async function completePasswordResetRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const parsed = await readJsonObject(request, 2048);
+  if (parsed instanceof Response) return parsed;
+  if (!onlyKeys(parsed, ["token", "proofType", "proof", "password"]) || !opaqueToken(parsed.token) ||
+      !["totp", "recovery_code"].includes(String(parsed.proofType)) || typeof parsed.proof !== "string" ||
+      (parsed.proofType === "totp" ? !/^\d{6}$/.test(parsed.proof) : !/^[A-Za-z0-9_-]{22}$/.test(parsed.proof)) ||
+      typeof parsed.password !== "string" || parsed.password.length < 8 || parsed.password.length > 256)
+    return adminError(400, "PASSWORD_RESET_INPUT_INVALID", "Review your password and authenticator or recovery code.");
+  const result = await callAdminApi(request, "/v1/admin/auth/password/reset", "POST", "none", parsed, dependencies);
+  if (!isAdminApiResult(result)) return result;
+  const response = result.status >= 200 && result.status < 300 ? adminJson({ ok: true }, result.status) : adminJson(result.payload, result.status);
+  return result.status >= 200 && result.status < 300 ? clearAdminCookies(response) : response;
+}
+
+export async function changePasswordRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const parsed = await readJsonObject(request, 2048);
+  if (parsed instanceof Response) return parsed;
+  if (!onlyKeys(parsed, ["currentPassword", "code", "newPassword"]) ||
+      typeof parsed.currentPassword !== "string" || parsed.currentPassword.length < 8 || parsed.currentPassword.length > 256 ||
+      typeof parsed.code !== "string" || !/^\d{6}$/.test(parsed.code) ||
+      typeof parsed.newPassword !== "string" || parsed.newPassword.length < 8 || parsed.newPassword.length > 256)
+    return adminError(400, "PASSWORD_CHANGE_INPUT_INVALID", "Review your current password, authenticator code and new password.");
+  const result = await callAdminApi(request, "/v1/admin/auth/password/change", "POST", "session", parsed, dependencies);
+  if (!isAdminApiResult(result)) return result;
+  if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
+  return finishOwnerAuthentication(result);
+}
+
+export async function requestEmailChangeRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const parsed = await readJsonObject(request, 2048);
+  if (parsed instanceof Response) return parsed;
+  if (!onlyKeys(parsed, ["email", "currentPassword", "code"]) || typeof parsed.email !== "string" || parsed.email.length > 320 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(parsed.email) || typeof parsed.currentPassword !== "string" ||
+      parsed.currentPassword.length < 8 || parsed.currentPassword.length > 256 || typeof parsed.code !== "string" || !/^\d{6}$/.test(parsed.code))
+    return adminError(400, "EMAIL_CHANGE_INPUT_INVALID", "Review the email address, current password and authenticator code.");
+  const result = await callAdminApi(request, "/v1/admin/auth/email/change", "POST", "session", parsed, dependencies);
+  if (!isAdminApiResult(result)) return result;
+  if (result.status === 401) return clearAdminCookies(adminJson(result.payload, result.status));
+  return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
+}
+
+export async function verifyEmailChangeRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const parsed = await readJsonObject(request, 1024);
+  if (parsed instanceof Response) return parsed;
+  if (!onlyKeys(parsed, ["token"]) || !opaqueToken(parsed.token)) return adminError(400, "EMAIL_VERIFICATION_TOKEN_INVALID", "This verification link is invalid or expired.");
+  const result = await callAdminApi(request, "/v1/admin/auth/email/verify", "POST", "none", parsed, dependencies);
+  if (!isAdminApiResult(result)) return result;
+  const response = adminJson(result.payload, result.status);
+  return result.status >= 200 && result.status < 300 || result.status === 401 ? clearAdminCookies(response) : response;
+}
+
 export async function sessionRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
   if (request.method !== "GET") return adminError(405, "METHOD_NOT_ALLOWED");
   const result = await callAdminApi(request, "/v1/admin/auth/session", "GET", "session", undefined, dependencies);

@@ -8,12 +8,13 @@ import { Feedback, LoadingState } from "../components/feedback";
 import { Input, Textarea } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
 import { businessSettingsAdapter, settingsErrorMessage, validateBusinessSettings, type BusinessSettings, type BusinessSettingsAdapter } from "./business-settings";
+import { AccountSecuritySettings } from "./account-security-settings";
 
 type Values = { businessName: string; supportEmail: string; supportPhone: string; whatsappUrl: string; businessAddress: string };
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 const empty: Values = { businessName: "", supportEmail: "", supportPhone: "", whatsappUrl: "", businessAddress: "" };
 
-export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell = AdminShell }: { adapter?: BusinessSettingsAdapter; Shell?: ShellComponent }) {
+export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell = AdminShell, loginEmail = "" }: { adapter?: BusinessSettingsAdapter; Shell?: ShellComponent; loginEmail?: string }) {
   const [values, setValues] = useState<Values>(empty);
   const [version, setVersion] = useState<number | null>(null);
   const [initialized, setInitialized] = useState(false);
@@ -137,6 +138,7 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
       <p className="m-0 text-caption text-text-muted">The support email is a customer contact and does not change the transactional email sender.</p>
       <div><Button type="submit" disabled={saving || loading || conflict}>{saving ? "Saving…" : "Save settings"}</Button></div>
     </form>}
+    <AccountSecuritySettings loginEmail={loginEmail} />
   </Shell>;
 }
 

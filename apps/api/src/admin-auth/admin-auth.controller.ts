@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Inject,
+  HttpCode,
   Post,
   Req,
   UseGuards,
@@ -38,6 +39,28 @@ class RecoveryEnrollmentDto {
 }
 class RecoveryRotationDto {
   @IsString() @Matches(/^\d{6}$/) code!: string;
+}
+class PasswordResetRequestDto {
+  @IsEmail() @MaxLength(320) email!: string;
+}
+class PasswordResetDto {
+  @IsString() @Matches(/^[A-Za-z0-9_-]{43}$/) token!: string;
+  @IsString() @Matches(/^(totp|recovery_code)$/) proofType!: "totp" | "recovery_code";
+  @IsString() @Matches(/^\d{6}$|^[A-Za-z0-9_-]{22}$/) proof!: string;
+  @IsString() @MinLength(8) @MaxLength(256) password!: string;
+}
+class PasswordChangeDto {
+  @IsString() @MinLength(8) @MaxLength(256) currentPassword!: string;
+  @IsString() @Matches(/^\d{6}$/) code!: string;
+  @IsString() @MinLength(8) @MaxLength(256) newPassword!: string;
+}
+class EmailChangeDto {
+  @IsEmail() @MaxLength(320) email!: string;
+  @IsString() @MinLength(8) @MaxLength(256) currentPassword!: string;
+  @IsString() @Matches(/^\d{6}$/) code!: string;
+}
+class EmailVerificationDto {
+  @IsString() @Matches(/^[A-Za-z0-9_-]{43}$/) token!: string;
 }
 type HttpAuthRequest = AuthRequest;
 
@@ -100,6 +123,47 @@ export class AdminAuthController {
     @Req() request: HttpAuthRequest,
   ) {
     return this.auth.rotateRecoveryCodes(request, body.code);
+  }
+
+  @Post("password/forgot")
+  @HttpCode(202)
+  forgotPassword(
+    @Body(new ValidationPipe({ expectedType: PasswordResetRequestDto })) body: PasswordResetRequestDto,
+    @Req() request: HttpAuthRequest,
+  ) {
+    return this.auth.requestPasswordReset(body.email, request);
+  }
+
+  @Post("password/reset")
+  resetPassword(
+    @Body(new ValidationPipe({ expectedType: PasswordResetDto })) body: PasswordResetDto,
+    @Req() request: HttpAuthRequest,
+  ) {
+    return this.auth.completePasswordReset(body.token, body.proofType, body.proof, body.password, request);
+  }
+
+  @Post("password/change")
+  changePassword(
+    @Body(new ValidationPipe({ expectedType: PasswordChangeDto })) body: PasswordChangeDto,
+    @Req() request: HttpAuthRequest,
+  ) {
+    return this.auth.changePassword(body.currentPassword, body.code, body.newPassword, request);
+  }
+
+  @Post("email/change")
+  changeEmail(
+    @Body(new ValidationPipe({ expectedType: EmailChangeDto })) body: EmailChangeDto,
+    @Req() request: HttpAuthRequest,
+  ) {
+    return this.auth.requestEmailChange(body.email, body.currentPassword, body.code, request);
+  }
+
+  @Post("email/verify")
+  verifyEmail(
+    @Body(new ValidationPipe({ expectedType: EmailVerificationDto })) body: EmailVerificationDto,
+    @Req() request: HttpAuthRequest,
+  ) {
+    return this.auth.verifyEmailChange(body.token, request);
   }
 
   @Get("session")

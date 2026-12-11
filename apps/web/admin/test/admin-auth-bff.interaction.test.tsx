@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
-import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
+import { changePasswordRoute, completePasswordResetRoute, loginRoute, logoutRoute, recoverMfaRoute, requestEmailChangeRoute, requestPasswordResetRoute, sessionRoute, verifyEmailChangeRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
 import { productMediaRoute, variantByIdRoute, variantsRoute } from "../src/server/catalogue-routes";
 import { apiCatalogueAdapter } from "../src/catalogue/api-adapter";
 import { CatalogueError, userMessage } from "../src/catalogue/errors";
@@ -73,6 +73,11 @@ function createCookieJar() {
 
 test("admin BFF allows only the fixed auth, catalogue, orders, settings, and policy routes", async () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/auth/login"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/password/forgot"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/password/reset"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/password/change"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/email/change"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/auth/email/verify"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?limit=24&status=draft"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products/00000000-0000-4000-8000-000000000001/media"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/media/00000000-0000-4000-8000-000000000002"), true);
@@ -88,6 +93,74 @@ test("admin BFF allows only the fixed auth, catalogue, orders, settings, and pol
   assert.ok(result instanceof Response);
   assert.equal(result.status, 401);
   assert.equal(calls, 0);
+});
+
+test("password recovery BFF keeps the forgot-password acknowledgement generic and stateless", async () => {
+  let forwardedHeaders: Headers | undefined;
+  const result = await requestPasswordResetRoute(request("/api/admin/auth/password/forgot", { email: "owner@example.test" }), {
+    ...dependencies,
+    fetcher: async (_url, init) => { forwardedHeaders = new Headers(init?.headers); return response({ accepted: true }, 202); },
+  });
+  assert.equal(result.status, 202);
+  assert.deepEqual(await result.json(), { accepted: true });
+  assert.equal(forwardedHeaders?.has("x-csrf-token"), false);
+  assert.equal(forwardedHeaders?.has("x-auray-client-id"), true);
+});
+
+test("password reset and email verification BFF routes forward only challenge data without cookies", async () => {
+  const bearer = token();
+  for (const [handler, path, body] of [
+    [completePasswordResetRoute, "/v1/admin/auth/password/reset", { token: bearer, proofType: "totp", proof: "123456", password: "new password phrase" }],
+    [verifyEmailChangeRoute, "/v1/admin/auth/email/verify", { token: bearer }],
+  ] as const) {
+    let forwardedUrl = "";
+    const result = await handler(request(`/api/admin/auth/${path.split("/").slice(-2).join("/")}`, body), {
+      ...dependencies,
+      fetcher: async (url) => { forwardedUrl = String(url); return response({ ok: true }); },
+    });
+    assert.equal(result.status, 200);
+    assert.equal(forwardedUrl, `https://api.example.test${path}`);
+    assert.equal(result.headers.get("set-cookie")?.includes(adminCookieNames.session), true, "email verification clears stale browser sessions");
+  }
+});
+
+test("password change installs the rotated owner cookie pair and email change retains the current session", async () => {
+  const csrf = token(); const session = token(); const rotatedSession = token(); const rotatedCsrf = token();
+  const cookies = `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`;
+  const changedPassword = await changePasswordRoute(request("/api/admin/auth/password/change", { currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase" }, cookies, csrf), {
+    ...dependencies,
+    fetcher: async () => response({ sessionToken: rotatedSession, csrfToken: rotatedCsrf, idleTimeoutSeconds: 43_200 }, 201),
+  });
+  assert.equal(changedPassword.status, 200);
+  assert.match(changedPassword.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.session}=${rotatedSession}`));
+  assert.match(changedPassword.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.csrf}=${rotatedCsrf}`));
+  assert.doesNotMatch(await changedPassword.text(), new RegExp(`${rotatedSession}|${rotatedCsrf}`), "rotated tokens stay inside cookies");
+
+  const emailChange = await requestEmailChangeRoute(request("/api/admin/auth/email/change", { email: "new-owner@example.test", currentPassword: "current password phrase", code: "654321" }, cookies, csrf), {
+    ...dependencies,
+    fetcher: async () => response({ requested: true }, 201),
+  });
+  assert.equal(emailChange.status, 201);
+  assert.match(emailChange.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.session}=${session}`));
+});
+
+test("credential proof failures preserve browser cookies while expired sessions clear them", async () => {
+  const csrf = token(); const session = token();
+  const cookies = `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`;
+  const wrongProof = await changePasswordRoute(request("/api/admin/auth/password/change", {
+    currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase",
+  }, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "CREDENTIAL_PROOF_INVALID" } }, 403) });
+  assert.equal(wrongProof.status, 403);
+  assert.equal(wrongProof.headers.get("set-cookie"), null, "a rejected password/MFA proof does not clear an otherwise valid browser session");
+
+  const expiredSession = await changePasswordRoute(request("/api/admin/auth/password/change", {
+    currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase",
+  }, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "SESSION_EXPIRED" } }, 401) });
+  assert.equal(expiredSession.status, 401);
+  const deletedSessionCookie = expiredSession.headers.getSetCookie().find((cookie) => cookie.startsWith(`${adminCookieNames.session}=`));
+  assert.ok(deletedSessionCookie, "an expired API session still clears the browser cookie");
+  assert.match(deletedSessionCookie, new RegExp(`^${adminCookieNames.session}=;`), "the deleted session cookie has an empty value");
+  assert.match(deletedSessionCookie, /(?:^|;)\s*Max-Age=0(?:;|$)/i, "the deleted session cookie expires immediately");
 });
 
 test("business settings BFF forwards owner updates with session and CSRF credentials", async () => {

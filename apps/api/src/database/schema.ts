@@ -655,6 +655,35 @@ export const adminMfaRecoveryGrants = pgTable(
   ],
 );
 
+export const adminAccountSecurityChallenges = pgTable(
+  "admin_account_security_challenges",
+  {
+    id: id(),
+    adminUserId: smallint("admin_user_id").notNull().references(() => adminUsers.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    tokenKeyId: varchar("token_key_id", { length: 32 }).notNull(),
+    purpose: varchar("purpose", { length: 24 }).notNull(),
+    targetEmail: varchar("target_email", { length: 320 }).notNull(),
+    credentialVersion: integer("credential_version").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("admin_account_security_challenges_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("admin_account_security_challenges_key_id_format", sql`${table.tokenKeyId} ~ '^[A-Za-z_][A-Za-z0-9_-]{0,31}$'`),
+    check("admin_account_security_challenges_purpose_check", sql`${table.purpose} in ('password_reset', 'email_verification')`),
+    check("admin_account_security_challenges_credential_version_positive", sql`${table.credentialVersion} > 0`),
+    check("admin_account_security_challenges_attempts_check", sql`${table.attempts} >= 0 and ${table.attempts} <= 5`),
+    check("admin_account_security_challenges_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    check("admin_account_security_challenges_terminal_state_check", sql`${table.consumedAt} is null or ${table.revokedAt} is null`),
+    index("admin_account_security_challenges_owner_purpose_expiry_idx").on(table.adminUserId, table.purpose, table.expiresAt),
+    index("admin_account_security_challenges_expiry_idx").on(table.expiresAt),
+  ],
+);
+
 export const adminAuthRateLimits = pgTable(
   "admin_auth_rate_limits",
   {
