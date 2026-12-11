@@ -1,8 +1,8 @@
-import { CatalogueError } from "./errors";
+import { CatalogueError } from "../../../src/catalogue/errors";
 import { mockCategories, mockProducts, mockVariants } from "./mock-fixtures";
-import type { CatalogueAdapter } from "./adapter";
-import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
-import { wouldCreateCategoryCycle } from "./category-hierarchy";
+import type { CatalogueAdapter } from "../../../src/catalogue/adapter";
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductQuery, ProductStatus, Variant, VariantInput } from "../../../src/catalogue/types";
+import { wouldCreateCategoryCycle } from "../../../src/catalogue/category-hierarchy";
 
 let nextId = 10;
 const id = () => `90000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`;

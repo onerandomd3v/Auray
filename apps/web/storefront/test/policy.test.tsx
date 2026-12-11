@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { PolicyDocument } from "../src/components/policy/policy-document";
 import { policyOutline, PolicyText } from "../src/components/policy/policy-text";
 import { ApiError } from "../src/lib/api/errors";
-import { createMockApi } from "../src/lib/api/mock/api";
+import { createMockApi } from "./support/mock-api/api";
 import type { Policy, StorefrontApi } from "../src/lib/api/types";
 import { formatPublishedDate, loadCurrentPolicy } from "../src/lib/policy/load";
 

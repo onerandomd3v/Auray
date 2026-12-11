@@ -47,9 +47,9 @@ These fields are intentionally independent. A delivery quote or delivery-payment
 
 Malformed requests use `400`; semantic field validation uses `422 VALIDATION_FAILED`. Use `404` for missing public resources or invalid scoped tokens; `409` for stale policy, changed cart inventory, reused idempotency key still in progress, or checkout state conflicts; `429 RATE_LIMITED` with `Retry-After`; and `503 SERVICE_UNAVAILABLE` for transient dependency failures. Do not represent a failed payment initiation as a paid order. Repeat an ambiguous initiation with the same payment token to read the existing attempt; do not make a new provider request unless reconciliation establishes that is safe.
 
-## Contract fixtures and mock mode
+## Contract fixtures
 
-The sanitized JSON fixtures provide synthetic examples for loading, empty, error, out-of-stock, stale-policy, checkout pending, payment failed, and confirmed-paid views. They mirror named OpenAPI examples; the contract test keeps both representations synchronized. Keep fixture data synthetic. Frontend behavior must depend on documented response fields only; it must not use order references as credentials, calculate authoritative totals, or set state from provider return query parameters. A payment return triggers a GET of the private order resource and renders its server-provided state.
+The sanitized JSON fixtures provide synthetic examples for loading, empty, error, out-of-stock, stale-policy, checkout pending, payment failed, and confirmed-paid views. They mirror named OpenAPI examples; the contract test keeps both representations synchronized. Test suites may use isolated synthetic fixtures and injected API implementations, but the Storefront runtime always calls NestJS. Keep fixture data synthetic. Frontend behavior must depend on documented response fields only; it must not use order references as credentials, calculate authoritative totals, or set state from provider return query parameters. A payment return triggers a GET of the private order resource and renders its server-provided state.
 
 ## Not specified here
 

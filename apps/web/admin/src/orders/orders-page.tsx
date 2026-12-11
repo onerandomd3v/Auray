@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ComponentType, ReactNode, FormEvent } from "react";
 import { AdminShell } from "../components/admin-shell";
-import { Badge, EmptyState, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
+import { Badge, EmptyState, Feedback, LoadingState } from "../components/feedback";
 import { SearchInput, SelectField } from "../components/form-field";
 import { Button } from "../components/button";
 import { DataTable } from "../components/data-table";
@@ -78,7 +78,6 @@ export function OrdersPage({ adapter: providedAdapter, Shell = AdminShell }: { a
   const canNext = Boolean(page && query.page * query.pageSize < page.total);
 
   return <Shell>
-    {integration.isMock && !providedAdapter && <PreviewStatus />}
     <PageHeader eyebrow="Commerce" title="Orders" description="Review order snapshots and separate payment, fulfilment and delivery states." />
     {adapterError !== null && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order service could not be reached. No order data or sample records are available in this build.</Feedback>}
     {!providedAdapter && integration.isLoading && <LoadingState label="Loading orders" />}

@@ -5,7 +5,7 @@ import type { CatalogueAdapter } from "../src/catalogue/adapter";
 import { unavailableCatalogueAdapter, getCatalogueAdapter } from "../src/catalogue/adapter";
 import { CategoryDialog } from "../src/catalogue/categories-page";
 import { AdminShellView } from "../src/components/admin-shell";
-import { mockCatalogueAdapter } from "../src/catalogue/mock-adapter";
+import { mockCatalogueAdapter } from "./support/catalogue/mock-adapter";
 import type { Category } from "../src/catalogue/types";
 import { AdapterHarness, dom, fillRequiredFields, renderDialog, testing, validCategory } from "./interaction-test-setup";
 
@@ -97,18 +97,12 @@ test("adapter hook surfaces initialization failure and retries the real loader",
   assert.equal(attempts, 2);
 });
 
-test("development adapter loader initializes the actual mock adapter", async () => {
-  const previous = process.env.NODE_ENV;
-  const previousMode = process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
-  Object.defineProperty(process.env, "NODE_ENV", { value: "development", configurable: true, enumerable: true, writable: true });
+test("obsolete runtime flags cannot select the test fixture adapter", async () => {
   process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = "mock";
   try {
-    assert.equal(await getCatalogueAdapter(), mockCatalogueAdapter);
+    assert.notEqual(await getCatalogueAdapter(), mockCatalogueAdapter);
   } finally {
-    if (previous === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
-    else Object.defineProperty(process.env, "NODE_ENV", { value: previous, configurable: true, enumerable: true, writable: true });
-    if (previousMode === undefined) delete process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
-    else process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = previousMode;
+    delete process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
   }
 });
 

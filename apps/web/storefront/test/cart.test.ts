@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiError } from "../src/lib/api/errors";
-import { createMockApi, mockVariantId } from "../src/lib/api/mock/api";
-import { mockProducts } from "../src/lib/api/mock/catalogue";
+import { createMockApi, mockVariantId } from "./support/mock-api/api";
+import { mockProducts } from "./support/mock-api/catalogue";
 import type { StorefrontApi } from "../src/lib/api/types";
 import { addToBag, bagCount, MAX_BAG_LINES, MAX_LINE_QUANTITY, removeLines, sanitizeBag, setLineQuantity } from "../src/lib/cart/bag";
 import { refreshBag } from "../src/lib/cart/refresh";

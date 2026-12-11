@@ -1,6 +1,6 @@
-import type { RefundAdapter, RefundRecord } from "./refunds";
+import type { RefundAdapter, RefundRecord } from "../../../src/orders/refunds";
 import { mockRefundPayments } from "./mock-fixtures";
-import type { RefundAuditEvent, RefundPaymentReview } from "./types";
+import type { RefundAuditEvent, RefundPaymentReview } from "../../../src/orders/types";
 
 const records = new Map<string, RefundRecord>();
 const audit = new Map<string, RefundAuditEvent[]>();

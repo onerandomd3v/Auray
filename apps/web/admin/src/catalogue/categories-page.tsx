@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AdminShell } from "../components/admin-shell";
-import { Badge, EmptyState, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
+import { Badge, EmptyState, Feedback, LoadingState } from "../components/feedback";
 import { SelectField, TextField, TextareaField } from "../components/form-field";
 import { Button, IconButton } from "../components/button";
 import { DataTable } from "../components/data-table";
@@ -23,7 +23,7 @@ type Draft = { name: string; slug: string; description: string; parentId: string
 const blankDraft = (): Draft => ({ name: "", slug: "", description: "", parentId: "", sortOrder: "0", isActive: true });
 
 export function CategoriesPage() {
-  const { adapter, error: adapterError, isLoading: adapterLoading, retry: retryAdapter, isMock } = useCatalogueAdapter();
+  const { adapter, error: adapterError, isLoading: adapterLoading, retry: retryAdapter } = useCatalogueAdapter();
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -57,7 +57,6 @@ export function CategoriesPage() {
   }
 
   return <AdminShell>
-    {isMock && <PreviewStatus />}
     <PageHeader eyebrow="Catalogue" title="Categories" description="Organise products into clear groups." actions={<Button onClick={openCreate}><Plus aria-hidden="true" size={16} />New category</Button>} />
     {adapterError !== null && <Feedback title="Catalogue couldn't be loaded" action={<Button variant="quiet" onClick={retryAdapter}>Try again</Button>}>Your catalogue has not been changed.</Feedback>}
     {notice && <Feedback tone="success" title="Category saved">{notice}</Feedback>}

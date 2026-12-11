@@ -5,9 +5,12 @@ import { VariantPicker } from "../src/components/product/variant-picker";
 import type { Product, Variant } from "../src/lib/api/types";
 import { activeFilters, catalogueHref, hasRefinements, PAGE_SIZE, parseCatalogueQuery, toProductQuery } from "../src/lib/catalogue/query";
 import { productJsonLd, serializeJsonLd } from "../src/lib/catalogue/structured-data";
+import { featuredProduct } from "../src/lib/catalogue/featured-product";
+import { loadHomepageData } from "../src/lib/homepage-data";
 import { colourOptions, defaultSelection, facetsFrom, isSoldOut, priceRange, resolveVariant, sizeOptions, sortSizes } from "../src/lib/catalogue/variants";
 
 let n = 0;
+const emptyProductPage: Product[] = [];
 const variant = (color: string, size: string, inStock = true, kobo = 1000000): Variant => ({
   id: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`,
   color,
@@ -24,6 +27,31 @@ const product = (variants: Variant[], name = "Test Shirt"): Product => ({
   category: { slug: "men", name: "Men", description: null, parentSlug: null },
   images: [{ url: "/a.webp", altText: "Shirt", position: 0 }],
   variants,
+});
+
+test("homepage promotion selects only a product already returned by the published products response", () => {
+  assert.equal(featuredProduct(emptyProductPage), null);
+  const first = product([variant("Olive", "S")], "First published product");
+  const second = product([variant("Black", "M")], "Second published product");
+  assert.equal(featuredProduct([first])?.slug, first.slug);
+  assert.equal(featuredProduct([first, second])?.slug, first.slug);
+  assert.notEqual(featuredProduct([first, second])?.name, "mustard-statement-top");
+});
+
+test("homepage data supports an empty published catalogue without a product lookup", async () => {
+  const productRequests: unknown[] = [];
+  const emptyPage = { data: [], meta: { nextCursor: null } };
+  const client = {
+    async listCategories() { return emptyPage; },
+    async listProducts(query?: unknown) { productRequests.push(query); return emptyPage; },
+    async getProduct() { assert.fail("homepage must not fetch a product outside the published product response"); },
+  } as never;
+  const data = await loadHomepageData(client);
+  assert.equal(data.categories.data.length, 0);
+  assert.equal(data.all.data.length, 0);
+  assert.equal(data.newIn.data.length, 0);
+  assert.equal(data.heroProduct, null);
+  assert.equal(productRequests.length, 2);
 });
 
 test("catalogue query parsing enforces contract limits and rejects unknown values", () => {

@@ -147,7 +147,7 @@ export type StoreInfo = {
   supportHours: string | null;
 };
 
-/** Everything the storefront reads from or sends to the API. Implemented by the live and mock clients. */
+/** Everything the storefront reads from or sends to the API. */
 export interface StorefrontApi {
   listCategories(query?: CategoryQuery): Promise<Page<Category>>;
   listProducts(query?: ProductQuery): Promise<Page<Product>>;

@@ -16,7 +16,6 @@ export default defineConfig({
   webServer: {
     command: "pnpm --filter @auray/admin dev",
     url: baseURL,
-    env: { NEXT_PUBLIC_ADMIN_E2E: "1" },
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
   },

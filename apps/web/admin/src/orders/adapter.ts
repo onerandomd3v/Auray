@@ -38,16 +38,9 @@ export const apiOrdersAdapter: OrdersAdapter = {
   },
 };
 
-let developmentAdapter: Promise<OrdersAdapter> | undefined;
-
-/** The authenticated same-origin order BFF is the default; fixtures require explicit development opt-in. */
+/** The authenticated same-origin order BFF is the only runtime data path. */
 export async function getOrdersAdapter(): Promise<OrdersAdapter> {
-  if (process.env.NODE_ENV !== "development" || process.env.NEXT_PUBLIC_ADMIN_DATA_MODE !== "mock" || process.env.NEXT_PUBLIC_ADMIN_E2E === "1") return apiOrdersAdapter;
-  developmentAdapter ??= import("./mock-adapter").then((module) => module.mockOrdersAdapter).catch((error: unknown) => {
-    developmentAdapter = undefined;
-    throw error;
-  });
-  return developmentAdapter;
+  return typeof window === "undefined" ? unavailableOrdersAdapter : apiOrdersAdapter;
 }
 
 export async function resolveOrdersAdapter(load: () => Promise<OrdersAdapter> = getOrdersAdapter) {

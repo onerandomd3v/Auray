@@ -1,5 +1,5 @@
-import { PolicyError } from "./errors";
-import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "./types";
+import { PolicyError } from "../../../src/policies/errors";
+import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "../../../src/policies/types";
 
 const sampleActivePolicy: PublishedPolicy = Object.freeze({
   versionId: "71000000-0000-4000-8000-000000000001",

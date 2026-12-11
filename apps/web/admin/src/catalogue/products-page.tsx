@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ListFilter, Pencil, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
 import { AdminShell } from "../components/admin-shell";
-import { Badge, EmptyState, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
+import { Badge, EmptyState, Feedback, LoadingState } from "../components/feedback";
 import { SelectField, SearchInput } from "../components/form-field";
 import { Button, ButtonLink } from "../components/button";
 import { ActionMenu } from "../components/action-menu";
@@ -33,7 +33,6 @@ export function ProductsPage({ adapter: providedAdapter, Shell = AdminShell }: {
   const adapterError = providedAdapter ? null : catalogue.error;
   const adapterLoading = providedAdapter ? false : catalogue.isLoading;
   const retryAdapter = catalogue.retry;
-  const isMock = providedAdapter ? false : catalogue.isMock;
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState<ProductQuery>({ limit: pageSize });
@@ -124,7 +123,6 @@ export function ProductsPage({ adapter: providedAdapter, Shell = AdminShell }: {
   }
 
   return <Shell>
-    {isMock && <PreviewStatus />}
     <PageHeader eyebrow="Catalogue" title="Products" description="Manage product details, variants and visibility." actions={<ButtonLink href="/products/new"><Plus aria-hidden="true" size={16} />Add product</ButtonLink>} />
     {adapterError !== null && <Feedback title="Catalogue couldn't be loaded" action={<Button variant="quiet" onClick={retryAdapter}>Try again</Button>}>Your catalogue has not been changed.</Feedback>}
     <form className="grid grid-cols-[minmax(180px,1.5fr)_minmax(150px,1fr)_minmax(140px,1fr)_auto] items-end gap-4 py-4 max-lg:grid-cols-2 max-sm:grid-cols-1" onSubmit={applyFilters} aria-label="Filter products">

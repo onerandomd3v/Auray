@@ -14,8 +14,8 @@ Run relevant commands on the current revision and report actual results. Root co
 ## Coverage in the current suites
 
 - **API and PostgreSQL:** owner authentication and authorization; policy draft/publication and acceptance; guest checkout and private order access; transactional inventory reservation under concurrency; payment initiation/reconciliation and webhook idempotency; refunds; fulfilment; catalogue/media and business settings; transactional notification outbox; and migration behavior.
-- **Storefront:** catalogue/cart/checkout/policy/receipt behavior, mock journeys, live API contract fixtures, token privacy, and bounded SEO pagination.
-- **Admin:** owner interactions and BFF routing for authentication, catalogue, variants/stock, media, orders, refunds, fulfilment, policies and business settings. The suite also checks proxy trust boundaries.
+- **Storefront:** catalogue/cart/checkout/policy/receipt behavior, isolated fixture-backed journeys, live API contract fixtures, token privacy, and bounded SEO pagination.
+- **Admin:** owner interactions and BFF routing for authentication, catalogue, variants/stock, media, orders, refunds, fulfilment, policies and business settings. Test-only injected adapters and fixtures support deterministic interaction tests. The suite also checks proxy trust boundaries.
 - **Operations/workspace:** Compose/Caddy network configuration, signed admin proxy behavior, public API fixture synchronization, and backup/restore script safety. The backup-drill fixture under `infra/backup/fixtures/` may only be applied to the disposable stack in `infra/compose.backup-drill.yml`.
 
 Coverage is not exhaustive for every browser, provider or deployment scenario. Unit and fixture-backed tests do not prove provider-account behavior, production networking, inbox placement, live media delivery or owner acceptance.

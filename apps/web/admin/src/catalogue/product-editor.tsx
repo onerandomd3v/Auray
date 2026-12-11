@@ -11,7 +11,7 @@ import { userMessage } from "./errors";
 import { useCatalogueAdapter } from "./use-catalogue-adapter";
 import { attemptSave, hasDraftChanges, SubmissionLock } from "./form-save";
 import { AdminShell } from "../components/admin-shell";
-import { Badge, EmptyState, Feedback, LoadingState, PreviewStatus } from "../components/feedback";
+import { Badge, EmptyState, Feedback, LoadingState } from "../components/feedback";
 import { SelectField, TextField, TextareaField } from "../components/form-field";
 import { Button } from "../components/button";
 import { PageHeader } from "../components/page-header";
@@ -43,7 +43,7 @@ export function ProductEditorPageView({
   catalogue: CatalogueState;
   Shell?: ShellComponent;
 }) {
-  const { adapter, error: adapterError, isLoading: adapterLoading, retry: retryAdapter, isMock } = catalogue;
+  const { adapter, error: adapterError, isLoading: adapterLoading, retry: retryAdapter } = catalogue;
   const isNew = productId === undefined;
   const [categories, setCategories] = useState<Category[]>([]);
   const [product, setProduct] = useState<Product | null>(null);
@@ -189,7 +189,6 @@ export function ProductEditorPageView({
   }
 
   return <Shell>
-    {isMock && <PreviewStatus />}
     <div className="mb-3"><Link className="inline-flex min-h-11 items-center gap-2 text-caption text-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/products"><ArrowLeft aria-hidden="true" size={15} />Products</Link></div>
     <PageHeader eyebrow="Catalogue / Products" title={isNew ? "New product" : product?.name ?? "Edit product"} description={isNew ? "Add a product to your catalogue." : "Update product details, variants and visibility."} actions={product ? <Button variant="secondary" onClick={requestStatusChange} disabled={changingStatus || saving || dirty}>{changingStatus ? "Updating…" : productStatusTransitions[product.status] === "published" ? "Publish product" : productStatusTransitions[product.status] === "archived" ? "Archive product" : "Return to draft"}<ArrowRight aria-hidden="true" size={15} /></Button> : undefined} />
     {adapterLoading || (adapter && loading) ? <LoadingState label="Loading product details" /> : adapterError !== null ? <Feedback title="Catalogue tools could not start" action={<button className="inline-flex min-h-11 items-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" type="button" onClick={retryAdapter}>Try again</button>}>The catalogue editor could not be loaded. Your data has not been changed.</Feedback> : loadError ? <Feedback title="Product could not be loaded" action={<button className="inline-flex min-h-11 items-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" type="button" onClick={() => void load()}>Try again</button>}>{userMessage(loadError)}</Feedback> : !isNew && !product ? <EmptyState title="Product not found"><Link className="inline-flex min-h-11 items-center text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/products">Return to products</Link></EmptyState> : <>
@@ -221,7 +220,7 @@ export function ProductEditorPageView({
       <section className="border-b border-border py-7" aria-labelledby="media-heading">
         <div className="mb-5"><p className="m-0 eyebrow text-text-muted">Product assets</p><h2 id="media-heading" className="mt-1 mb-0 font-display text-title font-normal">Media</h2></div>
         {product && adapter
-          ? <ProductMediaEditor adapter={adapter} productId={product.id} isMock={isMock} />
+          ? <ProductMediaEditor adapter={adapter} productId={product.id} />
           : <p className="m-0 text-small text-text-muted">Save product details first, then add product images.</p>}
       </section>
       {product && adapter && <VariantsEditor adapter={adapter} product={product} />}

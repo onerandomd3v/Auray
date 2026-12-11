@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PolicyError } from "../src/policies/errors";
-import { getPolicyAdapterForEnvironment } from "../src/policies/adapter";
-import { createMockPolicyAdapter } from "../src/policies/mock-adapter";
+import { getPolicyAdapter } from "../src/policies/adapter";
+import { createMockPolicyAdapter, mockPolicyAdapter } from "./support/policies/mock-adapter";
 import { createPolicyOperationGuard } from "../src/policies/operation-guard";
 import { PolicyManagementPage } from "../src/policies/policy-management-page";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "../src/policies/types";
@@ -149,14 +149,11 @@ test("workspace read failure is sanitized and retry reloads policy data", async 
   assert.equal(attempts, 2);
 });
 
-test("the server-side production policy adapter fails closed without browser session context", async () => {
-  let mockLoads = 0;
-  const adapter = await getPolicyAdapterForEnvironment("production", async () => {
-    mockLoads += 1;
-    return createMockPolicyAdapter();
-  });
-  await assert.rejects(adapter.getDraft(), (error: unknown) => error instanceof PolicyError && error.status === 503 && error.code === "ADMIN_INTEGRATION_UNAVAILABLE");
-  assert.equal(mockLoads, 0);
+test("the runtime policy adapter ignores the obsolete mock mode flag", async () => {
+  process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = "mock";
+  const adapter = await getPolicyAdapter();
+  assert.notEqual(adapter, mockPolicyAdapter);
+  delete process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
 });
 
 test("the owner can review and publish the first policy from an empty workspace", async () => {

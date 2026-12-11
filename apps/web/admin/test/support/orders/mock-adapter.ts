@@ -1,7 +1,7 @@
-import { CatalogueError } from "../catalogue/errors";
+import { CatalogueError } from "../../../src/catalogue/errors";
 import { mockOrders } from "./mock-fixtures";
-import type { GuestDetailsCorrection } from "./types";
-import type { OrdersAdapter } from "./adapter";
+import type { GuestDetailsCorrection } from "../../../src/orders/types";
+import type { OrdersAdapter } from "../../../src/orders/adapter";
 
 export const mockOrdersAdapter: OrdersAdapter = {
   async listOrders(query) {

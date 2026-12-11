@@ -5,8 +5,8 @@ import { AdminHomePage } from "../src/catalogue/admin-home";
 import { CatalogueError, userMessage } from "../src/catalogue/errors";
 import { attemptSave } from "../src/catalogue/form-save";
 import { koboToNgn, koboToNgnInput, ngnToKobo } from "../src/catalogue/money";
-import { mockCategories, mockProducts } from "../src/catalogue/mock-fixtures";
-import { mockCatalogueAdapter } from "../src/catalogue/mock-adapter";
+import { mockCategories, mockProducts } from "./support/catalogue/mock-fixtures";
+import { mockCatalogueAdapter } from "./support/catalogue/mock-adapter";
 import { validateCategory, validateProduct, validateVariant } from "../src/catalogue/validation";
 import { suggestVariantSku } from "../src/catalogue/sku";
 import { Feedback, LoadingState, EmptyState } from "../src/components/feedback";
@@ -236,9 +236,11 @@ test("failed writes preserve the submitted draft without changing the mock catal
   assert.equal(mockProducts.length, before);
 });
 
-test("production adapter fails closed without loading development fixtures", async () => {
+test("runtime adapter fails closed without browser session context even when obsolete mock mode is set", async () => {
   const previous = process.env.NODE_ENV;
+  const previousMode = process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
   Object.defineProperty(process.env, "NODE_ENV", { value: "production", configurable: true, enumerable: true, writable: true });
+  process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = "mock";
   try {
     const adapter = await getCatalogueAdapter();
     assert.equal(adapter, unavailableCatalogueAdapter);
@@ -249,6 +251,8 @@ test("production adapter fails closed without loading development fixtures", asy
   } finally {
     if (previous === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
     else Object.defineProperty(process.env, "NODE_ENV", { value: previous, configurable: true, enumerable: true, writable: true });
+    if (previousMode === undefined) delete process.env.NEXT_PUBLIC_ADMIN_DATA_MODE;
+    else process.env.NEXT_PUBLIC_ADMIN_DATA_MODE = previousMode;
   }
 });
 
@@ -267,7 +271,7 @@ test("form controls connect visible labels and field errors", () => {
   assert.match(markup, /id="name-error"/);
 });
 
-test("admin shell renders catalogue navigation and uses a development-only mock notice", () => {
+test("admin shell renders catalogue navigation", () => {
   const markup = renderToStaticMarkup(<AdminHomePage />);
   assert.match(markup, /Auray Admin home/);
   assert.match(markup, /Products/);

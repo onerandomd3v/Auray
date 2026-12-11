@@ -1,4 +1,4 @@
-import type { OrderRecord, RefundPaymentReview } from "./types";
+import type { OrderRecord, RefundPaymentReview } from "../../../src/orders/types";
 
 const deliveryAddress = { line1: "14 Sample Street", line2: null, city: "Lagos", state: "Lagos", postalCode: null, country: "NG" } as const;
 const item = { productName: "Linen Set", sku: "LINEN-OLIVE-M", size: "M", color: "Olive", quantity: 2, unitPriceKobo: 1250000, lineTotalKobo: 2500000 } as const;
