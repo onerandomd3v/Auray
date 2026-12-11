@@ -5,6 +5,7 @@ export const productImageCropHeight = 1600;
 
 export type ProductImageCrop = {
   zoom: number;
+  /** Relative image translation from centre to the crop edge, in the range -1..1. */
   offsetX: number;
   offsetY: number;
 };
@@ -64,10 +65,14 @@ export async function cropProductImage(
   const widthScale = productImageCropWidth / width;
   const heightScale = productImageCropHeight / height;
   const baseScale = Math.max(widthScale, heightScale);
+  if (!Number.isFinite(crop.offsetX) || crop.offsetX < -1 || crop.offsetX > 1
+    || !Number.isFinite(crop.offsetY) || crop.offsetY < -1 || crop.offsetY > 1) {
+    throw new Error("The crop position is invalid.");
+  }
   const sourceWidth = productImageCropWidth / (baseScale * crop.zoom);
   const sourceHeight = productImageCropHeight / (baseScale * crop.zoom);
-  const sourceX = clamp((width - sourceWidth) / 2 - crop.offsetX / (baseScale * crop.zoom), 0, width - sourceWidth);
-  const sourceY = clamp((height - sourceHeight) / 2 - crop.offsetY / (baseScale * crop.zoom), 0, height - sourceHeight);
+  const sourceX = clamp((width - sourceWidth) / 2 - crop.offsetX * (width - sourceWidth) / 2, 0, width - sourceWidth);
+  const sourceY = clamp((height - sourceHeight) / 2 - crop.offsetY * (height - sourceHeight) / 2, 0, height - sourceHeight);
 
   const canvas = environment.canvas();
   canvas.width = productImageCropWidth;

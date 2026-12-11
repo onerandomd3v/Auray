@@ -31,6 +31,10 @@ type CropSource = { id: number; file: File; previewUrl: string };
 
 const maximumAltTextLength = 500;
 
+function clampNormalizedCropOffset(value: number): number {
+  return Math.max(-1, Math.min(1, value));
+}
+
 function mediaMessage(error: unknown): string {
   if (error instanceof CatalogueError && error.code === "ADMIN_INTEGRATION_UNAVAILABLE") {
     return "Secure product image management is unavailable until the media storage service is connected.";
@@ -164,9 +168,8 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
     return productImageCropOffsetLimits(cropImageSize.width, cropImageSize.height, zoom, bounds.width, bounds.height);
   }
 
-  function setCropPosition(axis: "x" | "y", value: number, zoom = cropZoom) {
-    const limits = cropOffsetLimits(zoom);
-    const offset = Math.max(-100, Math.min(100, value)) / 100 * limits[axis];
+  function setCropPosition(axis: "x" | "y", value: number) {
+    const offset = Math.max(-100, Math.min(100, value)) / 100;
     if (axis === "x") setCropX(offset);
     else setCropY(offset);
   }
@@ -181,8 +184,8 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
     const start = cropDrag.current;
     if (!start || cropBusy) return;
     const limits = cropOffsetLimits();
-    const nextX = Math.max(-limits.x, Math.min(limits.x, start.offsetX + event.clientX - start.x));
-    const nextY = Math.max(-limits.y, Math.min(limits.y, start.offsetY + event.clientY - start.y));
+    const nextX = clampNormalizedCropOffset(start.offsetX + (limits.x ? (event.clientX - start.x) / limits.x : 0));
+    const nextY = clampNormalizedCropOffset(start.offsetY + (limits.y ? (event.clientY - start.y) / limits.y : 0));
     setCropX(nextX);
     setCropY(nextY);
   }
@@ -192,10 +195,7 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
   }
 
   function changeCropZoom(value: number) {
-    const limits = cropOffsetLimits(value);
     setCropZoom(value);
-    setCropX((current) => Math.max(-limits.x, Math.min(limits.x, current)));
-    setCropY((current) => Math.max(-limits.y, Math.min(limits.y, current)));
   }
 
   function discardUpload(upload: UploadDraft) {
@@ -375,8 +375,8 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
   }
 
   const cropLimits = cropOffsetLimits();
-  const cropOffsetXPercent = cropLimits.x ? Math.round(cropX / cropLimits.x * 100) : 0;
-  const cropOffsetYPercent = cropLimits.y ? Math.round(cropY / cropLimits.y * 100) : 0;
+  const cropOffsetXPercent = cropLimits.x ? Math.round(cropX * 100) : 0;
+  const cropOffsetYPercent = cropLimits.y ? Math.round(cropY * 100) : 0;
 
   return <div className="grid min-w-0 gap-5">
     <p className="m-0 text-small text-text-muted">Use JPEG, PNG or WebP images up to 10 MB. Alternative text should describe the garment.</p>
@@ -506,7 +506,7 @@ export function ProductMediaEditor({ adapter, productId, isMock, processImage = 
             draggable={false}
             onLoad={(event) => setCropImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
             className="pointer-events-none object-cover"
-            style={{ transform: `translate(${cropX}px, ${cropY}px) scale(${cropZoom})` }}
+            style={{ transform: `translate(${cropX * cropLimits.x}px, ${cropY * cropLimits.y}px) scale(${cropZoom})` }}
           />
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 border border-white/80 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.35)]" />
         </div>
