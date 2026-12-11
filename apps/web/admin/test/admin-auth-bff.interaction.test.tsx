@@ -95,6 +95,34 @@ test("admin BFF allows only the fixed auth, catalogue, orders, settings, and pol
   assert.equal(calls, 0);
 });
 
+test("admin BFF treats unreadable successful responses as unavailable while preserving valid null", async () => {
+  const req = request("/api/admin/proxy", {}, `${adminCookieNames.session}=${token()}`);
+  const unavailable = await callAdminApi(req, "/v1/admin/orders", "GET", "session", undefined, {
+    ...dependencies,
+    fetcher: async () => new Response("incomplete response", { status: 200 }),
+  });
+  assert.ok(unavailable instanceof Response);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), {
+    error: { code: "ADMIN_SERVICE_UNAVAILABLE", message: "The owner service is temporarily unavailable." },
+  });
+
+  const validNull = await callAdminApi(req, "/v1/admin/orders", "GET", "session", undefined, {
+    ...dependencies,
+    fetcher: async () => response(null, 200),
+  });
+  assert.deepEqual(validNull, { status: 200, payload: null });
+
+  const failedUpstream = await callAdminApi(req, "/v1/admin/orders", "GET", "session", undefined, {
+    ...dependencies,
+    fetcher: async () => new Response("incomplete response", { status: 502 }),
+  });
+  assert.deepEqual(failedUpstream, {
+    status: 502,
+    payload: { error: { code: "OWNER_REQUEST_FAILED", message: "The owner service is temporarily unavailable." } },
+  });
+});
+
 test("password recovery BFF keeps the forgot-password acknowledgement generic and stateless", async () => {
   let forwardedHeaders: Headers | undefined;
   const result = await requestPasswordResetRoute(request("/api/admin/auth/password/forgot", { email: "owner@example.test" }), {

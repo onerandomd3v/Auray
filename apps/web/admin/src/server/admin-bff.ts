@@ -314,7 +314,11 @@ export async function callAdminApi(
 
   let payload: unknown;
   try { payload = await upstream.json(); }
-  catch { payload = null; }
+  catch {
+    if (upstream.status >= 200 && upstream.status < 300)
+      return adminError(503, "ADMIN_SERVICE_UNAVAILABLE", "The owner service is temporarily unavailable.");
+    payload = null;
+  }
   if (upstream.status >= 200 && upstream.status < 300) return { status: upstream.status, payload };
   const bodyRecord = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
   const errorRecord = typeof bodyRecord.error === "object" && bodyRecord.error !== null ? bodyRecord.error as Record<string, unknown> : bodyRecord;
