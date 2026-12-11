@@ -224,7 +224,7 @@ export function ProductEditorPageView({
           ? <ProductMediaEditor adapter={adapter} productId={product.id} isMock={isMock} />
           : <p className="m-0 text-small text-text-muted">Save product details first, then add product images.</p>}
       </section>
-      {product && adapter && <VariantsEditor adapter={adapter} productId={product.id} />}
+      {product && adapter && <VariantsEditor adapter={adapter} product={product} />}
       <section className="border-b border-border py-7" aria-labelledby="visibility-heading">
         <div className="mb-5 flex items-start justify-between"><div><p className="m-0 eyebrow text-text-muted">Catalogue visibility</p><h2 id="visibility-heading" className="mt-1 mb-0 font-display text-title font-normal">Status</h2></div></div>
         {product ? <div className="flex items-center gap-4 py-3"><Badge tone={product.status === "published" ? "success" : "neutral"}>{product.status}</Badge><p className="m-0 text-small text-text-muted">{product.status === "draft" ? "This product is not visible in the storefront." : product.status === "published" ? "This product is currently published." : "This product is archived and not visible in the storefront."}</p></div> : <p className="text-caption text-text-muted">New products start as drafts. You can publish after reviewing the details.</p>}

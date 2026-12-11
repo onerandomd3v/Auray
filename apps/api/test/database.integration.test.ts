@@ -1256,11 +1256,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const availableDifferentSize = await catalogue.adminVariantCreate(productRows[0]!.id, { sku: "TEST-L-BLUE", size: "L", color: "Blue", priceKobo: 2600 });
   await catalogue.adminVariantUpdate(availableDifferentSize.id as string, { onHand: 2 });
   await assert.rejects(catalogue.adminVariantCreate(productRows[0]!.id, { sku: "TEST-1", size: "XL", color: "Blue", priceKobo: 2200 }), (error: unknown) =>
-    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
-    "duplicate SKU conflicts map to 409");
+    typeof error === "object" && error !== null && "getStatus" in error && "getResponse" in error &&
+    (error as { getStatus(): number }).getStatus() === 409 &&
+    JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes("SKU_CONFLICT"),
+    "duplicate SKU conflicts carry the SKU-specific conflict code");
   await assert.rejects(catalogue.adminVariantCreate(productRows[0]!.id, { sku: "TEST-DUPLICATE-PAIR", size: "M", color: "Black", priceKobo: 2200 }), (error: unknown) =>
-    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
-    "duplicate product size/color pairs map to 409");
+    typeof error === "object" && error !== null && "getStatus" in error && "getResponse" in error &&
+    (error as { getStatus(): number }).getStatus() === 409 &&
+    JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes("VARIANT_OPTIONS_CONFLICT"),
+    "duplicate product size/colour pairs carry a distinct conflict code");
   await catalogue.adminProductStatus(productRows[0]!.id, "published");
   const draftProduct=await catalogue.adminProductCreate({categoryId:categoryRows[0]!.id,slug:"draft-hidden-product",name:"Draft hidden product"});
   const inactiveProduct=await catalogue.adminProductCreate({categoryId:inactiveParent.id,slug:"inactive-category-product",name:"Inactive category product"});

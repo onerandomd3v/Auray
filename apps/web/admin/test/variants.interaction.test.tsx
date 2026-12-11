@@ -23,7 +23,7 @@ function ManagedVariantRow({ adapter, initial = validVariant(), refreshInventory
 
 test("variant management labels and first-variant form reflect the saved variant count", async () => {
   const emptyAdapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return []; } };
-  testing.render(<VariantsEditor adapter={emptyAdapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={emptyAdapter} product={validProduct()} />);
   assert.ok(await testing.screen.findByRole("heading", { name: "Add a variant" }));
   assert.ok(testing.screen.getByLabelText(/^SKU/));
   assert.ok(testing.screen.getByRole("button", { name: "Cancel" }));
@@ -39,7 +39,7 @@ test("one or more saved variants use the contextual add-another heading and comp
       ];
     },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   await testing.screen.findByRole("heading", { name: "Add another variant" });
   const summaries = document.querySelectorAll("[id^='variant-trigger-']");
   assert.equal(summaries.length, 2);
@@ -54,7 +54,7 @@ test("one or more saved variants use the contextual add-another heading and comp
 
 test("saved variants start collapsed and their native disclosure can be expanded and collapsed", async () => {
   const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return [validVariant()]; } };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const summary = await findVariantSummary("LINEN-M");
   const panelId = summary.getAttribute("aria-controls")!;
   assert.equal(summary.getAttribute("aria-expanded"), "false");
@@ -77,7 +77,7 @@ test("expanded saved variant edits and saves through the existing adapter contra
     async listVariants() { return [validVariant()]; },
     async updateVariant(id, input) { calls.push([id, input]); return validVariant({ sku: input.sku ?? "LINEN-M", size: input.size ?? "M" }); },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   testing.fireEvent.click(await findVariantSummary("LINEN-M"));
   const form = testing.screen.getByRole("form", { name: "Edit variant LINEN-M" });
   testing.fireEvent.change(testing.within(form).getByLabelText(/^Size/), { target: { value: "L" } });
@@ -94,14 +94,17 @@ test("new variant form can be cancelled and reopened without losing its draft, t
     async listVariants() { return [existing]; },
     async createVariant(_productId, input) { created = validVariant({ id: "created", ...input, priceKobo: String(input.priceKobo), onHand: 0 }); return created; },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
   assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
   const addForm = testing.screen.getByRole("form", { name: "Add another variant" });
   const sku = testing.within(addForm).getByLabelText(/^SKU/) as HTMLInputElement;
-  testing.fireEvent.change(sku, { target: { value: "NEW-SKU" } });
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Size/), { target: { value: "S" } });
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Colour \*/), { target: { value: "Blue" } });
+  assert.equal(sku.value, "LINEN-SET-BLUE-S", "the collapsible create form suggests a normalized product/colour/size SKU");
+  testing.fireEvent.change(sku, { target: { value: "NEW-SKU" } });
+  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Colour \*/), { target: { value: "Olive" } });
+  assert.equal(sku.value, "NEW-SKU", "manual SKU overrides stay intact while variant details change");
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Price \(NGN\)/), { target: { value: "30.25" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
   assert.equal(testing.screen.queryByRole("form", { name: "Add another variant" }), null);
@@ -111,7 +114,7 @@ test("new variant form can be cancelled and reopened without losing its draft, t
   assert.equal((testing.within(reopenedForm).getByLabelText(/^Price \(NGN\)/) as HTMLInputElement).value, "30.25");
   testing.fireEvent.submit(reopenedForm);
   await testing.screen.findByText("Variant added. New variants start with no stock.");
-  assert.deepEqual(created && { sku: created.sku, size: created.size, color: created.color, priceKobo: created.priceKobo }, { sku: "NEW-SKU", size: "S", color: "Blue", priceKobo: "3025" });
+  assert.deepEqual(created && { sku: created.sku, size: created.size, color: created.color, priceKobo: created.priceKobo }, { sku: "NEW-SKU", size: "S", color: "Olive", priceKobo: "3025" });
   assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
   assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
   assert.ok(await findVariantSummary("NEW-SKU"));
@@ -125,7 +128,7 @@ test("invalid variant creation focuses its first error and preserves entered val
     async listVariants() { return []; },
     async createVariant() { saveCalls += 1; return failedSave.promise; },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const addButton = await testing.screen.findByRole("button", { name: "Add variant" });
   const form = addButton.closest("form")!;
   testing.fireEvent.submit(form);
@@ -309,7 +312,7 @@ test("an older inventory refresh cannot replace a stock save completed while it 
       return validVariant({ ...second, onHand: input.onHand ?? second.onHand });
     },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   await testing.screen.findByText("CONFLICT", { selector: "strong" });
   expandVariantRows();
   await testing.screen.findAllByLabelText("On hand quantity");
@@ -355,7 +358,7 @@ test("a stale inventory refresh preserves newer variant metadata and stock", asy
       return latestEditable;
     },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   await testing.screen.findByText("CONFLICT-METADATA", { selector: "strong" });
   expandVariantRows();
   const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
@@ -397,7 +400,7 @@ test("a late earlier inventory refresh cannot replace a newer refresh result", a
     },
     async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
   };
-  testing.render(<VariantsEditor adapter={adapter} productId={validProduct().id} />);
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   await testing.screen.findByText("REFRESH-FIRST", { selector: "strong" });
   expandVariantRows();
   const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];

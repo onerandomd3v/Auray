@@ -3,11 +3,14 @@ import test from "node:test";
 import { createHmac, randomBytes } from "node:crypto";
 import { adminCookieNames, callAdminApi, isAllowedAdminApiPath, readJsonObject } from "../src/server/admin-bff";
 import { loginRoute, logoutRoute, recoverMfaRoute, sessionRoute, verifyMfaRoute } from "../src/server/admin-auth-routes";
-import { productMediaRoute, variantByIdRoute } from "../src/server/catalogue-routes";
+import { productMediaRoute, variantByIdRoute, variantsRoute } from "../src/server/catalogue-routes";
+import { apiCatalogueAdapter } from "../src/catalogue/api-adapter";
+import { CatalogueError, userMessage } from "../src/catalogue/errors";
 import { publishPolicyRoute } from "../src/server/policy-routes";
 import { businessSettingsRoute } from "../src/server/business-settings-routes";
 import { parseOwnerSessionPayload } from "../src/server/admin-session-contract";
 import { authorizeOwnerContent } from "../src/server/owner-route-guard";
+import "./interaction-test-setup";
 
 const token = () => randomBytes(32).toString("base64url");
 const key = token();
@@ -182,6 +185,70 @@ test("business settings BFF preserves only safe conflict and field validation me
   assert.equal(invalid.status, 422);
   assert.deepEqual(body.error.fieldErrors, [{ path: "supportPhone", code: "INVALID_VALUE", message: "Invalid value." }]);
   assert.doesNotMatch(JSON.stringify(body), /private detail|authorization|SECRET/);
+});
+
+test("variant BFF preserves only known structured SKU and option conflicts with safe messages", async () => {
+  const csrf = token();
+  const productId = "00000000-0000-4000-8000-000000000001";
+  const cookies = `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`;
+  for (const [code, message] of [
+    ["SKU_CONFLICT", "That SKU is already in use. Enter a different SKU and try again."],
+    ["VARIANT_OPTIONS_CONFLICT", "A variant with this size and colour already exists for this product. Change the size or colour."],
+  ]) {
+    const result = await variantsRoute(
+      request(`/api/admin/catalog/products/${productId}/variants`, { sku: "LINEN-OLIVE-M", size: "M", color: "Olive", priceKobo: 1000 }, cookies, csrf),
+      { params: Promise.resolve({ productId }) },
+      { ...dependencies, fetcher: async () => response({ code, correlationId: token() }, 409) },
+    );
+    assert.equal(result.status, 409);
+    assert.deepEqual(await result.json(), { error: { code, message } });
+  }
+  const unknown = await variantsRoute(
+    request(`/api/admin/catalog/products/${productId}/variants`, { sku: "LINEN-OLIVE-M", size: "M", color: "Olive", priceKobo: 1000 }, cookies, csrf),
+    { params: Promise.resolve({ productId }) },
+    { ...dependencies, fetcher: async () => response({ code: "SKU_CONFLICT", detail: "private database detail" }, 500) },
+  );
+  assert.equal(unknown.status, 500);
+  assert.deepEqual(await unknown.json(), { error: { code: "OWNER_REQUEST_FAILED", message: "The owner service is temporarily unavailable." } });
+});
+
+test("catalogue adapter carries structured API conflicts through the BFF into owner feedback", async () => {
+  const productId = "00000000-0000-4000-8000-000000000001";
+  const csrf = token();
+  const session = token();
+  const cookies = `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`;
+  const previousFetch = globalThis.fetch;
+  const previousCookie = Object.getOwnPropertyDescriptor(document, "cookie");
+  let upstreamCode = "SKU_CONFLICT";
+  Object.defineProperty(document, "cookie", { configurable: true, get: () => `${adminCookieNames.csrf}=${csrf}` });
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), "https://admin.example.test");
+    const incoming = new Request(url, {
+      method: init?.method,
+      headers: new Headers({ ...Object.fromEntries(new Headers(init?.headers)), origin: dependencies.env.ADMIN_PUBLIC_ORIGIN!, cookie: cookies }),
+      body: init?.body as BodyInit | null | undefined,
+    });
+    return variantsRoute(incoming, { params: Promise.resolve({ productId }) }, {
+      ...dependencies,
+      fetcher: async () => response({ code: upstreamCode }, 409),
+    });
+  };
+  try {
+    for (const [code, expected] of [
+      ["SKU_CONFLICT", "That SKU is already in use. Enter a different SKU and try again."],
+      ["VARIANT_OPTIONS_CONFLICT", "A variant with this size and colour already exists for this product. Change the size or colour."],
+    ]) {
+      upstreamCode = code;
+      await assert.rejects(
+        apiCatalogueAdapter.createVariant(productId, { sku: "SKU-X", size: "M", color: "Olive", priceKobo: 1000 }),
+        (error: unknown) => error instanceof CatalogueError && error.code === code && error.status === 409 && userMessage(error) === expected,
+      );
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousCookie) Object.defineProperty(document, "cookie", previousCookie);
+    else Reflect.deleteProperty(document, "cookie");
+  }
 });
 
 test("owner BFF forwards multipart image bodies without exposing API credentials to the browser", async () => {

@@ -21,6 +21,8 @@ export function userMessage(error: unknown): string {
     if (error.code === "ADMIN_INTEGRATION_UNAVAILABLE") {
       return "Catalogue changes are unavailable until the owner authentication service is connected.";
     }
+    if (error.status === 409 && error.code === "SKU_CONFLICT") return "That SKU is already in use. Enter a different SKU and try again.";
+    if (error.status === 409 && error.code === "VARIANT_OPTIONS_CONFLICT") return "A variant with this size and colour already exists for this product. Change the size or colour.";
     if (error.status === 409) return "This change conflicts with current catalogue data. Review the latest values and try again.";
     if (error.status === 401 || error.status === 403) return "Your owner session could not be verified. Sign in again before making changes.";
     return error.message;
