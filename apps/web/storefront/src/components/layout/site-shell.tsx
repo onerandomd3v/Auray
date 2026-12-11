@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { helpLinks, shopLinks } from "../../lib/navigation";
 import { SiteFooter } from "./site-footer";
 import { SiteHeader } from "./site-header";
+import { DeliveryAnnouncement } from "./delivery-announcement";
 
 /** Skip link, announcement bar, header, main landmark and footer shared by every public page. */
 export async function SiteShell({ children }: { children: ReactNode }) {
@@ -27,10 +28,7 @@ export async function SiteShell({ children }: { children: ReactNode }) {
       >
         Skip to content
       </a>
-      <p className="eyebrow bg-surface-brand px-5 py-2.5 text-center text-ivory print:hidden">
-        <span className="sm:hidden">Delivery quoted after purchase</span>
-        <span className="hidden sm:inline">Delivery is arranged after purchase and quoted separately.</span>
-      </p>
+      <DeliveryAnnouncement />
       <SiteHeader shop={shop} help={helpLinks} />
       <main id="main" tabIndex={-1} className="flex-1 focus:outline-none">
         {children}
