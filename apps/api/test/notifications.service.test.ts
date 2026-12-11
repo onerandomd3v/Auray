@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Pool } from "pg";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
+import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
 import type { EmailSender } from "../src/providers/contracts.js";
 
 process.env.SENDBYTE_FROM ??= "Auray <orders@example.test>";
@@ -132,6 +133,63 @@ test("order status notifications include the current fulfilment stage", async ()
   await new NotificationsService(pool, sender).dispatch(1);
   assert.match(html, /Order status: paid/);
   assert.match(html, /Fulfilment status: dispatched/);
+});
+
+test("account security challenge mail is resolved from an active challenge and keeps the bearer token in the fragment", async () => {
+  const queries: string[] = [];
+  const pool = { query: async (sql: string) => { queries.push(sql); return sql.includes("with candidates")
+    ? { rows: [{ id: "row-security", key: "security-key", type: "admin.account_security.password_reset_requested", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { challengeId: "challenge-id" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 }; } } as unknown as Pool;
+  let sentMessage: { to: string; subject: string; html: string } | undefined;
+  const sender = { sendTransactional: async (message) => { sentMessage = message; return { providerMessageId: "msg-security" }; } } as unknown as EmailSender;
+  const auth = { resolveAccountSecurityEmail: async () => ({ recipient: "owner@example.test", subject: "Reset your Auray Admin password", html: '<p><a href="https://admin.example.test/reset-password#token=secret-token">Continue</a></p>' }) } as unknown as AdminAuthService;
+  assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(sentMessage?.to, "owner@example.test");
+  assert.match(sentMessage?.html ?? "", /#token=secret-token/);
+  assert.equal(queries.some((sql) => sql.includes("cancelled")), false);
+});
+
+test("outbox worker cancels stale account security challenge mail without sending it", async () => {
+  const queries: string[] = [];
+  const pool = { query: async (sql: string) => { queries.push(sql); return sql.includes("with candidates")
+    ? { rows: [{ id: "row-stale-security", key: "security-key", type: "admin.account_security.email_verification_requested", recipient: "new@example.test", senderEmail: "Auray <orders@example.test>", payload: { challengeId: "stale-id" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 }; } } as unknown as Pool;
+  let sends = 0;
+  const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "unused" }; } } as unknown as EmailSender;
+  const auth = { resolveAccountSecurityEmail: async () => null } as unknown as AdminAuthService;
+  assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(sends, 0);
+  assert.match(queries.at(-1)!, /status='cancelled'/);
+});
+
+test("temporary SendByte failure retries a valid account security email with its stable outbox key", async () => {
+  const updates: Array<{ sql: string; values?: unknown[] }> = [];
+  const pool = { query: async (sql: string, values?: unknown[]) => {
+    if (sql.includes("with candidates")) return { rows: [{ id: "row-security-retry", key: "stable-security-key", type: "admin.account_security.password_reset_requested", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { challengeId: "challenge-retry" }, attempt: 2 }] };
+    updates.push({ sql, values });
+    return { rows: [], rowCount: 1 };
+  } } as unknown as Pool;
+  const auth = { resolveAccountSecurityEmail: async () => ({ recipient: "owner@example.test", subject: "Reset your Auray Admin password", html: "<p>opaque bearer link</p>" }) } as unknown as AdminAuthService;
+  const sender = { sendTransactional: async (message) => {
+    assert.equal(message.idempotencyKey, "stable-security-key");
+    throw new Error("temporary SendByte outage");
+  } } as unknown as EmailSender;
+  assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  assert.match(updates.at(-1)!.sql, /status='pending'/);
+  assert.deepEqual(updates.at(-1)!.values, ["row-security-retry", 30, "provider_unavailable", 2]);
+});
+
+test("security notifications use fixed copy without credentials or caller supplied payload", async () => {
+  const pool = { query: async (sql: string) => {
+    return sql.includes("with candidates")
+      ? { rows: [{ id: "row-alert", key: "alert-key", type: "admin.account_security.password_changed", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { password: "must-not-appear", token: "secret" }, attempt: 1 }] }
+      : { rows: [], rowCount: 1 };
+  } } as unknown as Pool;
+  let html = "";
+  const sender = { sendTransactional: async (message) => { html = message.html; return { providerMessageId: "msg-alert" }; } } as unknown as EmailSender;
+  await new NotificationsService(pool, sender).dispatch(1);
+  assert.match(html, /password for your Auray Admin account was changed/i);
+  assert.doesNotMatch(html, /must-not-appear|secret/);
 });
 
 test("delivery webhook event duplicate is idempotent and never overwrites a prior event", async () => {

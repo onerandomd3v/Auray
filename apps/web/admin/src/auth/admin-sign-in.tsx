@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, Feedback } from "../components/feedback";
 import { Button } from "../components/button";
@@ -157,6 +158,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
         <TextField id="admin-email" label="Email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={320} />
         <TextField id="admin-password" label="Password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} maxLength={256} />
         <Button type="submit" disabled={busy}>{busy ? "Checking…" : "Continue"}</Button>
+        <Link className="min-h-11 content-center text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/forgot-password">Forgot password?</Link>
       </form>}
 
       {step === "verify" && <div className="grid gap-5">

@@ -138,6 +138,11 @@ test("admin route policy defaults every admin controller path to owner authoriza
   assert.equal(adminRoutePolicy("admin/future", "report", "GET"), "owner");
   assert.equal(adminRoutePolicy("Admin/Future", "report", "GET"), "owner", "case variants remain protected");
   assert.equal(adminRoutePolicy("admin/auth", "login", "POST"), "restricted_auth");
+  assert.equal(adminRoutePolicy("admin/auth", "password/forgot", "POST"), "restricted_auth");
+  assert.equal(adminRoutePolicy("admin/auth", "password/reset", "POST"), "restricted_auth");
+  assert.equal(adminRoutePolicy("admin/auth", "email/verify", "POST"), "restricted_auth");
+  assert.equal(adminRoutePolicy("admin/auth", "password/change", "POST"), "owner");
+  assert.equal(adminRoutePolicy("admin/auth", "email/change", "POST"), "owner");
   assert.equal(adminRoutePolicy("admin/auth", "mfa/recovery-enrollment", "POST"), "restricted_auth");
   assert.equal(adminRoutePolicy("admin/auth", "mfa/recovery-enrollment", "GET"), "owner",
     "a GET alias cannot expose a recovery seed without owner authorization");
@@ -333,6 +338,32 @@ test("admin authentication routes require the BFF key and a session; auth respon
   });
   assert.equal(nullRecoveryPassword.status, 400,
     "a supplied null password must fail DTO validation before recovery service work");
+  const publicSecurityHeaders = {
+    "content-type": "application/json",
+    origin: "https://admin.example.invalid",
+    "x-auray-bff-key-id": "current",
+    "x-auray-bff-key": JSON.parse(process.env.ADMIN_BFF_KEYS).current,
+    "x-auray-client-id": randomBytes(32).toString("base64url"),
+  };
+  const publicResetRequest = await fetch(`${base}/v1/admin/auth/password/forgot`, {
+    method: "POST", headers: publicSecurityHeaders, body: JSON.stringify({ email: "owner@example.invalid" }),
+  });
+  assert.equal(publicResetRequest.status, 503,
+    "stateless forgot-password requests pass the restricted route policy without a session or CSRF cookie, then fail closed when the database is unavailable");
+  const wrongOriginResetRequest = await fetch(`${base}/v1/admin/auth/password/forgot`, {
+    method: "POST", headers: { ...publicSecurityHeaders, origin: "https://attacker.example.invalid" }, body: JSON.stringify({ email: "owner@example.invalid" }),
+  });
+  assert.equal(wrongOriginResetRequest.status, 403, "public recovery still enforces the exact configured Origin");
+  const publicResetProof = await fetch(`${base}/v1/admin/auth/password/reset`, {
+    method: "POST", headers: publicSecurityHeaders,
+    body: JSON.stringify({ token: randomBytes(32).toString("base64url"), proofType: "totp", proof: "123456", password: "new password phrase" }),
+  });
+  assert.equal(publicResetProof.status, 503, "valid reset DTO reaches the API without a session or CSRF cookie but cannot bypass database availability");
+  const publicEmailVerify = await fetch(`${base}/v1/admin/auth/email/verify`, {
+    method: "POST", headers: { ...publicSecurityHeaders, origin: "https://attacker.example.invalid" },
+    body: JSON.stringify({ token: randomBytes(32).toString("base64url") }),
+  });
+  assert.equal(publicEmailVerify.status, 403, "email verification is stateless but retains exact-origin enforcement");
   const mixedCaseAdminPath = await fetch(`${base}/v1/ADMIN/auth/session`, {
     headers: {
       "x-auray-bff-key-id": "current",

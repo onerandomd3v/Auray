@@ -114,9 +114,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await migrate(db, { migrationsFolder });
   await pool.query("truncate store_settings");
   const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
+  const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
+    await businessSettingsMigrationClient.query("drop table if exists admin_account_security_challenges");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [accountSecurityMigrationHash]);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
     await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
     await businessSettingsMigrationClient.query("commit");
@@ -157,6 +160,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
     const productMediaLifecycleMigrationHash = await hashFor("0022_product_media_lifecycle.sql");
     const businessSettingsMigrationHash = await hashFor("0023_business_settings_owner_contract.sql");
+    const accountSecurityMigrationHash = await hashFor("0024_admin_account_security.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
       await migrationClient.query("drop trigger if exists orders_enqueue_email on orders");
       await migrationClient.query("drop function if exists auray_enqueue_order_email()");
@@ -179,6 +183,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        await migrationClient.query("drop table if exists admin_account_security_challenges");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [accountSecurityMigrationHash]);
         // Rewind the current head migration before removing older entries so Drizzle
         // can replay the intentionally simulated legacy schema in order.
         await migrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
@@ -261,7 +267,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       "0012 revokes a populated pre-auth legacy session before credentials can be used under the new auth model");
   });
   await pool.query(`TRUNCATE TABLE
-    active_policy, admin_auth_challenges, admin_auth_rate_limits, admin_mfa_recovery_grants, admin_recovery_codes, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
+    active_policy, admin_account_security_challenges, admin_auth_challenges, admin_auth_rate_limits, admin_mfa_recovery_grants, admin_recovery_codes, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
     delivery_payment_events, delivery_quotes, email_delivery_events, email_outbox,
     guest_order_tokens, order_items, orders, payment_attempts, payment_events, payment_initiation_tokens,
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
@@ -425,7 +431,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 33, "expected all commerce and admin-auth tables in public schema");
+  assert.equal(Number(tables[0]?.count), 34, "expected all commerce and admin-auth tables in public schema");
+  assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
+    "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(
     "select column_name from information_schema.columns where table_schema='public' and table_name='store_settings'",
   );
@@ -502,7 +510,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   );
   assert.equal(adminRows[0]!.email, "schema-test@example.invalid", "duplicate bootstrap leaves the existing owner intact");
   const adminId = adminRows[0]!.id;
-  await context.test("admin login requires password plus non-replayed TOTP and recovery cannot issue a session directly", async () => {
+  await context.test("admin login requires password plus non-replayed TOTP and recovery cannot issue a session directly", async (authContext) => {
     const encryptionKey = randomBytes(32).toString("base64url");
     const bffKey = randomBytes(32).toString("base64url");
     const clientId = randomBytes(32).toString("base64url");
@@ -1081,6 +1089,108 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const rateBuckets = (await pool.query<{ bucket_hash: string }>("select bucket_hash from admin_auth_rate_limits")).rows.map((row) => row.bucket_hash);
     assert.ok(rateBuckets.every((bucketHash) => bucketHash !== "schema-test@example.invalid" && bucketHash !== clientId && bucketHash !== "127.0.0.1"),
       "persisted auth rate-limit identities do not contain the raw email, client ID, or peer address");
+
+    await authContext.test("account security reset, password change and email verification are transactional and single use", async () => {
+      await pool.query("delete from admin_auth_rate_limits");
+      const unknownResponse = await auth.requestPasswordReset("unknown@example.invalid", postRequest());
+      assert.deepEqual(unknownResponse, { accepted: true });
+      assert.equal(Number((await pool.query("select count(*)::int as count from admin_account_security_challenges")).rows[0]!.count), 0,
+        "unknown addresses receive a generic acknowledgement without creating a challenge");
+      assert.deepEqual(await auth.requestPasswordReset("schema-test@example.invalid", postRequest()), { accepted: true });
+      const firstChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='password_reset' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
+      const firstEmail = await auth.resolveAccountSecurityEmail(firstChallenge.id);
+      assert.ok(firstEmail);
+      assert.match(firstEmail.html, /#token=[A-Za-z0-9_-]{43}/, "bearer token is carried in the URL fragment");
+      const firstToken = /#token=([A-Za-z0-9_-]{43})/.exec(firstEmail.html)![1]!;
+      assert.equal((await pool.query("select payload from email_outbox where event_type='admin.account_security.password_reset_requested' order by created_at desc limit 1")).rows[0]!.payload.challengeId, firstChallenge.id,
+        "transactional outbox stores only a challenge identifier, never its bearer token");
+      await pool.query("update admin_account_security_challenges set expires_at=created_at+interval '1 millisecond' where id=$1", [firstChallenge.id]);
+      await pool.query("select pg_sleep(0.01)");
+      await assert.rejects(auth.completePasswordReset(firstToken, "recovery_code", "A".repeat(22), "recovered password phrase", postRequest()), /Unauthorized/,
+        "expired reset token cannot change the password");
+      await pool.query("update admin_account_security_challenges set expires_at=clock_timestamp()+interval '1 hour' where id=$1", [firstChallenge.id]);
+
+      await auth.requestPasswordReset("schema-test@example.invalid", postRequest());
+      await assert.rejects(auth.completePasswordReset(firstToken, "recovery_code", "A".repeat(22), "recovered password phrase", postRequest()), /Unauthorized/,
+        "a superseded reset token remains invalid even if its expiry is extended in the test fixture");
+      const activeChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='password_reset' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
+      const activeEmail = await auth.resolveAccountSecurityEmail(activeChallenge.id);
+      const tokenForReset = /#token=([A-Za-z0-9_-]{43})/.exec(activeEmail!.html)![1]!;
+      await assert.rejects(auth.completePasswordReset(tokenForReset, "recovery_code", "A".repeat(22), "recovered password phrase", postRequest()), /Unauthorized/,
+        "invalid MFA proof is rejected");
+      assert.equal(Number((await pool.query("select attempts from admin_account_security_challenges where id=$1", [activeChallenge.id])).rows[0]!.attempts), 1,
+        "failed proof consumes a bounded challenge attempt");
+      const recoveryProof = rotated.recoveryCodes[0]!;
+      const resetRace = await Promise.allSettled([
+        auth.completePasswordReset(tokenForReset, "recovery_code", recoveryProof, "recovered password phrase", postRequest()),
+        auth.completePasswordReset(tokenForReset, "recovery_code", recoveryProof, "recovered password phrase", postRequest()),
+      ]);
+      assert.equal(resetRace.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent reset attempts consume the challenge and recovery proof once");
+      assert.equal(resetRace.filter((entry) => entry.status === "rejected").length, 1);
+      assert.equal(await (async () => { try { await auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${liveSession.sessionToken}` } }, false); return true; } catch { return false; } })(), false,
+        "password recovery revokes prior sessions");
+      assert.equal((await pool.query("select token_key_id from admin_account_security_challenges where id=$1", [activeChallenge.id])).rows[0]!.token_key_id, "next");
+
+      await pool.query("delete from admin_auth_rate_limits");
+      const loginStep = Math.floor(Date.now() / 30_000);
+      // Previous replay tests deliberately advanced the stored step to exercise future-window boundaries.
+      // Reset only this isolated fixture so the account-security flow does not need to wait for that test window.
+      await pool.query("update admin_users set totp_last_step=$1 where id=1", [loginStep - 1]);
+      const ownerLogin = await auth.login("schema-test@example.invalid", "recovered password phrase", postRequest()) as { challengeToken: string; challengeCsrfToken: string };
+      const ownerSession = await auth.completeChallenge(ownerLogin.challengeToken, totpCode(activeTotpSecret, loginStep * 30_000 + 1_000), postRequest(ownerLogin.challengeCsrfToken)) as { sessionToken: string; csrfToken: string };
+      const passwordStep = loginStep + 1;
+      const passwordChangeRequest = {
+        method: "POST", headers: { ...postRequest().headers, authorization: `Bearer ${ownerSession.sessionToken}`, "x-csrf-token": ownerSession.csrfToken },
+      };
+      await assert.rejects(auth.changePassword("incorrect current password", totpCode(activeTotpSecret, passwordStep * 30_000 + 1_000), "changed password phrase", passwordChangeRequest), /Unauthorized/,
+        "password change rejects an incorrect current password");
+      await assert.rejects(auth.changePassword("recovered password phrase", wrongTotpCode(activeTotpSecret), "changed password phrase", passwordChangeRequest), /Unauthorized/,
+        "password change rejects an invalid authenticator proof");
+      const passwordRace = await Promise.allSettled([
+        auth.changePassword("recovered password phrase", totpCode(activeTotpSecret, passwordStep * 30_000 + 1_000), "changed password phrase", passwordChangeRequest),
+        auth.changePassword("recovered password phrase", totpCode(activeTotpSecret, passwordStep * 30_000 + 1_000), "changed password phrase", passwordChangeRequest),
+      ]);
+      assert.equal(passwordRace.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent password changes consume the fresh TOTP step and session once");
+      assert.equal(passwordRace.filter((entry) => entry.status === "rejected").length, 1);
+      const changedPasswordSession = (passwordRace.find((entry) => entry.status === "fulfilled") as PromiseFulfilledResult<{ sessionToken: string; csrfToken: string }>).value;
+      await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${ownerSession.sessionToken}` } }, false), /Unauthorized/,
+        "password change rotates the current session token");
+      assert.doesNotThrow(() => assert.match(changedPasswordSession.sessionToken, /^[A-Za-z0-9_-]{43}$/));
+
+      while (Math.floor(Date.now() / 30_000) <= loginStep) await new Promise((resolveWait) => setTimeout(resolveWait, 250));
+      const emailStep = Math.floor(Date.now() / 30_000) + 1;
+      await auth.requestEmailChange("new-owner@example.invalid", "changed password phrase", totpCode(activeTotpSecret, emailStep * 30_000 + 1_000), {
+        method: "POST", headers: { ...postRequest().headers, authorization: `Bearer ${changedPasswordSession.sessionToken}`, "x-csrf-token": changedPasswordSession.csrfToken },
+      });
+      assert.equal((await pool.query("select email from admin_users where id=1")).rows[0]!.email, "schema-test@example.invalid",
+        "login identity remains unchanged until verification");
+      const emailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
+      const verificationEmail = await auth.resolveAccountSecurityEmail(emailChallenge.id);
+      const verifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(verificationEmail!.html)![1]!;
+      await pool.query("update admin_account_security_challenges set expires_at=created_at+interval '1 millisecond' where id=$1", [emailChallenge.id]);
+      await pool.query("select pg_sleep(0.01)");
+      await assert.rejects(auth.verifyEmailChange(verifyToken, postRequest()), /Unauthorized/, "expired login-email verification is rejected");
+      await pool.query("update admin_account_security_challenges set expires_at=clock_timestamp()+interval '1 hour' where id=$1", [emailChallenge.id]);
+      await pool.query("update admin_users set totp_last_step=$1 where id=1", [emailStep - 1]);
+      await auth.requestEmailChange("newer-owner@example.invalid", "changed password phrase", totpCode(activeTotpSecret, emailStep * 30_000 + 1_000), {
+        method: "POST", headers: { ...postRequest().headers, authorization: `Bearer ${changedPasswordSession.sessionToken}`, "x-csrf-token": changedPasswordSession.csrfToken },
+      });
+      await assert.rejects(auth.verifyEmailChange(verifyToken, postRequest()), /Unauthorized/, "superseded verification cannot be replayed");
+      const currentEmailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
+      const currentEmail = await auth.resolveAccountSecurityEmail(currentEmailChallenge.id);
+      const currentVerifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(currentEmail!.html)![1]!;
+      const verifyRace = await Promise.allSettled([auth.verifyEmailChange(currentVerifyToken, postRequest()), auth.verifyEmailChange(currentVerifyToken, postRequest())]);
+      assert.equal(verifyRace.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent email verification can be consumed only once");
+      assert.equal((await pool.query("select email from admin_users where id=1")).rows[0]!.email, "newer-owner@example.invalid");
+      await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${changedPasswordSession.sessionToken}` } }, false), /Unauthorized/,
+        "verified email change revokes the current session and forces sign-in again");
+      const securityEvents = (await pool.query<{ event_type: string }>("select event_type from email_outbox where event_type like 'admin.account_security.%'")).rows.map((row) => row.event_type);
+      assert.ok(securityEvents.includes("admin.account_security.password_changed"));
+      assert.ok(securityEvents.includes("admin.account_security.password_recovered"));
+      assert.ok(securityEvents.includes("admin.account_security.email_changed"));
+      // Keep the following operator-recovery assertions independent of the temporary account mutations above.
+      await pool.query("update admin_users set email='schema-test@example.invalid',password_hash=$1 where id=1", [await hashPassword(ownerPassword)]);
+    });
 
     await pool.query("update admin_users set disabled_at=clock_timestamp() where id=1");
     const operatorEnv = {

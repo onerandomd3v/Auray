@@ -16,7 +16,7 @@ export type AdminBffDependencies = Readonly<{
 }>;
 
 const allowedRoutes = [
-  /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout)$/,
+  /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout|password\/(?:forgot|reset|change)|email\/(?:change|verify))$/,
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
@@ -235,7 +235,7 @@ export async function callAdminApi(
 
   let csrf: string | null = null;
   if (method !== "GET") {
-    if (path !== "/v1/admin/auth/login") {
+    if (!new Set(["/v1/admin/auth/login", "/v1/admin/auth/password/forgot", "/v1/admin/auth/password/reset", "/v1/admin/auth/email/verify"]).has(path)) {
       csrf = validCsrf(request);
       if (!csrf) return adminError(403, "CSRF_INVALID", "Refresh the page and try again.");
     }
@@ -265,7 +265,7 @@ export async function callAdminApi(
     if (origin) headers.set("origin", origin);
   }
 
-  const requiresClientIdentity = /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment(?:\/confirm)?|mfa\/recovery-codes\/rotate)$/.test(path);
+  const requiresClientIdentity = /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment(?:\/confirm)?|mfa\/recovery-codes\/rotate|password\/(?:forgot|reset|change)|email\/(?:change|verify))$/.test(path);
   if (requiresClientIdentity) {
     const identitySource = env.ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE ?? "signed-proxy";
     const addressHeader = identitySource === "vercel"
@@ -332,12 +332,20 @@ export async function callAdminApi(
       (candidateCode === "SKU_CONFLICT" || candidateCode === "VARIANT_OPTIONS_CONFLICT")
     ? candidateCode
     : null;
+  const emailConflictCode = upstream.status === 409 && /^\/v1\/admin\/auth\/email\/(?:change|verify)$/.test(path) &&
+      (candidateCode === "LOGIN_EMAIL_IN_USE" || candidateCode === "LOGIN_EMAIL_UNCHANGED")
+    ? candidateCode
+    : null;
   const safeCode = candidateCode === "SKU_CONFLICT" || candidateCode === "VARIANT_OPTIONS_CONFLICT"
     ? variantConflictCode ?? "OWNER_REQUEST_FAILED"
     : candidateCode;
   const error: Record<string, unknown> = {
-    code: safeCode,
-    message: variantConflictCode === "SKU_CONFLICT"
+    code: emailConflictCode ?? safeCode,
+    message: emailConflictCode === "LOGIN_EMAIL_IN_USE"
+      ? "That email address is already assigned to an Admin account. Enter a different address."
+      : emailConflictCode === "LOGIN_EMAIL_UNCHANGED"
+        ? "Enter an email address different from the current Admin login email."
+        : variantConflictCode === "SKU_CONFLICT"
       ? "That SKU is already in use. Enter a different SKU and try again."
       : variantConflictCode === "VARIANT_OPTIONS_CONFLICT"
         ? "A variant with this size and colour already exists for this product. Change the size or colour."

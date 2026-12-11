@@ -13,7 +13,8 @@ Independent Next.js owner dashboard (port 3001), backed by the NestJS owner API 
 - `/orders/[reference]` — read an individual order and its authoritative payment and fulfilment states.
 - `/refunds` — review eligible product payment attempts and request owner-authorized refunds.
 - `/policies` — edit a revisioned business-policy draft, preview saved text safely, review active and historical published versions, and explicitly confirm publication.
-- `/settings` — manage customer-facing business name and support contacts with optimistic concurrency.
+- `/settings` — manage customer-facing business details and separate Admin login email/password security actions.
+- `/forgot-password`, `/reset-password`, `/verify-email` — owner account recovery and new login-email verification pages.
 
 ## Catalogue integration boundary
 

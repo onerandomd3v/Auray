@@ -1,15 +1,20 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { Pool } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { EMAIL_SENDER } from "../providers/providers.module.js";
 import { ProviderError, type EmailDeliveryEvent, type EmailSender } from "../providers/contracts.js";
+import { AdminAuthService } from "../admin-auth/admin-auth.service.js";
 
 const LEASE_SECONDS = 60;
 const MAX_BATCH = 100;
 
 @Injectable()
 export class NotificationsService {
-  constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined, @Inject(EMAIL_SENDER) private readonly sender: EmailSender) {}
+  constructor(
+    @Inject(DATABASE_POOL) private readonly pool: Pool | undefined,
+    @Inject(EMAIL_SENDER) private readonly sender: EmailSender,
+    @Optional() @Inject(AdminAuthService) private readonly adminAuth?: AdminAuthService,
+  ) {}
 
   /** Claim and deliver a bounded batch. Safe to run from multiple API workers. */
   async dispatch(limit = 25, retryFailed = false): Promise<{ sent: number; retried: number; failed: number; requeued: number }> {
@@ -33,6 +38,35 @@ export class NotificationsService {
       try {
         if (!row.senderEmail) throw new ProviderError("SendByte", "configuration", false);
         const data = row.payload;
+        if (row.type === "admin.account_security.password_reset_requested" || row.type === "admin.account_security.email_verification_requested") {
+          const challengeId = typeof data.challengeId === "string" ? data.challengeId : "";
+          if (!this.adminAuth) throw new ProviderError("SendByte", "configuration", false);
+          const email = await this.adminAuth.resolveAccountSecurityEmail(challengeId);
+          if (!email || email.recipient !== row.recipient) {
+            await pool.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+            continue;
+          }
+          const result = await this.sender.sendTransactional({ to: email.recipient, from: row.senderEmail, subject: email.subject, html: email.html, idempotencyKey: row.key });
+          const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
+            claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+            where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
+          if (completed.rowCount) sent++;
+          continue;
+        }
+        const securityNotices: Record<string, { subject: string; html: string }> = {
+          "admin.account_security.password_changed": { subject: "Auray Admin password changed", html: "<p>The password for your Auray Admin account was changed.</p><p>If you did not make this change, contact your account operator immediately.</p>" },
+          "admin.account_security.password_recovered": { subject: "Auray Admin password recovery completed", html: "<p>The password for your Auray Admin account was reset.</p><p>If you did not make this change, contact your account operator immediately.</p>" },
+          "admin.account_security.email_changed": { subject: "Auray Admin login email changed", html: "<p>The login email for your Auray Admin account was changed.</p><p>If you did not make this change, contact your account operator immediately.</p>" },
+        };
+        const securityNotice = securityNotices[row.type];
+        if (securityNotice) {
+          const result = await this.sender.sendTransactional({ to: row.recipient, from: row.senderEmail, ...securityNotice, idempotencyKey: row.key });
+          const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
+            claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+            where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
+          if (completed.rowCount) sent++;
+          continue;
+        }
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";

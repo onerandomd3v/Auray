@@ -21,6 +21,9 @@ const restrictedAuthRoutes = new Set([
   "POST admin/auth/mfa/recovery",
   "POST admin/auth/mfa/recovery-enrollment",
   "POST admin/auth/mfa/recovery-enrollment/confirm",
+  "POST admin/auth/password/forgot",
+  "POST admin/auth/password/reset",
+  "POST admin/auth/email/verify",
 ]);
 
 function pathValues(value: unknown): string[] {
