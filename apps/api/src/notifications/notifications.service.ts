@@ -52,9 +52,10 @@ export class NotificationsService {
             where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
           if (!completed.rowCount) {
             // A newer worker may have cancelled this challenge after claiming the row while this provider send was still in flight.
-            // Preserve that cancellation and record only the first accepted provider ID for webhook matching.
-            completed = await pool.query(`update email_outbox set provider_message_id=$2,updated_at=clock_timestamp()
-              where id=$1 and status='cancelled' and provider_message_id is null`, [row.id, result.providerMessageId]);
+            // Preserve cancellation and the first provider ID; mark acceptance only if no later delivery event won the race.
+            completed = await pool.query(`update email_outbox set provider_message_id=coalesce(provider_message_id,$2),
+              delivery_status=case when delivery_status='queued' then 'sent' else delivery_status end,updated_at=clock_timestamp()
+              where id=$1 and status='cancelled'`, [row.id, result.providerMessageId]);
           }
           if (completed.rowCount) sent++;
           continue;
