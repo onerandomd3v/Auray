@@ -146,7 +146,8 @@ test("account security challenge mail is resolved from an active challenge and k
   assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
   assert.equal(sentMessage?.to, "owner@example.test");
   assert.match(sentMessage?.html ?? "", /#token=secret-token/);
-  assert.equal(queries.some((sql) => sql.includes("cancelled")), false);
+  assert.ok(queries.some((sql) => sql.includes("status in ('processing','cancelled')")),
+    "accepted provider sends retain tracking if challenge revocation races the completion update");
 });
 
 test("outbox worker cancels stale account security challenge mail without sending it", async () => {
@@ -160,6 +161,69 @@ test("outbox worker cancels stale account security challenge mail without sendin
   assert.deepEqual(await new NotificationsService(pool, sender, auth).dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
   assert.equal(sends, 0);
   assert.match(queries.at(-1)!, /status='cancelled'/);
+});
+
+test("challenge revocation during SendByte delivery keeps cancellation, provider tracking and webhook matching", async () => {
+  let status: "processing" | "cancelled" | "sent" = "processing";
+  let providerMessageId: string | null = null;
+  let sends = 0;
+  let acceptedEvent = false;
+  let releaseProvider!: () => void;
+  let providerEntered!: () => void;
+  const providerGate = new Promise<void>((resolve) => { releaseProvider = resolve; });
+  const enteredGate = new Promise<void>((resolve) => { providerEntered = resolve; });
+  const sql: string[] = [];
+  const row = { id: "row-revoked-in-flight", key: "stable-challenge-key", type: "admin.account_security.email_verification_requested", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { challengeId: "challenge-in-flight" }, attempt: 4 };
+  const client = {
+    query: async (statement: string) => {
+      if (statement === "begin" || statement === "commit" || statement === "rollback") return { rows: [] };
+      if (statement.includes("select id from email_outbox where provider_message_id=$1")) return { rows: providerMessageId ? [{ id: row.id }] : [] };
+      if (statement.includes("insert into email_delivery_events")) {
+        if (acceptedEvent) return { rows: [] };
+        acceptedEvent = true;
+        return { rows: [{ id: "event-1" }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const pool = {
+    query: async (statement: string, values?: unknown[]) => {
+      sql.push(statement);
+      if (statement.includes("with candidates")) {
+        if (status === "cancelled" || status === "sent") return { rows: [] };
+        status = "processing";
+        return { rows: [row] };
+      }
+      if (statement.includes("set status=case when status='cancelled'")) {
+        assert.deepEqual(values, [row.id, "provider-accepted-message", row.attempt]);
+        if (status === "processing" || status === "cancelled") {
+          status = status === "cancelled" ? "cancelled" : "sent";
+          providerMessageId = String(values?.[1]);
+          return { rowCount: 1, rows: [] };
+        }
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    connect: async () => client,
+  } as unknown as Pool;
+  const sender = { sendTransactional: async () => { sends += 1; providerEntered(); await providerGate; return { providerMessageId: "provider-accepted-message" }; } } as unknown as EmailSender;
+  const auth = { resolveAccountSecurityEmail: async () => ({ recipient: row.recipient, subject: "Verify your login email", html: "opaque link" }) } as unknown as AdminAuthService;
+  const service = new NotificationsService(pool, sender, auth);
+  const inFlight = service.dispatch(1);
+  await enteredGate;
+  status = "cancelled"; // Challenge revocation races after resolution, while SendByte is accepting the message.
+  releaseProvider();
+
+  assert.deepEqual(await inFlight, { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(status, "cancelled", "provider acceptance does not reactivate a revoked challenge row");
+  assert.equal(providerMessageId, "provider-accepted-message", "provider message ID remains available for delivery tracking");
+  assert.match(sql.at(-1)!, /status in \('processing','cancelled'\) and attempt_count=\$3/);
+  assert.match(sql.at(-1)!, /case when status='cancelled' then 'cancelled' else 'sent' end/);
+  assert.deepEqual(await service.recordDelivery({ eventId: "sendbyte-event-1", providerMessageId, status: "delivered", retryable: false }), { duplicate: false, matched: true });
+  assert.deepEqual(await service.recordDelivery({ eventId: "sendbyte-event-1", providerMessageId, status: "delivered", retryable: false }), { duplicate: true, matched: true });
+  assert.deepEqual(await service.dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(sends, 1, "a cancelled challenge email is never dispatched again");
 });
 
 test("temporary SendByte failure retries a valid account security email with its stable outbox key", async () => {

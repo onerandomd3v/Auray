@@ -144,6 +144,22 @@ test("password change installs the rotated owner cookie pair and email change re
   assert.match(emailChange.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.session}=${session}`));
 });
 
+test("credential proof failures preserve browser cookies while expired sessions clear them", async () => {
+  const csrf = token(); const session = token();
+  const cookies = `${adminCookieNames.session}=${session}; ${adminCookieNames.csrf}=${csrf}`;
+  const wrongProof = await changePasswordRoute(request("/api/admin/auth/password/change", {
+    currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase",
+  }, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "CREDENTIAL_PROOF_INVALID" } }, 403) });
+  assert.equal(wrongProof.status, 403);
+  assert.equal(wrongProof.headers.get("set-cookie"), null, "a rejected password/MFA proof does not clear an otherwise valid browser session");
+
+  const expiredSession = await changePasswordRoute(request("/api/admin/auth/password/change", {
+    currentPassword: "current password phrase", code: "123456", newPassword: "new password phrase",
+  }, cookies, csrf), { ...dependencies, fetcher: async () => response({ error: { code: "SESSION_EXPIRED" } }, 401) });
+  assert.equal(expiredSession.status, 401);
+  assert.match(expiredSession.headers.get("set-cookie") ?? "", new RegExp(`${adminCookieNames.session}=`), "an expired API session still clears the browser cookie");
+});
+
 test("business settings BFF forwards owner updates with session and CSRF credentials", async () => {
   const csrf = token();
   const session = token();

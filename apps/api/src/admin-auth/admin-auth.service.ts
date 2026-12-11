@@ -1,6 +1,7 @@
 import {
   Injectable,
   Inject,
+  Logger,
   HttpException,
   HttpStatus,
   Optional,
@@ -33,6 +34,8 @@ const ARGON_MEMORY_KIB = 19_456;
 const ARGON_PASSES = 2;
 const ARGON_PARALLELISM = 1;
 const CHALLENGE_SECONDS = 5 * 60;
+
+class AccountSecurityEmailEnqueueError extends Error {}
 const RECOVERY_GRANT_SECONDS = 15 * 60;
 const RECOVERY_CODE_COUNT = 10;
 const PASSWORD_RESET_SECONDS = 15 * 60;
@@ -339,6 +342,7 @@ export function generateTotpUri(secret: string, email: string): string {
 
 @Injectable()
 export class AdminAuthService implements CatalogueOwnerAuthorizer {
+  private readonly logger = new Logger(AdminAuthService.name);
   constructor(
     @Inject(DATABASE_POOL) private readonly pool: Pool | undefined,
     @Optional() private readonly env: NodeJS.ProcessEnv = process.env,
@@ -838,30 +842,38 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
   async requestPasswordReset(emailInput: string, request: AuthRequest): Promise<{ accepted: true }> {
     assertAdminOrigin(request, this.env);
     const clientId = requireTrustedClientId(request, this.env);
-    await Promise.all([
-      this.rateLimit(`password-reset-request-client|${clientId}`, 5),
-      this.rateLimit("password-reset-request-capacity|1", 60),
-    ]);
+    await this.rateLimit(`password-reset-request-client|${clientId}`, 5);
+    await this.rateLimit("password-reset-request-capacity|1", 60);
     const email = emailInput.trim().toLowerCase();
-    const outcome = await this.transaction(async (client) => {
-      const result = await client.query<AdminRecord>(
-        "select id,email,password_hash,totp_secret_encrypted,totp_enabled_at,totp_last_step,credential_version,disabled_at,mfa_state from admin_users where id=1 and email=$1 for update",
-        [email],
-      );
-      const owner = result.rows[0];
-      if (owner && !owner.disabled_at && owner.mfa_state === "active" && owner.totp_secret_encrypted && owner.totp_enabled_at) {
-        await this.revokeAccountSecurityChallenges(client, "password_reset");
-        await this.insertAccountSecurityChallenge(client, owner, "password_reset", owner.email);
-        await client.query(
-          "insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.password_reset_requested','admin_user','1','{}'::jsonb)",
+    try {
+      return await this.transaction(async (client) => {
+        const result = await client.query<AdminRecord>(
+          "select id,email,password_hash,totp_secret_encrypted,totp_enabled_at,totp_last_step,credential_version,disabled_at,mfa_state from admin_users where id=1 and email=$1 for update",
+          [email],
         );
-      } else {
-        // Keep the unknown-address path free of account-specific response details.
-        createHmac("sha256", randomBytes(32)).update(email).digest();
-      }
-      return { accepted: true as const };
-    });
-    return outcome;
+        const owner = result.rows[0];
+        if (owner && !owner.disabled_at && owner.mfa_state === "active" && owner.totp_secret_encrypted && owner.totp_enabled_at) {
+          try {
+            await this.revokeAccountSecurityChallenges(client, "password_reset");
+            await this.insertAccountSecurityChallenge(client, owner, "password_reset", owner.email);
+            await client.query(
+              "insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.password_reset_requested','admin_user','1','{}'::jsonb)",
+            );
+          } catch {
+            // Roll back account-specific writes, then return the same public acknowledgement as for unknown addresses.
+            throw new AccountSecurityEmailEnqueueError();
+          }
+        } else {
+          // Keep the unknown-address path free of account-specific response details.
+          createHmac("sha256", randomBytes(32)).update(email).digest();
+        }
+        return { accepted: true as const };
+      });
+    } catch (error) {
+      if (!(error instanceof AccountSecurityEmailEnqueueError)) throw error;
+      this.logger.error("Admin account-security email enqueue failed.");
+      return { accepted: true };
+    }
   }
 
   async completePasswordReset(
@@ -875,10 +887,8 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     const clientId = requireTrustedClientId(request, this.env);
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new UnauthorizedException();
     this.checkPasswordShape(password);
-    await Promise.all([
-      this.rateLimit(`password-reset-proof-client|${clientId}`, 5),
-      this.rateLimit("password-reset-proof-capacity|1", 60),
-    ]);
+    await this.rateLimit(`password-reset-proof-client|${clientId}`, 5);
+    await this.rateLimit("password-reset-proof-capacity|1", 60);
     const tokenHash = hash(token);
     const completed = await this.transaction(async (client) => {
       const ownerResult = await client.query<AdminRecord>(
@@ -921,19 +931,26 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
 
       const passwordHash = await hashPassword(password);
       if (owner.credential_version >= 2_147_483_647) throw new ServiceUnavailableException();
+      const consumed = await client.query(
+        `update admin_account_security_challenges set consumed_at=clock_timestamp()
+         where id=$1 and admin_user_id=1 and purpose='password_reset' and credential_version=$2
+           and expires_at>clock_timestamp() and consumed_at is null and revoked_at is null and attempts<=5
+         returning id`,
+        [challenge.id, owner.credential_version],
+      );
+      if (consumed.rowCount !== 1) throw new UnauthorizedException();
       if (matchedStep !== undefined) {
         const stepped = await client.query(
           "update admin_users set totp_last_step=$1 where id=1 and (totp_last_step is null or totp_last_step < $1)",
           [matchedStep],
         );
-        if (stepped.rowCount !== 1) return false;
+        if (stepped.rowCount !== 1) throw new UnauthorizedException();
       }
       const updated = await client.query(
         "update admin_users set password_hash=$1,credential_version=credential_version+1,updated_at=clock_timestamp() where id=1 and credential_version=$2",
         [passwordHash, owner.credential_version],
       );
-      if (updated.rowCount !== 1) return false;
-      await client.query("update admin_account_security_challenges set consumed_at=clock_timestamp() where id=$1", [challenge.id]);
+      if (updated.rowCount !== 1) throw new UnauthorizedException();
       await this.revokeAccountSecurityChallenges(client);
       await this.revokeAuthenticationChallenges(client);
       await client.query("update admin_mfa_recovery_grants set revoked_at=clock_timestamp() where admin_user_id=1 and consumed_at is null and revoked_at is null");
@@ -983,13 +1000,13 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       if (!session || !timingSafeEqual(Buffer.from(session.csrf_token_hash), Buffer.from(hash(csrf)))) return null;
       if (!(await verifyPassword(currentPassword, owner.password_hash))) {
         await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.password_change_failed','admin_user','1','{}'::jsonb)");
-        return null;
+        return { invalidProof: true as const };
       }
       const secret = decryptTotpSecret(owner.totp_secret_encrypted, this.env);
       const step = matchingTotpStep(secret, code);
       if (step === undefined || owner.totp_last_step !== null && BigInt(owner.totp_last_step) >= BigInt(step)) {
         await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.password_change_failed','admin_user','1','{\"reason\":\"mfa\"}'::jsonb)");
-        return null;
+        return { invalidProof: true as const };
       }
       if (owner.credential_version >= 2_147_483_647) throw new ServiceUnavailableException();
       const passwordHash = await hashPassword(newPassword);
@@ -1018,6 +1035,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       return { sessionToken, csrfToken, idleTimeoutSeconds: IDLE_TIMEOUT_MINUTES * 60 };
     });
     if (!result) throw new UnauthorizedException();
+    if ("invalidProof" in result) throw new ForbiddenException({ code: "CREDENTIAL_PROOF_INVALID", message: "Review your current password and authenticator code and try again." });
     return result;
   }
 
@@ -1055,7 +1073,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       if (!session || !timingSafeEqual(Buffer.from(session.csrf_token_hash), Buffer.from(hash(csrf)))) return false;
       if (!(await verifyPassword(currentPassword, owner.password_hash))) {
         await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.login_email_change_failed','admin_user','1','{}'::jsonb)");
-        return false;
+        return { invalidProof: true as const };
       }
       if (email === owner.email) throw new ConflictException({ code: "LOGIN_EMAIL_UNCHANGED" });
       const conflict = await client.query("select 1 from admin_users where email=$1 and id<>1 limit 1", [email]);
@@ -1064,7 +1082,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       const step = matchingTotpStep(secret, code);
       if (step === undefined || owner.totp_last_step !== null && BigInt(owner.totp_last_step) >= BigInt(step)) {
         await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.login_email_change_failed','admin_user','1','{\"reason\":\"mfa\"}'::jsonb)");
-        return false;
+        return { invalidProof: true as const };
       }
       const stepped = await client.query("update admin_users set totp_last_step=$1 where id=1 and (totp_last_step is null or totp_last_step<$1)", [step]);
       if (stepped.rowCount !== 1) return false;
@@ -1076,6 +1094,8 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       );
       return true;
     });
+    if (queued && typeof queued === "object" && "invalidProof" in queued)
+      throw new ForbiddenException({ code: "CREDENTIAL_PROOF_INVALID", message: "Review your current password and authenticator code and try again." });
     if (!queued) throw new UnauthorizedException();
     return { requested: true };
   }
@@ -1084,10 +1104,8 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     assertAdminOrigin(request, this.env);
     const clientId = requireTrustedClientId(request, this.env);
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new UnauthorizedException();
-    await Promise.all([
-      this.rateLimit(`email-verification-client|${clientId}`, 5),
-      this.rateLimit("email-verification-capacity|1", 60),
-    ]);
+    await this.rateLimit(`email-verification-client|${clientId}`, 5);
+    await this.rateLimit("email-verification-capacity|1", 60);
     const tokenHash = hash(token);
     const verified = await this.transaction(async (client) => {
       const ownerResult = await client.query<AdminRecord>(
@@ -1111,7 +1129,14 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
         return false;
       }
       if (owner.credential_version >= 2_147_483_647) throw new ServiceUnavailableException();
-      await client.query("update admin_account_security_challenges set consumed_at=clock_timestamp() where id=$1", [challenge.id]);
+      const consumed = await client.query(
+        `update admin_account_security_challenges set consumed_at=clock_timestamp()
+         where id=$1 and admin_user_id=1 and purpose='email_verification' and credential_version=$2
+           and expires_at>clock_timestamp() and consumed_at is null and revoked_at is null and attempts<=5
+         returning id`,
+        [challenge.id, owner.credential_version],
+      );
+      if (consumed.rowCount !== 1) throw new UnauthorizedException();
       await this.revokeAccountSecurityChallenges(client);
       await this.revokeAuthenticationChallenges(client);
       await client.query("update admin_mfa_recovery_grants set revoked_at=clock_timestamp() where admin_user_id=1 and consumed_at is null and revoked_at is null");
@@ -1127,7 +1152,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
           throw new ConflictException({ code: "LOGIN_EMAIL_IN_USE" });
         throw error;
       }
-      if (updated.rowCount !== 1) return false;
+      if (updated.rowCount !== 1) throw new UnauthorizedException();
       await client.query(
         "insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.login_email_changed','admin_user','1',$1::jsonb)",
         [JSON.stringify({ previousEmailHash: hash(owner.email), newEmailHash: hash(challenge.target_email) })],

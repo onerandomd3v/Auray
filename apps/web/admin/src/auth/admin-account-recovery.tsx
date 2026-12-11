@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "../components/button";
 import { Input, Select } from "../components/form-field";
 
@@ -17,9 +17,12 @@ export function AdminAccountRecovery({ flow }: { flow: Flow }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const parsedFlows = useRef(new Set<Flow>());
 
   useEffect(() => {
     if (flow === "forgot") return;
+    if (parsedFlows.current.has(flow)) return;
+    parsedFlows.current.add(flow);
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     const supplied = fragment.get("token") ?? "";
     window.history.replaceState(null, "", window.location.pathname);

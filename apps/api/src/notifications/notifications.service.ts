@@ -47,9 +47,10 @@ export class NotificationsService {
             continue;
           }
           const result = await this.sender.sendTransactional({ to: email.recipient, from: row.senderEmail, subject: email.subject, html: email.html, idempotencyKey: row.key });
-          const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
+          const completed = await pool.query(`update email_outbox set status=case when status='cancelled' then 'cancelled' else 'sent' end,
+            delivery_status='sent',provider_message_id=$2,
             claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
-            where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
+            where id=$1 and status in ('processing','cancelled') and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
           if (completed.rowCount) sent++;
           continue;
         }

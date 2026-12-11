@@ -68,7 +68,7 @@ test("Account & Security submits a verified login-email change as a separate own
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
-test("reset page removes its fragment token from browser history before interaction", async () => {
+test("reset page preserves a valid fragment token across Strict Mode effect replay", async () => {
   const originalFetch = globalThis.fetch;
   const token = "R".repeat(43);
   window.history.replaceState(null, "", `/reset-password#token=${token}`);
@@ -78,13 +78,24 @@ test("reset page removes its fragment token from browser history before interact
     return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
   };
   try {
-    testing.render(<AdminAccountRecovery flow="reset" />);
+    testing.render(<React.StrictMode><AdminAccountRecovery flow="reset" /></React.StrictMode>);
     await testing.screen.findByLabelText(/^New password/);
     assert.equal(window.location.hash, "");
+    assert.equal(testing.screen.queryByRole("alert"), null, "effect replay does not misclassify the removed fragment as an invalid link");
     testing.fireEvent.change(document.getElementById("reset-proof")!, { target: { value: "123456" } });
     testing.fireEvent.change(document.getElementById("reset-new-password")!, { target: { value: "recovered password phrase" } });
     testing.fireEvent.submit(testing.screen.getByRole("button", { name: "Reset password" }).closest("form")!);
     await testing.screen.findByRole("status");
     assert.equal(submitted.token, token);
   } finally { globalThis.fetch = originalFetch; window.history.replaceState(null, "", "/"); }
+});
+
+test("recovery page still reports a genuinely invalid fragment", async () => {
+  window.history.replaceState(null, "", "/reset-password#token=short");
+  try {
+    testing.render(<React.StrictMode><AdminAccountRecovery flow="reset" /></React.StrictMode>);
+    assert.match((await testing.screen.findByRole("alert")).textContent ?? "", /invalid or expired/i);
+    assert.equal(window.location.hash, "");
+    assert.equal(testing.screen.getByRole("button", { name: "Reset password" }).hasAttribute("disabled"), true);
+  } finally { window.history.replaceState(null, "", "/"); }
 });
