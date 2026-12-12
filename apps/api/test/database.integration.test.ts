@@ -484,6 +484,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const strandedKey = `products/${mediaProductId}/stranded-upload.webp`;
     await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values($1,$2,$3,$4,'Stranded upload','image/webp',100,2,'uploading')", [strandedMediaId, mediaProductId, strandedKey, `https://media.example.test/${strandedKey}`]);
     mediaObjects.add(strandedKey);
+    assert.equal((await mediaService.list(mediaProductId)).find((row) => row.id === strandedMediaId)?.uploadActive, false,
+      "a stranded row is reported inactive only when the per-upload fence can be acquired");
     failMediaDeleteKey = strandedKey;
     await assert.rejects(mediaService.delete(strandedMediaId), ProviderError,
       "cleanup failure leaves an abandoned upload available for retry");
@@ -517,15 +519,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const uploadCompletion = new Promise<void>((resolve) => { completeUpload = resolve; });
       nextMediaUploadGate = { started: markUploadStarted, completion: uploadCompletion };
       const concurrentUpload = mediaService.upload(deletingProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Upload admitted before deletion");
-      await uploadStarted;
-      const inFlightMediaId = (await pool.query<{ id: string }>("select id from product_media where product_id=$1 and storage_state='uploading'", [deletingProductId])).rows[0]!.id;
-      await assert.rejects(mediaService.delete(inFlightMediaId), (error: unknown) =>
-        typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
-        "an owner cannot recover a media row while its upload transaction still holds the per-upload fence");
-      await assert.rejects(deletionCatalogue.prepareProductDeletion(deletingProductId, null), (error: unknown) =>
-        typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
-        "deletion cannot start while an upload is in flight");
-      completeUpload();
+      try {
+        await uploadStarted;
+        const inFlightMediaId = (await pool.query<{ id: string }>("select id from product_media where product_id=$1 and storage_state='uploading'", [deletingProductId])).rows[0]!.id;
+        assert.equal((await mediaService.list(deletingProductId)).find((row) => row.id === inFlightMediaId)?.uploadActive, true,
+          "the gallery reports a row as active while its upload transaction holds the per-upload fence");
+        await assert.rejects(mediaService.delete(inFlightMediaId), (error: unknown) =>
+          typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+          "an owner cannot recover a media row while its upload transaction still holds the per-upload fence");
+        await assert.rejects(deletionCatalogue.prepareProductDeletion(deletingProductId, null), (error: unknown) =>
+          typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+          "deletion cannot start while an upload is in flight");
+      } finally {
+        completeUpload();
+        await concurrentUpload.catch(() => undefined);
+      }
       const concurrentUploadResult = await concurrentUpload;
       await mediaService.delete(String(concurrentUploadResult.id));
 

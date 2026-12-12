@@ -8,21 +8,22 @@ import { ProviderError, type ObjectStorage } from "../src/providers/contracts.js
 const productId = "00000000-0000-4000-8000-000000000001";
 const mediaId = "00000000-0000-4000-8000-000000000002";
 
-function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturnsRow = true, deleteRowFailures = 0) {
+function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturnsRow = true, deleteRowFailures = 0, hideUploadFailure = false) {
   const calls: Array<{ query: string; params: unknown[] }> = [];
   let state = "ready";
+  let uploadActive = false;
   const db = {
     execute: async (query: { queryChunks: unknown[] }) => {
       const result = new PgDialect().sqlToQuery(query as never); calls.push({ query: result.sql, params: result.params });
       if (result.sql.startsWith("select id,deletion_state from products")) return { rows: [{ id: productId, deletion_state: "active" }] };
       if (result.sql.startsWith("select id from products")) return { rows: [{ id: productId }] };
       if (result.sql.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
-      if (result.sql.startsWith("select pg_try_advisory_xact_lock")) return { rows: [{ acquired: true }] };
+      if (result.sql.startsWith("select pg_try_advisory_xact_lock")) return { rows: [{ acquired: !uploadActive }] };
       if (result.sql.startsWith("insert into product_media")) { state = "uploading"; return { rows: [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] }; }
       if (result.sql.startsWith("select id from product_media where id") && result.sql.includes("storage_state='uploading'")) return { rows: state === "uploading" ? [{ id: mediaId }] : [] };
       if (result.sql.startsWith("update product_media set storage_state='ready'")) { if (readyUpdateReturnsRow) state = "ready"; return { rows: readyUpdateReturnsRow ? [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] : [] }; }
       if (result.sql.startsWith("select id,product_id as \"productId\",storage_key")) return { rows: [{ id: mediaId, productId, storageKey: "products/test/one.webp", storageState: state }] };
-      if (result.sql.startsWith("update product_media set storage_state='deleting'")) { state = "deleting"; return { rows: result.sql.includes("returning id") ? [{ id: mediaId }] : [] }; }
+      if (result.sql.startsWith("update product_media set storage_state='deleting'")) { if (hideUploadFailure && result.sql.includes("storage_state in ('uploading','ready','deleting')")) throw new Error("temporary database hide failure"); state = "deleting"; return { rows: result.sql.includes("returning id") ? [{ id: mediaId }] : [] }; }
       if (result.sql.startsWith("delete from product_media")) { if (deleteRowFailures > 0) { deleteRowFailures -= 1; throw new Error("temporary database delete failure"); } state = "deleted"; return { rows: [] }; }
       if (result.sql.startsWith("select id,product_id as \"productId\",public_url")) return { rows: [{ id: mediaId, productId, storageState: state }] };
       return { rows: [] };
@@ -30,7 +31,7 @@ function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturn
   };
   Object.assign(db, { transaction: async <T>(callback: (tx: typeof db) => Promise<T>) => callback(db) });
   const storage: ObjectStorage = { upload: async () => {}, get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/webp" }), delete: async () => {}, ...storageOverride };
-  return { service: new ProductMediaService(db as never, storage), calls, storage, setState(value: string) { state = value; } };
+  return { service: new ProductMediaService(db as never, storage), calls, storage, setState(value: string) { state = value; }, setUploadActive(value: boolean) { uploadActive = value; } };
 }
 
 async function validImage(): Promise<Buffer> { return sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 32, g: 80, b: 120 } } }).png().toBuffer(); }
@@ -109,6 +110,18 @@ test("failed compensating deletion restores a durable deleting row for owner cle
   assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")), "the object key remains visible through its original durable row in deleting state");
 });
 
+test("upload compensation keeps the object if PostgreSQL cannot hide its ready row", async (context) => {
+  const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
+  context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
+  let deletes = 0;
+  const { service, calls } = fixture({ upload: async () => {}, delete: async () => { deletes += 1; } }, false, 0, true);
+  const body = await validImage();
+  await assert.rejects(service.upload(productId, { buffer: body, size: body.length, mimetype: "image/png" }, "Linen shirt"), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409);
+  assert.equal(deletes, 0, "do not remove a provider object while its database row may still be public");
+  assert.equal(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")), true);
+});
+
 test("upload fails closed when the public media origin is not configured", async (context) => {
   const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
   context.after(() => { if (previous !== undefined) process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
@@ -153,6 +166,15 @@ test("owner removal recovers a stranded upload only when its database writer is 
   await service.delete(mediaId);
   assert.ok(calls.some((call) => call.query.startsWith("select pg_try_advisory_xact_lock")), "cleanup acquires the per-upload fence before changing state");
   assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'") && call.query.includes("storage_state='uploading'")), "recovery changes the abandoned row into a durable cleanup state");
+});
+
+test("media list distinguishes an actively uploading row from a stranded upload", async () => {
+  const { service, setState, setUploadActive } = fixture();
+  setState("uploading");
+  setUploadActive(true);
+  assert.equal((await service.list(productId))[0]?.uploadActive, true);
+  setUploadActive(false);
+  assert.equal((await service.list(productId))[0]?.uploadActive, false);
 });
 
 test("delete marks media hidden before the provider call and retains a retryable row on R2 failure", async () => {

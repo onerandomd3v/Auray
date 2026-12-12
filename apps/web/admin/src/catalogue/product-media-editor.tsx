@@ -109,6 +109,34 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
     }
   }, [adapter, productId]);
 
+  const refreshGallery = useCallback(async () => {
+    const currentRequest = ++requestId.current;
+    const startingMutationVersion = mutationVersion.current;
+    try {
+      const result = await adapter.listProductMedia(productId);
+      if (currentRequest !== requestId.current || startingMutationVersion !== mutationVersion.current) return;
+      setMedia([...result].sort((a, b) => a.position - b.position));
+      setUploads((current) => current.map((upload) => upload.cleanupRequired
+        ? { ...upload, cleanupRequired: result.some((item) => item.storageState !== "ready" && !upload.recoveryMediaIds.includes(item.id)) }
+        : upload));
+    } catch {
+      // Keep the last known gallery state when a background refresh is unavailable.
+    }
+  }, [adapter, productId]);
+
+  const hasActiveMediaUploads = media.some((item) => item.storageState === "uploading" && item.uploadActive !== false);
+
+  useEffect(() => {
+    if (!hasActiveMediaUploads) return;
+    const refresh = () => { void refreshGallery(); };
+    const interval = window.setInterval(refresh, 2_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [hasActiveMediaUploads, refreshGallery]);
+
   useEffect(() => {
     void load();
     return () => {
@@ -408,9 +436,10 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
         const altText = altDrafts[item.id] ?? item.altText;
         const altDirty = altText !== item.altText;
         const busy = savingAltId !== null || uploadingId !== null || deleting;
+        const activeUpload = item.storageState === "uploading" && item.uploadActive !== false;
         return <article key={item.id} className="min-w-0 border border-border p-3">
           {item.storageState === "uploading" || item.storageState === "deleting"
-            ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload was interrupted. Remove this image to clean it up; an active upload must finish first." : "Image removal is pending. Use Remove image to retry."}</div>
+            ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? activeUpload ? "Image upload is in progress. This gallery updates automatically when it finishes." : "Upload was interrupted. Remove this image to clean it up." : "Image removal is pending. Use Remove image to retry."}</div>
             : <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={900} height={1200} unoptimized />}
           <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
           <input
@@ -429,7 +458,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button type="button" variant="secondary" disabled={!altDirty || busy} onClick={() => void saveAltText(item)}>{savingAltId === item.id ? "Saving…" : "Save text"}</Button>
             {altDirty && <Button type="button" variant="quiet" disabled={busy} onClick={() => setAltDrafts((current) => { const next = { ...current }; delete next[item.id]; return next; })}>Cancel</Button>}
-            <IconButton label="Remove image" disabled={busy} onClick={() => { setDeleteError(""); setPendingDelete(item); }}><Trash2 aria-hidden="true" size={16} /></IconButton>
+            {(!activeUpload || item.storageState !== "uploading") && <IconButton label="Remove image" disabled={busy} onClick={() => { setDeleteError(""); setPendingDelete(item); }}><Trash2 aria-hidden="true" size={16} /></IconButton>}
           </div>
           <p className="sr-only" aria-live="polite">Image {index + 1} of {media.length}</p>
         </article>;

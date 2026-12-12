@@ -196,7 +196,7 @@ test("media upload keeps failed files for retry and shows confirmed images on su
 test("failed persisted uploads refresh for cleanup and retain the selected file for retry", async () => {
   let uploadAttempts = 0;
   let listAttempts = 0;
-  const incomplete = media({ id: "incomplete-upload", storageState: "uploading" });
+  const incomplete = media({ id: "incomplete-upload", storageState: "uploading", uploadActive: false });
   const saved = media({ id: "saved-after-cleanup" });
   let incompletePresent = false;
   const adapter: CatalogueAdapter = {
@@ -231,6 +231,25 @@ test("failed persisted uploads refresh for cleanup and retain the selected file 
   await testing.screen.findByText("Image uploaded.");
   assert.equal(uploadAttempts, 2);
   assert.ok(testing.screen.getByRole("img", { name: "Olive linen shirt" }));
+});
+
+test("active uploads cannot be removed and the gallery refreshes when another upload finishes", async () => {
+  let active = true;
+  const inProgress = media({ id: "remote-active-upload", storageState: "uploading", uploadActive: true });
+  const completed = media({ ...inProgress, storageState: "ready", uploadActive: undefined });
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() { return [{ ...(active ? inProgress : completed) }]; },
+    async deleteProductMedia() { throw new Error("An active upload must not be removed."); },
+  };
+  renderMedia(adapter);
+  await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
+  assert.equal(testing.screen.queryByRole("button", { name: "Remove image" }), null);
+
+  active = false;
+  testing.fireEvent.focus(window);
+  await testing.screen.findByRole("img", { name: "Olive linen shirt" });
+  assert.ok(testing.screen.getByRole("button", { name: "Remove image" }));
 });
 
 test("media alternative text and confirmed removal update the gallery", async () => {

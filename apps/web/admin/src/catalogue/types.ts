@@ -46,6 +46,7 @@ export interface ProductMedia {
   altText: string;
   position: number;
   storageState?: "uploading" | "ready" | "deleting";
+  uploadActive?: boolean;
 }
 
 export interface ProductMediaInput {

@@ -26,7 +26,15 @@ export class ProductMediaService {
 
   async list(productId: string): Promise<Row[]> {
     await this.requireProduct(productId);
-    return this.run(`select id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where product_id=$1 order by sort_order,id`, [productId]);
+    return this.db().transaction(async (tx) => {
+      const rows = await this.runWith(tx, `select id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where product_id=$1 order by sort_order,id`, [productId]);
+      for (const row of rows) {
+        if (row.storageState !== "uploading") continue;
+        const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired", [String(row.id)]))[0];
+        row.uploadActive = !lock?.acquired;
+      }
+      return rows;
+    });
   }
 
   async upload(productId: string, file: { buffer: Buffer; size: number; mimetype: string }, altText: unknown): Promise<Row> {
@@ -68,8 +76,8 @@ export class ProductMediaService {
       });
     } catch (error) {
       // Keep the generated key durable if the provider outcome or database commit is ambiguous.
-      await this.run("update product_media set storage_state='deleting' where id=$1 and storage_key=$2 and storage_state in ('uploading','ready')", [pending.id,key]).catch(() => undefined);
-      if (objectUploaded) {
+      const hidden = await this.run("update product_media set storage_state='deleting' where id=$1 and storage_key=$2 and storage_state in ('uploading','ready','deleting') returning id", [pending.id,key]).catch(() => []);
+      if (objectUploaded && hidden.length > 0) {
         await this.storage.delete(key);
         await this.run("delete from product_media where id=$1 and storage_state='deleting'", [pending.id]).catch(() => undefined);
       }
