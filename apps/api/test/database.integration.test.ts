@@ -115,6 +115,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("truncate store_settings");
   const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
   const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");
+  const mediaOrphanFenceMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0026_product_media_orphan_fences.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
@@ -186,6 +187,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       try {
         await migrationClient.query("drop table if exists admin_account_security_challenges");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [accountSecurityMigrationHash]);
+      await migrationClient.query("drop table if exists product_media_orphans");
+      await migrationClient.query("alter table product_media drop constraint if exists product_media_upload_protocol_check, drop column if exists upload_protocol");
+      await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [mediaOrphanFenceMigrationHash]);
         // Keep the migration ledger rewound to the simulated schema head. Otherwise
         // Drizzle will not replay 0024 after 0025 has already been recorded.
         await migrationClient.query("alter table products drop constraint if exists products_deletion_state_check, drop column if exists deletion_state");
@@ -436,7 +440,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 34, "expected all commerce and admin-auth tables in public schema");
+  assert.equal(Number(tables[0]?.count), 35, "expected all commerce, admin-auth and media-recovery tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(
@@ -448,15 +452,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   const previousMediaOrigin = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
   process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
-  const mediaKeySet: string[] = []; const mediaObjects = new Set<string>(); let rejectMediaDelete = true; let failMediaDeleteKey: string | null = null;
+  const mediaKeySet: string[] = []; const mediaObjects = new Set<string>(); const mediaFences = new Set<string>(); let rejectMediaDelete = true; let failMediaDeleteKey: string | null = null; let failFenceKey: string | null = null;
   let nextMediaUploadGate: { started: () => void; completion: Promise<void> } | null = null;
   const mediaStorage: ObjectStorage = {
-    upload: async (object) => {
+    uploadIfAbsent: async (object) => {
       mediaKeySet.push(object.key);
       const gate = nextMediaUploadGate; nextMediaUploadGate = null;
       if (gate) { gate.started(); await gate.completion; }
+      if (mediaFences.has(object.key)) throw new ProviderError("R2", "terminal", false);
       mediaObjects.add(object.key);
     },
+    putRecoveryFence: async (key) => { if (failFenceKey === key) { failFenceKey = null; throw new ProviderError("R2", "retryable", true); } mediaObjects.delete(key); mediaFences.add(key); },
     get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/png" }),
     delete: async (key) => { mediaKeySet.push(`deleted:${key}`); if (rejectMediaDelete || key === failMediaDeleteKey) { if (key === failMediaDeleteKey) failMediaDeleteKey = null; throw new ProviderError("R2", "retryable", true); } mediaObjects.delete(key); },
   };
@@ -465,6 +471,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("insert into products(id,category_id,slug,name) values($1,$2,$3,'Media test product')", [mediaProductId, mediaCategoryId, `media-${mediaProductId}`]);
   const mediaService = new ProductMediaService(db as never, mediaStorage);
   const deletionCatalogue = new CatalogueService(db as never);
+  let timeoutMediaProductId: string | null = null;
   try {
     const image = await sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 30, g: 50, b: 90 } } }).png().toBuffer();
     const uploadedMedia = await mediaService.upload(mediaProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Media test product front");
@@ -482,18 +489,34 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
     const strandedMediaId = randomUUID();
     const strandedKey = `products/${mediaProductId}/stranded-upload.webp`;
-    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values($1,$2,$3,$4,'Stranded upload','image/webp',100,2,'uploading')", [strandedMediaId, mediaProductId, strandedKey, `https://media.example.test/${strandedKey}`]);
+    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'Stranded upload','image/webp',100,2,'uploading','conditional')", [strandedMediaId, mediaProductId, strandedKey, `https://media.example.test/${strandedKey}`]);
+    await pool.query("insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state) values($1,$2,$3,'conditional','uploading')", [strandedMediaId, mediaProductId, strandedKey]);
     mediaObjects.add(strandedKey);
     assert.equal((await mediaService.list(mediaProductId)).find((row) => row.id === strandedMediaId)?.uploadActive, false,
       "a stranded row is reported inactive only when the per-upload fence can be acquired");
-    failMediaDeleteKey = strandedKey;
+    failFenceKey = strandedKey;
     await assert.rejects(mediaService.delete(strandedMediaId), ProviderError,
-      "cleanup failure leaves an abandoned upload available for retry");
+      "fence failure leaves an abandoned upload available for retry");
     assert.equal((await pool.query("select storage_state from product_media where id=$1", [strandedMediaId])).rows[0]?.storage_state, "deleting");
     await mediaService.delete(strandedMediaId);
     assert.equal((await pool.query("select id from product_media where id=$1", [strandedMediaId])).rowCount, 0,
-      "a stranded uploading row is fenced then removed after provider cleanup succeeds");
+      "a stranded uploading row is fenced then removed after the recovery write succeeds");
     assert.equal(mediaObjects.has(strandedKey), false);
+    assert.equal(mediaFences.has(strandedKey), true, "the tombstone remains as a durable remote fence");
+
+    const timeoutProductId = randomUUID(); timeoutMediaProductId = timeoutProductId;
+    await pool.query("insert into products(id,category_id,slug,name) values($1,$2,$3,'Timed out media test')", [timeoutProductId, mediaCategoryId, `timeout-${timeoutProductId}`]);
+    const originalConditionalPut = mediaStorage.uploadIfAbsent;
+    mediaStorage.uploadIfAbsent = async (object) => { mediaObjects.add(object.key); failFenceKey = object.key; throw new ProviderError("R2", "retryable", true); };
+    await assert.rejects(mediaService.upload(timeoutProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Timed out image"), ProviderError);
+    mediaStorage.uploadIfAbsent = originalConditionalPut;
+    const timeoutOrphan = (await pool.query<{ storage_key: string; state: string }>("select storage_key,state from product_media_orphans where product_id=$1", [timeoutProductId])).rows[0]!;
+    assert.equal(timeoutOrphan.state, "pending", "timeout plus unconfirmed fence leaves durable cleanup pending");
+    const restartedMediaService = new ProductMediaService(db as never, mediaStorage);
+    assert.deepEqual(await restartedMediaService.reconcilePending(), { scanned: 1, fenced: 1, deferred: 0, manualReview: 0 }, "a fresh service instance completes the persisted recovery");
+    assert.equal((await pool.query("select state from product_media_orphans where storage_key=$1", [timeoutOrphan.storage_key])).rows[0]?.state, "fenced");
+    assert.equal(mediaFences.has(timeoutOrphan.storage_key), true);
+    assert.deepEqual(await restartedMediaService.reconcilePending(), { scanned: 0, fenced: 0, deferred: 0, manualReview: 0 }, "repeat reconciliation preserves the durable fence without repeating cleanup");
 
     const deletingProductId = randomUUID();
     const deletingVariantId = randomUUID();
@@ -590,6 +613,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     if (previousMediaOrigin === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN;
     else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previousMediaOrigin;
     await pool.query("delete from product_media where product_id=$1", [mediaProductId]);
+    if (timeoutMediaProductId) await pool.query("delete from products where id=$1", [timeoutMediaProductId]);
     await pool.query("delete from products where id=$1", [mediaProductId]);
     await pool.query("delete from product_categories where id=$1", [mediaCategoryId]);
   }

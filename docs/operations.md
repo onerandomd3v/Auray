@@ -87,3 +87,17 @@ The API inserts order notifications into PostgreSQL but does not start a backgro
 Each invocation claims one bounded batch and exits. Database row locks and attempt fencing protect overlapping invocations; the lease allows recovery after a worker exits unexpectedly. Monitor the command's sent/retry/failed counts and alert on terminal failures. Transient provider errors are retried by subsequent scheduled runs; after correcting a terminal configuration/permission problem, run `docker exec <api-container> node dist/admin-scripts/scripts/dispatch-sendbyte-outbox.js --retry-failed` once to requeue those rows. The API runtime image intentionally has no pnpm or TypeScript runner.
 
 Release inventory only when Bachs confirms the entire checkout is terminal and the associated charge is conclusively failed with zero funds collected, or the checkout is terminal with an explicit no-payment state. An individual failed collection on an open checkout is not terminal. Successful collection, amount/currency mismatch, or a success webhook conflicting with an expiry snapshot must remain recoverable and must never silently acknowledge the success evidence.
+
+## Product media upload recovery
+
+New API versions reserve each media key in `product_media_orphans` before contacting R2 and use conditional create-only PUT (`If-None-Match: *`). Catalogue queries expose media only after PostgreSQL commits `storage_state='ready'`. An ambiguous or abandoned upload is hidden, then reconciled by writing an `application/x-auray-recovery-fence` object to the same key. R2 evaluates the conditional PUT at commit: once the fence write succeeds, any delayed new-protocol PUT cannot replace it. Fence rows and their R2 objects are retained; `fenced` means late conditional writes are fenced, not that the marker can be deleted. A timed-out or interrupted fence remains `pending` and is safe to retry.
+
+Before deployment, take and verify a database backup and confirm the migration target. Apply the reviewed `0026_product_media_orphan_fences` migration, then roll out the API to every instance. The new column defaults older API inserts to the `legacy` protocol. Keep the media reconciler disabled until all old API instances are drained; then run it as a one-shot scheduled job (for example, once per minute):
+
+```sh
+docker exec <api-container> node dist/admin-scripts/scripts/reconcile-product-media.js --limit=50
+```
+
+Monitor `scanned`, `fenced`, `deferred` and `manualReview`. Repeated runs are safe. `deferred` means a database upload lock is still active or R2 has not confirmed the fence; rerun after the cause is resolved. Fenced marker objects intentionally remain at their keys and are not catalogue media. Do not delete them as routine cleanup.
+
+Migration backfill and the reconciler place in-flight records from the previous unconditional-PUT protocol in `manual_review`. Do not overwrite or delete those keys automatically: an older request may still complete after a client timeout and could replace a marker. Keep their database rows hidden in `deleting`, keep product deletion blocked where applicable, and escalate for provider evidence. If finality of an old request cannot be proven, leave it unresolved; this system cannot safely infer completion from a timeout, abort, HEAD miss or elapsed wall time. This limitation does not apply to uploads created by the conditional protocol.
