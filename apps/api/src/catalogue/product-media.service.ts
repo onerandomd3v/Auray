@@ -113,11 +113,15 @@ export class ProductMediaService {
     let row: Row;
     try { row = await this.media(id); }
     catch (error) { if (error instanceof NotFoundException) return; throw error; }
-    if (row.uploadProtocol !== "conditional" && (row.storageState === "uploading" || row.storageState === "deleting")) {
+    if (row.uploadProtocol !== "conditional" && row.storageState === "uploading") {
       await this.run(`insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state,last_error)
         values ($1,$2,$3,'legacy','manual_review','LEGACY_UPLOAD_PROTOCOL')
         on conflict (storage_key) do update set state='manual_review',last_error='LEGACY_UPLOAD_PROTOCOL',updated_at=now()`, [id,row.productId,row.storageKey]);
       if (row.storageState === "uploading") await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='uploading'", [id]);
+      throw new ConflictException("MEDIA_RECOVERY_REQUIRES_REVIEW");
+    }
+    const orphan = (await this.run("select state from product_media_orphans where media_id=$1", [id]))[0];
+    if (row.uploadProtocol !== "conditional" && row.storageState === "deleting" && orphan?.state === "manual_review") {
       throw new ConflictException("MEDIA_RECOVERY_REQUIRES_REVIEW");
     }
     if (row.storageState === "uploading") {
@@ -132,7 +136,6 @@ export class ProductMediaService {
       await this.reconcileOne(id);
       return;
     }
-    const orphan = (await this.run("select state from product_media_orphans where media_id=$1", [id]))[0];
     if (orphan) {
       if (orphan.state !== "fenced") await this.reconcileOne(id);
       await this.run("delete from product_media where id=$1 and storage_state='deleting'", [id]);
@@ -158,22 +161,22 @@ export class ProductMediaService {
 
   async reconcilePending(limit = 50): Promise<{ scanned: number; fenced: number; deferred: number; manualReview: number }> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new BadRequestException("LIMIT_INVALID");
-    // Rows from pre-protocol API instances cannot be safely fenced: their unconditional PUT
-    // could overwrite a marker. Preserve them for explicit operator review. A conditional
-    // upload already in deleting state is a completed object and uses idempotent DELETE retry.
+    // Legacy uploads still in progress cannot be safely fenced: an unconditional PUT could
+    // overwrite a marker. Completed legacy objects already marked deleting are retryable;
+    // pre-existing ambiguous rows were placed in manual_review by the migration.
     await this.run(`insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state,last_error)
       select pm.id,pm.product_id,pm.storage_key,'legacy','manual_review','LEGACY_UPLOAD_PROTOCOL'
-      from product_media pm where pm.upload_protocol='legacy' and pm.storage_state in ('uploading','deleting')
+      from product_media pm where pm.upload_protocol='legacy' and pm.storage_state='uploading'
       on conflict (storage_key) do nothing`);
     const deletingMedia = await this.run(`select pm.id,pm.storage_key as "storageKey" from product_media pm
-      where pm.storage_state='deleting' and pm.upload_protocol='conditional'
+      where pm.storage_state='deleting'
         and not exists (select 1 from product_media_orphans o where o.media_id=pm.id)
       order by pm.id limit $1`, [limit]);
     let fenced = 0; let deferred = 0;
     for (const media of deletingMedia) {
       try {
         await this.storage.delete(String(media.storageKey));
-        await this.run("delete from product_media where id=$1 and storage_state='deleting' and upload_protocol='conditional'", [media.id]);
+        await this.run("delete from product_media where id=$1 and storage_state='deleting'", [media.id]);
       } catch { deferred += 1; }
     }
     const candidates = await this.run(`select id,media_id as "mediaId",storage_key as "storageKey",upload_protocol as "uploadProtocol",state

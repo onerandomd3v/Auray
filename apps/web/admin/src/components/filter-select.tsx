@@ -147,7 +147,7 @@ export function FilterSelect({
         <ChevronDown aria-hidden="true" size={18} className={`shrink-0 text-text ${mobileIcon ? "max-sm:hidden" : ""}`} />
       </button>
       {open && <>
-        <div ref={desktopList} id={listId} role="listbox" aria-label={label} onKeyDown={handlePanelKeyDown} className="absolute inset-x-0 top-full z-30 mt-1 max-h-64 overflow-y-auto border border-border-strong bg-surface-raised p-1 shadow-overlay max-sm:hidden">
+        <div ref={desktopList} id={listId} role="listbox" aria-label={label} onKeyDown={handlePanelKeyDown} className={`absolute inset-x-0 top-full z-30 mt-1 max-h-64 overflow-y-auto border border-border-strong bg-surface-raised p-1 shadow-overlay ${mobileIcon ? "max-sm:hidden" : ""}`}>
           {renderOptions("desktop")}
         </div>
         {mobileIcon && <div className="fixed inset-0 z-50 flex items-end bg-black/45 sm:hidden" onClick={dismiss}>

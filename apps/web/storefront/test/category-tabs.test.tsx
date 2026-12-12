@@ -7,6 +7,7 @@ import type { Category } from "../src/lib/api/types";
 const categories: Category[] = [
   { slug: "men", name: "Men's Wear", description: null, parentSlug: null },
   { slug: "agbada", name: "Agbada", description: null, parentSlug: "men" },
+  { slug: "agbada-classic", name: "Classic Agbada", description: null, parentSlug: "agbada" },
   { slug: "shirts", name: "Shirts", description: null, parentSlug: "men" },
   { slug: "women", name: "Women's Wear", description: null, parentSlug: null },
   { slug: "dresses", name: "Dresses", description: null, parentSlug: "women" },
@@ -49,4 +50,11 @@ test("a subcategory page shows its parent-wide selection and siblings", () => {
   assert.match(subcategoryLink, /rounded-\[4px\] border-olive bg-olive text-ivory/);
   assert.match(html, /href="\/shop\/shirts"/);
   assert.doesNotMatch(html, /Women's Wear|Dresses/);
+});
+
+test("selecting a subcategory also exposes its existing child categories", () => {
+  const html = renderToStaticMarkup(<CategoryTabs categories={categories} current="agbada" />);
+  assert.match(html, /role="group" aria-label="Agbada subcategories"/);
+  assert.match(html, /href="\/shop\/agbada-classic"[^>]*>Classic Agbada<\/a>/);
+  assert.match(html, /href="\/shop\/shirts"/);
 });

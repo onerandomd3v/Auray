@@ -11,7 +11,7 @@ export function CategoryTabs({ categories, current }: { categories: Category[]; 
     pathCategory = pathCategory.parentSlug ? categories.find((category) => category.slug === pathCategory?.parentSlug) : undefined;
   }
   const rootCategory = selectedPath[0];
-  const parentsToShow = selected ? (selected.parentSlug ? selectedPath.slice(0, -1) : [selected]) : [];
+  const parentsToShow = selected ? selectedPath : [];
   const primaryCategories = [
     { href: "/shop", label: "All", active: !current },
     ...categories.filter((category) => category.parentSlug === null).map((category) => ({ href: `/shop/${category.slug}`, label: category.name, active: category.slug === current })),
