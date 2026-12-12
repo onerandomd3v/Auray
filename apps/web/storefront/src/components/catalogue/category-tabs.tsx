@@ -10,7 +10,7 @@ export function CategoryTabs({ categories, current }: { categories: Category[]; 
     { href: "/shop", label: "All", active: !current },
     ...categories.filter((category) => category.parentSlug === null).map((category) => ({ href: `/shop/${category.slug}`, label: category.name, active: category.slug === current })),
   ];
-  const controlClass = "inline-flex h-10 shrink-0 items-center gap-2 border px-5 text-small no-underline transition-colors duration-300 ease-soft";
+  const controlClass = "inline-flex h-10 shrink-0 items-center gap-2 border px-5 text-small no-underline transition-colors duration-300 ease-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text";
   const inactiveControlClass = `${controlClass} border-border text-text-muted hover:border-text hover:text-text`;
   const primaryActiveClass = `${controlClass} rounded-pill border-text bg-text text-text-inverse`;
   const subcategoryInactiveClass = `${inactiveControlClass} rounded-[4px]`;

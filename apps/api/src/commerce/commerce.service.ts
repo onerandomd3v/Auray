@@ -427,10 +427,10 @@ export class CommerceService {
       throw availabilityChanged(missing.variantId, lines.indexOf(missing));
     }
     const productIds = [...new Set(candidates.map((row) => row.productId.toLowerCase()))].sort();
-    const products = new Map<string, { categoryId: string; status: string; name: string }>();
+    const products = new Map<string, { categoryId: string; status: string; name: string; deletionState: string }>();
     for (const id of productIds) {
-      const product = first(await this.query<{ id: string; categoryId: string; status: string; name: string }>(tx,
-        `select id,category_id as "categoryId",status,name from products where id=$1 for share`, [id]));
+      const product = first(await this.query<{ id: string; categoryId: string; status: string; name: string; deletionState: string }>(tx,
+        `select id,category_id as "categoryId",status,name,deletion_state as "deletionState" from products where id=$1 for share`, [id]));
       if (!product) throw availabilityChanged(lines[0]!.variantId, 0);
       products.set(id, product);
     }
@@ -451,7 +451,7 @@ export class CommerceService {
          from product_variants where id=$1 for share`, [id]));
       if (!variant) throw availabilityChanged(id, ids.indexOf(id));
       const product = products.get(variant.productId.toLowerCase());
-      if (!product || product.status !== "published" || categories.get(product.categoryId.toLowerCase()) !== true || !variant.active) {
+      if (!product || product.deletionState !== "active" || product.status !== "published" || categories.get(product.categoryId.toLowerCase()) !== true || !variant.active) {
         throw availabilityChanged(id, lines.findIndex((line) => line.variantId.toLowerCase() === id));
       }
       variants.set(id, variant);

@@ -29,6 +29,7 @@ test("category and product form validation mirrors API field limits", () => {
   assert.deepEqual(Object.keys(validateProduct(invalidProduct)).sort(), ["categoryId", "name", "slug"]);
   assert.deepEqual(validateProduct({ categoryId: mockCategories[2].id, slug: "linen-set", name: "Linen set" }, mockCategories), {});
   assert.equal(validateProduct({ categoryId: mockCategories[0].id, slug: "linen-set", name: "Linen set" }, mockCategories).categoryId, "Choose a subcategory under a primary category.");
+  assert.deepEqual(validateProduct({ categoryId: mockCategories[0].id, slug: "legacy-item", name: "Legacy item" }, mockCategories, mockCategories[0].id), {}, "existing direct-primary assignments remain editable until the owner chooses a subcategory");
   assert.equal(validateProduct({ categoryId: mockCategories[2].id, slug: "a".repeat(181), name: "x" }, mockCategories).slug, "Use lowercase letters, numbers and single hyphens.");
 });
 

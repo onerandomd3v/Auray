@@ -17,6 +17,7 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileDialogRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const restoreFocusOnClose = useRef(false);
   const [open, setOpen] = useState(false);
@@ -68,6 +69,19 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
     targets[nextIndex]?.focus();
   }
 
+  function trapMobileFocus(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Tab") return;
+    const targets = Array.from(mobileDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), [role='menuitem']:not([aria-disabled='true'])") ?? []);
+    if (!targets.length) return;
+    const first = targets[0]!;
+    const last = targets[targets.length - 1]!;
+    if (event.shiftKey && (document.activeElement === first || !mobileDialogRef.current?.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !mobileDialogRef.current?.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
+  }
+
   function selectAction(item: ActionMenuItem) {
     if (item.disabled || !("onSelect" in item)) return;
     closeMenu(true);
@@ -103,7 +117,7 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
         {renderItems()}
       </div>
       {mobileSheet && <div className="fixed inset-0 z-50 flex items-end bg-black/45 md:hidden" onClick={() => closeMenu(false)}>
-        <section role="dialog" aria-modal="true" aria-label={label} onClick={(event) => event.stopPropagation()} className="max-h-[75dvh] w-full overflow-y-auto border-t border-border-strong bg-surface-raised p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-overlay">
+        <section ref={mobileDialogRef} role="dialog" aria-modal="true" aria-label={label} onKeyDown={trapMobileFocus} onClick={(event) => event.stopPropagation()} className="max-h-[75dvh] w-full overflow-y-auto border-t border-border-strong bg-surface-raised p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-overlay">
           <div className="mb-3 flex items-center justify-between border-b border-border pb-3">
             <h2 className="m-0 font-display text-title font-normal">Actions</h2>
             <button type="button" aria-label="Close actions" onClick={() => closeMenu(true)} className="inline-flex size-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"><X aria-hidden="true" size={18} /></button>

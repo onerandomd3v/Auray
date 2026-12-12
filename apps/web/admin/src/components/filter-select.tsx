@@ -24,6 +24,7 @@ export function FilterSelect({
   const listId = useId();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const mobileDialog = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
   const [activeIndex, setActiveIndex] = useState(selectedIndex);
@@ -31,12 +32,13 @@ export function FilterSelect({
 
   useEffect(() => {
     if (!open) return;
+    if (mobileIcon) mobileDialog.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     const closeOutside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
-  }, [open]);
+  }, [open, mobileIcon]);
 
   function choose(index: number) {
     const option = options[index];
@@ -68,11 +70,24 @@ export function FilterSelect({
     }
   }
 
-  function handlePanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function handlePanelKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key !== "Escape") return;
     event.preventDefault();
     setOpen(false);
     trigger.current?.focus();
+  }
+
+  function trapMobileFocus(event: KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Tab") return;
+    const targets = Array.from(mobileDialog.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? []);
+    if (!targets.length) return;
+    const first = targets[0]!;
+    const last = targets[targets.length - 1]!;
+    if (event.shiftKey && (document.activeElement === first || !mobileDialog.current?.contains(document.activeElement))) {
+      event.preventDefault(); last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !mobileDialog.current?.contains(document.activeElement))) {
+      event.preventDefault(); first.focus();
+    }
   }
 
   function renderOptions(suffix: string) {
@@ -113,7 +128,7 @@ export function FilterSelect({
           {renderOptions("desktop")}
         </div>
         {mobileIcon && <div className="fixed inset-0 z-50 flex items-end bg-black/45 sm:hidden" onClick={() => setOpen(false)}>
-          <section role="dialog" aria-modal="true" aria-label={label} onClick={(event) => event.stopPropagation()} onKeyDown={handlePanelKeyDown} className="max-h-[75dvh] w-full overflow-y-auto border-t border-border-strong bg-surface-raised p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-overlay">
+          <section ref={mobileDialog} role="dialog" aria-modal="true" aria-label={label} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { handlePanelKeyDown(event); trapMobileFocus(event); }} className="max-h-[75dvh] w-full overflow-y-auto border-t border-border-strong bg-surface-raised p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-overlay">
             <div className="mb-3 flex items-center justify-between border-b border-border pb-3">
               <h2 className="m-0 font-display text-title font-normal">{label}</h2>
               <button type="button" aria-label={`Close ${label} options`} onClick={() => { setOpen(false); trigger.current?.focus(); }} className="inline-flex size-11 items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"><X aria-hidden="true" size={18} /></button>

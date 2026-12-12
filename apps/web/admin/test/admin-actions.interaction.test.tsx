@@ -33,6 +33,7 @@ test("product actions menu supports keyboard focus, dismissal, restoration and c
   const edit = testing.within(menu).getByRole("menuitem", { name: "Edit product" });
   const archive = testing.within(menu).getByRole("menuitem", { name: "Archive product" });
   const remove = testing.within(menu).getByRole("menuitem", { name: "Delete product" });
+  const closeActions = testing.within(actionDialog).getByRole("button", { name: "Close actions" });
   assert.equal(document.activeElement, edit);
   assert.equal((edit as HTMLAnchorElement).getAttribute("href"), `/products/${product.id}`);
 
@@ -40,6 +41,10 @@ test("product actions menu supports keyboard focus, dismissal, restoration and c
   assert.equal(document.activeElement, archive);
   testing.fireEvent.keyDown(archive, { key: "End" });
   assert.equal(document.activeElement, remove);
+  testing.fireEvent.keyDown(remove, { key: "Tab" });
+  assert.equal(document.activeElement, closeActions, "Tab stays inside the mobile actions dialog");
+  testing.fireEvent.keyDown(closeActions, { key: "Tab", shiftKey: true });
+  assert.equal(document.activeElement, remove, "Shift+Tab wraps to the last action");
   testing.fireEvent.keyDown(remove, { key: "Escape" });
   await testing.waitFor(() => assert.equal(testing.screen.queryByRole("menu"), null));
   assert.equal(document.activeElement, trigger);
@@ -72,7 +77,14 @@ test("catalogue category and status filters use the styled accessible option men
   const statusDialog = testing.screen.getByRole("dialog", { name: "Status" });
   const statusMenu = testing.within(statusDialog).getByRole("listbox", { name: "Status" });
   assert.ok(testing.within(statusMenu).getByRole("option", { name: "All statuses" }));
-  assert.ok(testing.within(statusMenu).getByRole("option", { name: "Archived" }));
+  const archivedOption = testing.within(statusMenu).getByRole("option", { name: "Archived" }) as HTMLElement;
+  const closeStatus = testing.within(statusDialog).getByRole("button", { name: "Close Status options" });
+  await testing.waitFor(() => assert.equal(document.activeElement, closeStatus));
+  archivedOption.focus();
+  testing.fireEvent.keyDown(archivedOption, { key: "Tab" });
+  assert.equal(document.activeElement, closeStatus, "Tab stays inside the mobile filter sheet");
+  testing.fireEvent.keyDown(closeStatus, { key: "Tab", shiftKey: true });
+  assert.equal(document.activeElement, archivedOption, "Shift+Tab wraps to the final filter option");
 });
 
 test("product rows show the thumbnail when available and an uppercase initial otherwise", async () => {

@@ -16,11 +16,12 @@ export class ProductMediaService {
   constructor(@Inject(DATABASE) private readonly database: Database | undefined, @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage) {}
 
   private db(): Database { if (!this.database) throw new InternalServerErrorException(); return this.database; }
-  private async run(text: string, values: unknown[] = []): Promise<Row[]> {
+  private async run(text: string, values: unknown[] = []): Promise<Row[]> { return this.runWith(this.db(), text, values); }
+  private async runWith(executor: Pick<Database, "execute">, text: string, values: unknown[] = []): Promise<Row[]> {
     const query = sql.empty(); let start = 0; const pattern = /\$(\d+)/g; let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) { query.append(sql.raw(text.slice(start, match.index))); const value = values[Number(match[1]) - 1]; if (value === undefined) throw new Error("Missing product media SQL parameter."); query.append(sql`${sql.param(value)}`); start = match.index + match[0].length; }
     query.append(sql.raw(text.slice(start)));
-    return (await this.db().execute(query)).rows as Row[];
+    return (await executor.execute(query)).rows as Row[];
   }
 
   async list(productId: string): Promise<Row[]> {
@@ -29,7 +30,6 @@ export class ProductMediaService {
   }
 
   async upload(productId: string, file: { buffer: Buffer; size: number; mimetype: string }, altText: unknown): Promise<Row> {
-    await this.requireProduct(productId);
     if (!Buffer.isBuffer(file.buffer) || file.size !== file.buffer.length || file.size < 1 || file.size > maximumBytes) throw new BadRequestException("IMAGE_SIZE_INVALID");
     if (typeof altText !== "string" || !altText.trim() || altText.length > 500 || altText.includes("\0")) throw new BadRequestException("IMAGE_ALT_TEXT_INVALID");
     const type = sniff(file.buffer);
@@ -47,9 +47,21 @@ export class ProductMediaService {
     const extension = type === "jpeg" ? "jpg" : type;
     const key = `products/${productId}/${randomUUID()}.${extension}`;
     const object: StoredObject = { key, body: file.buffer, contentType: contentTypes[type], cacheControl: "public, max-age=31536000, immutable" };
-    const pending = (await this.run(`insert into product_media(product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) select $1,$2,$3,$4,$5,$6,coalesce(max(sort_order)+1,0),'uploading' from product_media where product_id=$1 returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [productId,key,`${origin}/${key}`,altText.trim(),contentTypes[type],file.size]))[0];
+    const pending = await this.db().transaction(async (tx) => {
+      const product = (await this.runWith(tx, "select id,deletion_state from products where id=$1 for update", [productId]))[0];
+      if (!product) throw new NotFoundException();
+      if (product.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS");
+      return (await this.runWith(tx, `insert into product_media(product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values ($1,$2,$3,$4,$5,$6,coalesce((select max(sort_order)+1 from product_media where product_id=$1),0),'uploading') returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [productId,key,`${origin}/${key}`,altText.trim(),contentTypes[type],file.size]))[0];
+    });
     if (!pending) throw new InternalServerErrorException();
-    await this.storage.upload(object);
+    try {
+      await this.storage.upload(object);
+    } catch (error) {
+      // The provider may have stored the object even when its response failed.
+      // Keep the key durable and make it eligible for an idempotent cleanup retry.
+      await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='uploading'", [pending.id]).catch(() => undefined);
+      throw error;
+    }
     const ready = (await this.run(`update product_media set storage_state='ready' where id=$1 and storage_state='uploading' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [pending.id]))[0];
     if (!ready) {
       try {
@@ -77,8 +89,18 @@ export class ProductMediaService {
   }
 
   async delete(id: string): Promise<void> {
-    const row = await this.media(id);
-    if (row.storageState !== "deleting") await this.run("update product_media set storage_state='deleting' where id=$1", [id]);
+    let row: Row;
+    try { row = await this.media(id); }
+    catch (error) { if (error instanceof NotFoundException) return; throw error; }
+    if (row.storageState === "uploading") throw new ConflictException("MEDIA_UPLOAD_IN_PROGRESS");
+    if (row.storageState !== "deleting") {
+      const changed = await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='ready' returning id", [id]);
+      if (!changed.length) {
+        try { row = await this.media(id); }
+        catch (error) { if (error instanceof NotFoundException) return; throw error; }
+        if (row.storageState !== "deleting") throw new ConflictException("MEDIA_OPERATION_IN_PROGRESS");
+      }
+    }
     await this.storage.delete(String(row.storageKey));
     await this.run("delete from product_media where id=$1 and storage_state='deleting'", [id]);
   }
@@ -94,6 +116,7 @@ export class ProductMediaService {
     const row = (await this.run(`select id,product_id as "productId",storage_key as "storageKey",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where id=$1`, [id]))[0];
     if (!row) throw new NotFoundException(); return row;
   }
+
   private async requireProduct(id: string): Promise<void> {
     if (!isUuid(id)) throw new BadRequestException();
     if (!(await this.run("select id from products where id=$1", [id])).length) throw new NotFoundException();

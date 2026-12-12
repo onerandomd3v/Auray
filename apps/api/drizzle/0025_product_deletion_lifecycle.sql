@@ -1,0 +1,2 @@
+ALTER TABLE "products" ADD COLUMN "deletion_state" varchar(16) DEFAULT 'active' NOT NULL;--> statement-breakpoint
+ALTER TABLE "products" ADD CONSTRAINT "products_deletion_state_check" CHECK ("products"."deletion_state" in ('active', 'deleting'));

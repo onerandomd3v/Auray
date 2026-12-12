@@ -65,6 +65,7 @@ export const products = pgTable(
     name: varchar("name", { length: 240 }).notNull(),
     description: text("description"),
     status: varchar("status", { length: 24 }).notNull().default("draft"),
+    deletionState: varchar("deletion_state", { length: 16 }).notNull().default("active"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -72,6 +73,7 @@ export const products = pgTable(
   },
   (table) => [
     check("products_status_check", sql`${table.status} in ('draft', 'published', 'archived')`),
+    check("products_deletion_state_check", sql`${table.deletionState} in ('active', 'deleting')`),
     index("products_category_status_idx").on(table.categoryId, table.status),
   ],
 );

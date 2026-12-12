@@ -16,10 +16,10 @@ export function validateCategory(input: CategoryInput): FieldErrors<keyof Catego
   return errors;
 }
 
-export function validateProduct(input: ProductInput, categories?: readonly Category[]): FieldErrors<keyof ProductInput> {
+export function validateProduct(input: ProductInput, categories?: readonly Category[], existingCategoryId?: string): FieldErrors<keyof ProductInput> {
   const errors: FieldErrors<keyof ProductInput> = {};
   if (!uuidPattern.test(input.categoryId)) errors.categoryId = "Choose a category.";
-  else if (categories && !categories.some((category) => category.id === input.categoryId && category.parentId !== null)) {
+  else if (categories && !categories.some((category) => category.id === input.categoryId && category.parentId !== null) && input.categoryId !== existingCategoryId) {
     errors.categoryId = "Choose a subcategory under a primary category.";
   }
   if (!slugPattern.test(input.slug) || input.slug.length > 180) errors.slug = "Use lowercase letters, numbers and single hyphens.";

@@ -1,5 +1,7 @@
 # Deployment and recovery standard
 
+For owner-reviewed transition of products already assigned directly to primary categories, follow [Category hierarchy rollout](category-hierarchy-rollout.md). Deployment does not automatically reassign category data.
+
 ## Target topology
 One client-provided VPS with Docker Compose and Caddy serving independently deployable storefront, admin and API; PostgreSQL privately networked. Cloudflare proxies DNS and fronts the three application origins; R2 serves authorized product media. Never expose PostgreSQL or app internal ports publicly.
 

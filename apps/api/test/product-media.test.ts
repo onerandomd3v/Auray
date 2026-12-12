@@ -8,22 +8,24 @@ import { ProviderError, type ObjectStorage } from "../src/providers/contracts.js
 const productId = "00000000-0000-4000-8000-000000000001";
 const mediaId = "00000000-0000-4000-8000-000000000002";
 
-function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturnsRow = true) {
+function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturnsRow = true, deleteRowFailures = 0) {
   const calls: Array<{ query: string; params: unknown[] }> = [];
   let state = "ready";
   const db = {
     execute: async (query: { queryChunks: unknown[] }) => {
       const result = new PgDialect().sqlToQuery(query as never); calls.push({ query: result.sql, params: result.params });
+      if (result.sql.startsWith("select id,deletion_state from products")) return { rows: [{ id: productId, deletion_state: "active" }] };
       if (result.sql.startsWith("select id from products")) return { rows: [{ id: productId }] };
       if (result.sql.startsWith("insert into product_media")) { state = "uploading"; return { rows: [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] }; }
       if (result.sql.startsWith("update product_media set storage_state='ready'")) { state = "ready"; return { rows: readyUpdateReturnsRow ? [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] : [] }; }
       if (result.sql.startsWith("select id,product_id as \"productId\",storage_key")) return { rows: [{ id: mediaId, productId, storageKey: "products/test/one.webp", storageState: state }] };
       if (result.sql.startsWith("update product_media set storage_state='deleting'")) { state = "deleting"; return { rows: [] }; }
-      if (result.sql.startsWith("delete from product_media")) { state = "deleted"; return { rows: [] }; }
+      if (result.sql.startsWith("delete from product_media")) { if (deleteRowFailures > 0) { deleteRowFailures -= 1; throw new Error("temporary database delete failure"); } state = "deleted"; return { rows: [] }; }
       if (result.sql.startsWith("select id,product_id as \"productId\",public_url")) return { rows: [{ id: mediaId, productId, storageState: state }] };
       return { rows: [] };
     },
   };
+  Object.assign(db, { transaction: async <T>(callback: (tx: typeof db) => Promise<T>) => callback(db) });
   const storage: ObjectStorage = { upload: async () => {}, get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/webp" }), delete: async () => {}, ...storageOverride };
   return { service: new ProductMediaService(db as never, storage), calls, storage };
 }
@@ -127,7 +129,7 @@ test("product media rejects MIME spoofing, malformed, empty and oversized conten
   assert.equal(uploads, 0);
 });
 
-test("failed R2 upload retains a retryable uploading record for safe recovery", async (context) => {
+test("failed or ambiguous R2 upload leaves a durable cleanup record", async (context) => {
   const previous = process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = "https://media.example.test";
   context.after(() => { if (previous === undefined) delete process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN; else process.env.PRODUCT_MEDIA_PUBLIC_ORIGIN = previous; });
   let deletes = 0; const { service, calls } = fixture({ upload: async () => { throw new ProviderError("R2", "permission", false); }, delete: async () => { deletes += 1; } });
@@ -135,6 +137,7 @@ test("failed R2 upload retains a retryable uploading record for safe recovery", 
   await assert.rejects(service.upload(productId, { buffer: body, size: body.length, mimetype: "image/png" }, "Linen shirt"), ProviderError);
   assert.equal(deletes, 0, "an ambiguous/failed put is not raced with a compensating delete");
   assert.ok(calls.some((call) => call.query.startsWith("insert into product_media")));
+  assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")));
   assert.equal(calls.some((call) => call.query.startsWith("delete from product_media")), false);
 });
 
@@ -144,4 +147,15 @@ test("delete marks media hidden before the provider call and retains a retryable
   assert.equal(deletes, 1);
   assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")));
   assert.equal(calls.some((call) => call.query.startsWith("delete from product_media")), false);
+});
+
+test("R2 success followed by database failure stays hidden and can be retried idempotently", async () => {
+  let deletes = 0;
+  const { service, calls } = fixture({ delete: async () => { deletes += 1; } }, true, 1);
+  await assert.rejects(service.delete(mediaId), /temporary database delete failure/);
+  assert.equal(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")), true);
+  assert.equal(calls.some((call) => call.query.startsWith("delete from product_media")), true);
+  await service.delete(mediaId);
+  assert.equal(deletes, 2, "retry tolerates the provider object already being absent");
+  assert.equal(calls.at(-1)?.query.startsWith("delete from product_media"), true);
 });
