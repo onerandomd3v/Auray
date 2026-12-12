@@ -1,5 +1,5 @@
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, CircleCheck, Info } from "lucide-react";
-import type { ReactNode } from "react";
 
 type AlertTone = "danger" | "success" | "info";
 type BadgeTone = "success" | "neutral" | "warning" | "danger";
@@ -15,6 +15,16 @@ export function Badge({ tone = "neutral", children }: { tone?: BadgeTone; childr
 }
 
 export function Alert({ tone = "danger", title, children, action }: { tone?: AlertTone; title: string; children?: ReactNode; action?: ReactNode }) {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    setVisible(true);
+    if (tone !== "success") return;
+    const timeout = window.setTimeout(() => setVisible(false), 5_000);
+    return () => window.clearTimeout(timeout);
+  }, [tone, title, children]);
+
+  if (!visible) return null;
+
   const toneClasses: Record<AlertTone, string> = {
     danger: "border-danger-border bg-danger-bg text-danger",
     success: "border-success-border bg-success-bg text-success",

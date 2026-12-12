@@ -127,7 +127,7 @@
               "type": "string",
               "maxLength": 160
             },
-            "description": "Published category slug."
+            "description": "Published category slug. Selecting a primary category includes its active descendant categories; selecting a subcategory includes that category and its active descendants."
           },
           {
             "name": "size",

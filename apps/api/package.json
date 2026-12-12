@@ -15,6 +15,8 @@
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
     "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
     "payments:reconcile:built": "node dist/admin-scripts/scripts/reconcile-bachs-payments.js",
+    "media:reconcile": "tsx scripts/reconcile-product-media.ts",
+    "media:reconcile:built": "node dist/admin-scripts/scripts/reconcile-product-media.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",

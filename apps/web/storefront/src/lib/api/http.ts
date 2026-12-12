@@ -94,11 +94,11 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
   const { request } = createHttpClient(baseUrl, fetchImpl);
   return {
     async listCategories(query) {
-      if (query) return (await request<Category[]>(`/catalog/categories${productQueryString(query)}`, { revalidate: 300 })) as Page<Category>;
+      if (query) return (await request<Category[]>(`/catalog/categories${productQueryString(query)}`, { revalidate: 60 })) as Page<Category>;
       const data: Category[] = [];
       let cursor: string | undefined;
       do {
-        const page = await request<Category[]>(`/catalog/categories${productQueryString({ limit: 100, cursor })}`, { revalidate: 300 });
+        const page = await request<Category[]>(`/catalog/categories${productQueryString({ limit: 100, cursor })}`, { revalidate: 60 });
         data.push(...page.data);
         cursor = (page.meta as { nextCursor?: string | null } | undefined)?.nextCursor ?? undefined;
       } while (cursor);

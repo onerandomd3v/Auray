@@ -11,6 +11,12 @@ const mockMedia = new Map<string, ProductMedia[]>();
 
 export const mockCatalogueAdapter: CatalogueAdapter = {
   async listCategories() { return [...mockCategories].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)); },
+  async listSubcategories(primaryCategoryId: string) {
+    return mockCategories.filter((item) => item.parentId === primaryCategoryId).map((category) => ({
+      ...category,
+      productCount: mockProducts.filter((product) => product.categoryId === category.id).length,
+    }));
+  },
   async createCategory(input: CategoryInput) {
     if (mockCategories.some((item) => item.slug === input.slug)) throw conflict("A category already uses that slug.");
     const category: Category = { id: id(), description: null, parentId: null, sortOrder: 0, isActive: true, ...input };
@@ -25,6 +31,13 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
     if (wouldCreateCategoryCycle(mockCategories, categoryId, parentId)) throw new CatalogueError("A category cannot be its own parent or a descendant's parent.", "BAD_REQUEST", 400);
     mockCategories[index] = { ...mockCategories[index], ...input };
     return mockCategories[index];
+  },
+  async deleteCategory(categoryId: string) {
+    const index = mockCategories.findIndex((item) => item.id === categoryId);
+    if (index < 0) throw new CatalogueError("Category was not found.", "NOT_FOUND", 404);
+    if (mockCategories.some((item) => item.parentId === categoryId)) throw conflict("Delete this category's subcategories before deleting it.");
+    if (mockProducts.some((item) => item.categoryId === categoryId)) throw conflict("Move or delete the products assigned to this subcategory before deleting it.");
+    mockCategories.splice(index, 1);
   },
   async listProducts(query: ProductQuery) {
     if (query.q && (query.q.length > 120 || query.q.includes("\0"))) throw new CatalogueError("Search text is not valid.", "BAD_REQUEST", 400);
@@ -47,6 +60,7 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
     return product;
   },
   async createProduct(input: ProductInput) {
+    if (!mockCategories.some((category) => category.id === input.categoryId && category.parentId !== null)) throw new CatalogueError("Choose a subcategory under a primary category.", "BAD_REQUEST", 400);
     if (mockProducts.some((item) => item.slug === input.slug)) throw conflict("A product already uses that slug.");
     const product: Product = { id: id(), description: null, status: "draft", publishedAt: null, archivedAt: null, ...input };
     mockProducts.unshift(product);
@@ -54,6 +68,7 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
   },
   async updateProduct(productId: string, input: Partial<ProductInput>) {
     const product = await this.getProduct(productId);
+    if (input.categoryId !== undefined && !mockCategories.some((category) => category.id === input.categoryId && category.parentId !== null)) throw new CatalogueError("Choose a subcategory under a primary category.", "BAD_REQUEST", 400);
     if (input.slug && mockProducts.some((item) => item.id !== productId && item.slug === input.slug)) throw conflict("A product already uses that slug.");
     Object.assign(product, input);
     return product;
@@ -69,6 +84,12 @@ export const mockCatalogueAdapter: CatalogueAdapter = {
     if (status === "archived") product.archivedAt = new Date().toISOString();
     if (status === "draft") product.archivedAt = null;
     return product;
+  },
+  async deleteProduct(productId: string) {
+    const index = mockProducts.findIndex((item) => item.id === productId);
+    if (index < 0) throw new CatalogueError("Product was not found.", "NOT_FOUND", 404);
+    mockProducts.splice(index, 1);
+    mockMedia.delete(productId);
   },
   async listVariants(productId: string) {
     await this.getProduct(productId);

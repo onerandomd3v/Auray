@@ -64,6 +64,10 @@ export function validCategory(overrides: Partial<Category> = {}): Category {
   return { id: "10000000-0000-4000-8000-000000000001", name: "Linen Set", slug: "linen-set", description: null, parentId: null, sortOrder: 0, isActive: true, ...overrides };
 }
 
+export function validSubcategory(overrides: Partial<Category> = {}): Category {
+  return { id: "10000000-0000-4000-8000-000000000003", name: "Shirts", slug: "shirts", description: null, parentId: validCategory().id, sortOrder: 0, isActive: true, ...overrides };
+}
+
 export function fillRequiredFields() {
   testing.fireEvent.change(testing.screen.getByLabelText(/^Name/), { target: { value: "Linen Set" } });
   testing.fireEvent.change(testing.screen.getByLabelText(/^Slug/), { target: { value: "linen-set" } });
@@ -79,7 +83,7 @@ export function AdapterHarness({ loadAdapter }: { loadAdapter: () => ReturnType<
 export const BareShell = ({ children }: { children: ReactNode }) => <Fragment>{children}</Fragment>;
 
 export function validProduct(overrides: Partial<Product> = {}): Product {
-  return { id: "20000000-0000-4000-8000-000000000001", categoryId: "10000000-0000-4000-8000-000000000001", slug: "linen-set", name: "Linen Set", description: null, status: "draft", publishedAt: null, archivedAt: null, ...overrides };
+  return { id: "20000000-0000-4000-8000-000000000001", categoryId: validSubcategory().id, slug: "linen-set", name: "Linen Set", description: null, status: "draft", publishedAt: null, archivedAt: null, ...overrides };
 }
 
 export function validVariant(overrides: Partial<Variant> = {}): Variant {

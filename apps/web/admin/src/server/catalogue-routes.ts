@@ -64,6 +64,18 @@ export async function updateCategoryRoute(request: Request, context: RouteContex
   return returnApi(request, await callAdminApi(request, `/v1/admin/catalog/categories/${id}`, "PUT", "session", body, dependencies));
 }
 
+export async function deleteCategoryRoute(request: Request, context: RouteContext, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const { id } = await context.params;
+  if (!uuid.test(id ?? "")) return adminError(404, "CATEGORY_NOT_FOUND", "The requested category could not be found.");
+  return returnApi(request, await callAdminApi(request, `/v1/admin/catalog/categories/${id}`, "DELETE", "session", undefined, dependencies));
+}
+
+export async function listSubcategoriesRoute(request: Request, context: RouteContext, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  const { id } = await context.params;
+  if (!uuid.test(id ?? "")) return adminError(404, "CATEGORY_NOT_FOUND", "The requested category could not be found.");
+  return returnApi(request, await callAdminApi(request, `/v1/admin/catalog/categories/${id}/subcategories`, "GET", "session", undefined, dependencies));
+}
+
 export async function listProductsRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
   const query = encodeQuery(request);
   if (query instanceof Response) return query;
@@ -81,6 +93,7 @@ export async function productByIdRoute(request: Request, context: RouteContext, 
   const { id } = await context.params;
   if (!uuid.test(id ?? "")) return adminError(404, "PRODUCT_NOT_FOUND", "The requested product could not be found.");
   if (request.method === "GET") return returnApi(request, await callAdminApi(request, `/v1/admin/catalog/products/${id}`, "GET", "session", undefined, dependencies));
+  if (request.method === "DELETE") return returnApi(request, await callAdminApi(request, `/v1/admin/catalog/products/${id}`, "DELETE", "session", undefined, dependencies));
   const body = await readJsonObject(request);
   if (body instanceof Response) return body;
   if (request.method === "PUT") {

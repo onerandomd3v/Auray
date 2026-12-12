@@ -176,6 +176,20 @@
       "when": 1796952092186,
       "tag": "0024_admin_account_security",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797037659215,
+      "tag": "0025_product_deletion_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797067187751,
+      "tag": "0026_product_media_orphan_fences",
+      "breakpoints": true
     }
   ]
 }
