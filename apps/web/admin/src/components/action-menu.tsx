@@ -82,13 +82,12 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
     if (event.key !== "Tab") return;
     const targets = Array.from(mobileDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), [role='menuitem']:not([disabled]):not([aria-disabled='true'])") ?? []);
     if (!targets.length) return;
-    const first = targets[0]!;
-    const last = targets[targets.length - 1]!;
-    if (event.shiftKey && (document.activeElement === first || !mobileDialogRef.current?.contains(document.activeElement))) {
-      event.preventDefault(); last.focus();
-    } else if (!event.shiftKey && (document.activeElement === last || !mobileDialogRef.current?.contains(document.activeElement))) {
-      event.preventDefault(); first.focus();
-    }
+    const currentIndex = targets.indexOf(document.activeElement as HTMLElement);
+    const nextIndex = event.shiftKey
+      ? currentIndex <= 0 ? targets.length - 1 : currentIndex - 1
+      : currentIndex < 0 || currentIndex === targets.length - 1 ? 0 : currentIndex + 1;
+    event.preventDefault();
+    targets[nextIndex]?.focus();
   }
 
   function selectAction(item: ActionMenuItem) {

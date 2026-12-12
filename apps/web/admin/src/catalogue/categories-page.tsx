@@ -187,7 +187,7 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
             <Link href={`/categories/${encodeURIComponent(node.category.id)}`} className="break-words text-body font-medium text-text underline decoration-border-strong underline-offset-4 hover:decoration-text [overflow-wrap:anywhere]">{node.category.name}</Link>
             {node.category.description && <p className="mt-0.5 mb-0 break-words text-caption text-text-muted [overflow-wrap:anywhere]">{node.category.description}</p>}
             {node.children.length > 0 && <ul className="mt-1 mb-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-caption" aria-label={`Matching subcategories under ${node.category.name}`}>
-              {node.children.map((child) => <li key={child.category.id}><Link className="text-text-muted underline decoration-border-strong underline-offset-2 hover:text-text" href={`/categories/${encodeURIComponent(child.category.id)}`}>{child.category.name}</Link></li>)}
+              {node.children.map((child) => <li key={child.category.id}><Link className="text-text-muted underline decoration-border-strong underline-offset-2 hover:text-text" href={`/categories/${encodeURIComponent(node.category.id)}`}>{child.category.name}</Link></li>)}
             </ul>}
           </div>
           <span className="min-w-0 break-all text-small text-text-muted">/{node.category.slug}</span>

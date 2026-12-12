@@ -54,25 +54,27 @@ export class ProductMediaService {
       return (await this.runWith(tx, `insert into product_media(product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values ($1,$2,$3,$4,$5,$6,coalesce((select max(sort_order)+1 from product_media where product_id=$1),0),'uploading') returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [productId,key,`${origin}/${key}`,altText.trim(),contentTypes[type],file.size]))[0];
     });
     if (!pending) throw new InternalServerErrorException();
+    let objectUploaded = false;
     try {
-      await this.storage.upload(object);
+      return await this.db().transaction(async (tx) => {
+        await this.runWith(tx, "select pg_advisory_xact_lock(hashtextextended($1, 0))", [String(pending.id)]);
+        const stillUploading = (await this.runWith(tx, "select id from product_media where id=$1 and storage_state='uploading' for update", [pending.id]))[0];
+        if (!stillUploading) throw new ConflictException("MEDIA_UPLOAD_FENCED");
+        await this.storage.upload(object, AbortSignal.timeout(30_000));
+        objectUploaded = true;
+        const ready = (await this.runWith(tx, `update product_media set storage_state='ready' where id=$1 and storage_state='uploading' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [pending.id]))[0];
+        if (!ready) throw new ConflictException("MEDIA_UPLOAD_FENCED");
+        return ready;
+      });
     } catch (error) {
-      // The provider may have stored the object even when its response failed.
-      // Keep the key durable and make it eligible for an idempotent cleanup retry.
-      await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='uploading'", [pending.id]).catch(() => undefined);
+      // Keep the generated key durable if the provider outcome or database commit is ambiguous.
+      await this.run("update product_media set storage_state='deleting' where id=$1 and storage_key=$2 and storage_state in ('uploading','ready')", [pending.id,key]).catch(() => undefined);
+      if (objectUploaded) {
+        await this.storage.delete(key);
+        await this.run("delete from product_media where id=$1 and storage_state='deleting'", [pending.id]).catch(() => undefined);
+      }
       throw error;
     }
-    const ready = (await this.run(`update product_media set storage_state='ready' where id=$1 and storage_state='uploading' returning id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position`, [pending.id]))[0];
-    if (!ready) {
-      try {
-        await this.storage.delete(key);
-      } catch (error) {
-        await this.run(`insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values ($1,$2,$3,$4,$5,$6,$7,$8,'deleting') on conflict (id) do nothing`, [pending.id, productId, key, `${origin}/${key}`, altText.trim(), contentTypes[type], file.size, pending.position]);
-        throw error;
-      }
-      throw new InternalServerErrorException();
-    }
-    return ready;
   }
 
   async update(id: string, input: { altText?: unknown; position?: unknown }): Promise<Row> {
@@ -92,7 +94,15 @@ export class ProductMediaService {
     let row: Row;
     try { row = await this.media(id); }
     catch (error) { if (error instanceof NotFoundException) return; throw error; }
-    if (row.storageState === "uploading") throw new ConflictException("MEDIA_UPLOAD_IN_PROGRESS");
+    if (row.storageState === "uploading") {
+      const fenced = await this.db().transaction(async (tx) => {
+        const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired", [id]))[0];
+        if (!lock?.acquired) throw new ConflictException("MEDIA_UPLOAD_IN_PROGRESS");
+        return (await this.runWith(tx, "update product_media set storage_state='deleting' where id=$1 and storage_state='uploading' returning id", [id])).length > 0;
+      });
+      if (!fenced) throw new ConflictException("MEDIA_OPERATION_IN_PROGRESS");
+      return this.delete(id);
+    }
     if (row.storageState !== "deleting") {
       const changed = await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='ready' returning id", [id]);
       if (!changed.length) {

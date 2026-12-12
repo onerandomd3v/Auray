@@ -22,7 +22,11 @@ test("shop category navigation shows only primary categories on the collection p
 
 test("a primary category page shows its own children and keeps the parent selection", () => {
   const html = renderToStaticMarkup(<CategoryTabs categories={categories} current="men" />);
-  assert.match(html, /<a(?=[^>]*aria-label="Return to all primary categories")(?=[^>]*href="\/shop")(?=[^>]*aria-current="page")[^>]*>[\s\S]*?All Men&#x27;s Wear<\/a>/);
+  const returnLink = html.match(/<a(?=[^>]*aria-label="Return to all primary categories")(?=[^>]*href="\/shop")[^>]*>[\s\S]*?<\/a>/)?.[0];
+  assert.ok(returnLink);
+  assert.doesNotMatch(returnLink, /aria-current=/, "the return link points to the collection page, not the displayed category page");
+  assert.match(returnLink, /Selected primary category:/);
+  assert.match(html, /<span aria-current="page" class="sr-only">Men&#x27;s Wear<\/span>/, "the displayed primary category page remains identified to assistive technology");
   assert.doesNotMatch(html, />All categories<\/a>/);
   assert.match(html, /role="group" aria-label="Men&#x27;s Wear subcategories"/);
   assert.equal((html.match(/size-1 rounded-full bg-text-muted/g) ?? []).length, 2);

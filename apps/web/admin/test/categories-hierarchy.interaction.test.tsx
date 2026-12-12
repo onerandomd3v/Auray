@@ -16,7 +16,7 @@ test("category search shows a matching subcategory with a path to manage it", as
   const search = await testing.screen.findByLabelText("Search");
   testing.fireEvent.change(search, { target: { value: "Linen" } });
   const childLink = await testing.screen.findByRole("link", { name: "Linen" });
-  assert.equal(childLink.getAttribute("href"), `/categories/${subcategory.id}`);
+  assert.equal(childLink.getAttribute("href"), `/categories/${primary.id}`, "a matching child opens its parent page, where it can be managed");
   assert.equal(testing.screen.getByRole("link", { name: "Clothing" }).textContent, "Clothing");
 });
 

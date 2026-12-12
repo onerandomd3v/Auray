@@ -219,7 +219,7 @@ test("failed persisted uploads refresh for cleanup and retain the selected file 
   const alt = await testing.screen.findByLabelText("Alternative text Required");
   testing.fireEvent.change(alt, { target: { value: "Olive linen shirt" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
-  await testing.screen.findByText("Upload is incomplete. Remove this item to retry safely.");
+  await testing.screen.findByText("Temporary storage failure");
   assert.ok(testing.screen.getByText("Remove the incomplete image below before retrying this file."));
   assert.equal((testing.screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled, true);
   assert.equal(listAttempts, 2, "the persisted media list is refreshed after failure");

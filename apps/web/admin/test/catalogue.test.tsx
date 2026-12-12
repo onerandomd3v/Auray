@@ -30,6 +30,10 @@ test("category and product form validation mirrors API field limits", () => {
   assert.deepEqual(validateProduct({ categoryId: mockCategories[2].id, slug: "linen-set", name: "Linen set" }, mockCategories), {});
   assert.equal(validateProduct({ categoryId: mockCategories[0].id, slug: "linen-set", name: "Linen set" }, mockCategories).categoryId, "Choose a subcategory under a primary category.");
   assert.deepEqual(validateProduct({ categoryId: mockCategories[0].id, slug: "legacy-item", name: "Legacy item" }, mockCategories, mockCategories[0].id), {}, "existing direct-primary assignments remain editable until the owner chooses a subcategory");
+  const legacyGrandchild = { ...mockCategories[2], id: "10000000-0000-4000-8000-000000000005", parentId: mockCategories[2].id };
+  const categoriesWithLegacyGrandchild = [...mockCategories, legacyGrandchild];
+  assert.equal(validateProduct({ categoryId: legacyGrandchild.id, slug: "new-grandchild-item", name: "New grandchild item" }, categoriesWithLegacyGrandchild).categoryId, "Choose a subcategory under a primary category.", "legacy grandchildren cannot be selected for new assignments");
+  assert.deepEqual(validateProduct({ categoryId: legacyGrandchild.id, slug: "legacy-grandchild-item", name: "Legacy grandchild item" }, categoriesWithLegacyGrandchild, legacyGrandchild.id), {}, "an existing legacy grandchild assignment remains selectable while editing");
   assert.equal(validateProduct({ categoryId: mockCategories[2].id, slug: "a".repeat(181), name: "x" }, mockCategories).slug, "Use lowercase letters, numbers and single hyphens.");
 });
 

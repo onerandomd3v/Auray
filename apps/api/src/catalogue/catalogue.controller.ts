@@ -110,7 +110,7 @@ export class AdminCatalogueController {
   @Delete("products/:id") async deleteProduct(@Param("id") id: string, @Req() request: object) {
     const principal = getCatalogueOwnerPrincipal(request); if (!principal) throw new BadRequestException();
     const productId = requirePathUuid(id);
-    await this.catalogue.prepareProductDeletion(productId);
+    await this.catalogue.prepareProductDeletion(productId, principal.ownerId);
     await this.media.deleteForProduct(productId);
     await this.catalogue.finishProductDeletion(productId, principal.ownerId);
     return { data: { deleted: true } };

@@ -410,7 +410,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
         const busy = savingAltId !== null || uploadingId !== null || deleting;
         return <article key={item.id} className="min-w-0 border border-border p-3">
           {item.storageState === "uploading" || item.storageState === "deleting"
-            ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload is incomplete. Remove this item to retry safely." : "Image removal is pending. Use Remove image to retry."}</div>
+            ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? "Upload was interrupted. Remove this image to clean it up; an active upload must finish first." : "Image removal is pending. Use Remove image to retry."}</div>
             : <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={900} height={1200} unoptimized />}
           <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
           <input

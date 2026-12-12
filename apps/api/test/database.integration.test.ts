@@ -480,6 +480,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await mediaService.delete(String(uploadedMedia.id));
     assert.equal((await pool.query("select id from product_media where id=$1", [uploadedMedia.id])).rowCount, 0);
 
+    const strandedMediaId = randomUUID();
+    const strandedKey = `products/${mediaProductId}/stranded-upload.webp`;
+    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values($1,$2,$3,$4,'Stranded upload','image/webp',100,2,'uploading')", [strandedMediaId, mediaProductId, strandedKey, `https://media.example.test/${strandedKey}`]);
+    mediaObjects.add(strandedKey);
+    failMediaDeleteKey = strandedKey;
+    await assert.rejects(mediaService.delete(strandedMediaId), ProviderError,
+      "cleanup failure leaves an abandoned upload available for retry");
+    assert.equal((await pool.query("select storage_state from product_media where id=$1", [strandedMediaId])).rows[0]?.storage_state, "deleting");
+    await mediaService.delete(strandedMediaId);
+    assert.equal((await pool.query("select id from product_media where id=$1", [strandedMediaId])).rowCount, 0,
+      "a stranded uploading row is fenced then removed after provider cleanup succeeds");
+    assert.equal(mediaObjects.has(strandedKey), false);
+
     const deletingProductId = randomUUID();
     const deletingVariantId = randomUUID();
     const firstMediaId = "10000000-0000-4000-8000-000000000001";
@@ -505,15 +518,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       nextMediaUploadGate = { started: markUploadStarted, completion: uploadCompletion };
       const concurrentUpload = mediaService.upload(deletingProductId, { buffer: image, size: image.length, mimetype: "image/png" }, "Upload admitted before deletion");
       await uploadStarted;
-      await assert.rejects(deletionCatalogue.prepareProductDeletion(deletingProductId), (error: unknown) =>
+      const inFlightMediaId = (await pool.query<{ id: string }>("select id from product_media where product_id=$1 and storage_state='uploading'", [deletingProductId])).rows[0]!.id;
+      await assert.rejects(mediaService.delete(inFlightMediaId), (error: unknown) =>
+        typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+        "an owner cannot recover a media row while its upload transaction still holds the per-upload fence");
+      await assert.rejects(deletionCatalogue.prepareProductDeletion(deletingProductId, null), (error: unknown) =>
         typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
         "deletion cannot start while an upload is in flight");
       completeUpload();
       const concurrentUploadResult = await concurrentUpload;
       await mediaService.delete(String(concurrentUploadResult.id));
 
-      await deletionCatalogue.prepareProductDeletion(deletingProductId);
+      await deletionCatalogue.prepareProductDeletion(deletingProductId, null);
       assert.deepEqual((await pool.query("select status,deletion_state from products where id=$1", [deletingProductId])).rows[0], { status: "archived", deletion_state: "deleting" });
+      assert.deepEqual((await pool.query("select actor_admin_id,details from audit_events where entity_type='product' and entity_id=$1 and action='catalog.product.deletion_started'", [deletingProductId])).rows, [{ actor_admin_id: null, details: { name: "Deletion lifecycle product", slug: `delete-${deletingProductId}` } }],
+        "the deletion-start audit commits with the first deletion fence");
+      await deletionCatalogue.prepareProductDeletion(deletingProductId, null);
+      assert.equal((await pool.query("select count(*)::int as count from audit_events where entity_type='product' and entity_id=$1 and action='catalog.product.deletion_started'", [deletingProductId])).rows[0]?.count, 1,
+        "retrying a fenced deletion does not duplicate its start audit");
       await assert.rejects(deletionCatalogue.adminVariantUpdate(deletingVariantId, { onHand: 2 }), (error: unknown) =>
         typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
         "stock changes are fenced once product deletion starts");
@@ -1564,13 +1586,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await inventory.reserveInTransaction(tx, overlapCheckout.id, [{ variantId: overlapVariant.id as string, quantity: 1 }]);
     reservationLocked();
     await reservationGate;
-  });
-  await reservationCommitted;
-  const deletionWhileCheckoutFinishes = catalogue.prepareProductDeletion(overlapProduct.id as string).then(() => null, (error: unknown) => error);
-  await waitForLockWaiters(pool, 1, "select id,deletion_state from products");
-  releaseReservation();
-  await reservationWrite;
-  const overlapDeleteError = await deletionWhileCheckoutFinishes;
+  }).catch((error: unknown) => { reservationLocked(); throw error; });
+  let deletionWhileCheckoutFinishes: Promise<unknown> | null = null;
+  try {
+    await reservationCommitted;
+    deletionWhileCheckoutFinishes = catalogue.prepareProductDeletion(overlapProduct.id as string).then(() => null, (error: unknown) => error);
+    await waitForLockWaiters(pool, 1, "from products where id=$1 for update");
+  } finally {
+    releaseReservation();
+    await reservationWrite;
+    if (deletionWhileCheckoutFinishes) await deletionWhileCheckoutFinishes;
+  }
+  const overlapDeleteError = await deletionWhileCheckoutFinishes!;
   assert.equal(typeof overlapDeleteError === "object" && overlapDeleteError !== null && "getStatus" in overlapDeleteError && (overlapDeleteError as { getStatus(): number }).getStatus(), 409,
     "product deletion waits for an active checkout reservation and then preserves its history");
   assert.equal((await pool.query("select deletion_state from products where id=$1", [overlapProduct.id])).rows[0]?.deletion_state, "active");
@@ -1591,6 +1618,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "existing deeper category data remains visible from its parent detail page");
   const manageableGrandchild = await catalogue.adminCategoryUpdate(legacyGrandchildId, { name: "Managed legacy grandchild" });
   assert.equal(manageableGrandchild.name, "Managed legacy grandchild", "existing deeper categories remain editable without allowing new ones");
+  const categoryIdWithLetters = `aaaaaaaa-aaaa-4aaa-8aaa-${randomUUID().slice(-12)}`;
+  await pool.query("insert into product_categories(id,name,slug) values($1,'Uppercase UUID category',$2)", [categoryIdWithLetters, `uppercase-uuid-${categoryIdWithLetters}`]);
+  const uppercaseUuidProduct = (await pool.query<{ id: string }>(
+    "insert into products(category_id,slug,name,status) values($1,$2,'Uppercase UUID product','archived') returning id",
+    [categoryIdWithLetters, `uppercase-uuid-product-${categoryIdWithLetters}`],
+  )).rows[0]!;
+  const uppercaseUuidUpdate = await catalogue.adminProductUpdate(uppercaseUuidProduct.id, { categoryId: categoryIdWithLetters.toUpperCase(), name: "Retained uppercase UUID assignment" });
+  assert.equal(uppercaseUuidUpdate.categoryId, categoryIdWithLetters, "uppercase UUID text for the stored primary assignment is treated as the same category");
   await assert.rejects(catalogue.adminProductCreate({ categoryId: hierarchyRoot.id, slug: "hierarchy-root-product", name: "Hierarchy root product" }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "products cannot be assigned directly to a primary category");

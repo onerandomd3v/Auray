@@ -28,14 +28,14 @@ export function CategoryTabs({ categories, current }: { categories: Category[]; 
         <Link
           href="/shop"
           aria-label="Return to all primary categories"
-          aria-current={current === rootCategory.slug ? "page" : undefined}
           className={`${primaryActiveClass} pl-3`}
         >
           <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none">
             <path d="m4 4 8 8m0-8-8 8" stroke="currentColor" strokeWidth="1.4" />
           </svg>
-          All {rootCategory.name}
+          <span className="sr-only">Selected primary category: </span>All {rootCategory.name}
         </Link>
+        {current === rootCategory.slug && <span aria-current="page" className="sr-only">{rootCategory.name}</span>}
         {current && current !== rootCategory.slug && <Link href={`/shop/${rootCategory.slug}`} aria-label={`View all ${rootCategory.name} products`} className="inline-flex min-h-10 shrink-0 items-center px-2 text-small text-text-muted underline underline-offset-4 hover:text-text">{rootCategory.name}</Link>}
         {parentsToShow.map((parent) => {
           const children = categories.filter((category) => category.parentSlug === parent.slug);

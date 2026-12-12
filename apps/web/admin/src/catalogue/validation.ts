@@ -19,7 +19,12 @@ export function validateCategory(input: CategoryInput): FieldErrors<keyof Catego
 export function validateProduct(input: ProductInput, categories?: readonly Category[], existingCategoryId?: string): FieldErrors<keyof ProductInput> {
   const errors: FieldErrors<keyof ProductInput> = {};
   if (!uuidPattern.test(input.categoryId)) errors.categoryId = "Choose a category.";
-  else if (categories && !categories.some((category) => category.id === input.categoryId && category.parentId !== null) && input.categoryId !== existingCategoryId) {
+  else if (categories && !categories.some((category) => {
+    if (category.id !== input.categoryId) return false;
+    if (category.id === existingCategoryId) return true;
+    if (category.parentId === null) return false;
+    return categories.some((parent) => parent.id === category.parentId && parent.parentId === null);
+  })) {
     errors.categoryId = "Choose a subcategory under a primary category.";
   }
   if (!slugPattern.test(input.slug) || input.slug.length > 180) errors.slug = "Use lowercase letters, numbers and single hyphens.";

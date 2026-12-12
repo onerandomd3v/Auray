@@ -12,11 +12,11 @@ export class R2ObjectStorage implements ObjectStorage {
       this.client = new S3Client({ region: "auto", endpoint: validateEndpoint(config.endpoint), credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey } });
     }
   }
-  async upload(object: StoredObject): Promise<void> {
+  async upload(object: StoredObject, signal?: AbortSignal): Promise<void> {
     const client = this.requireClient(); const key = validateKey(object.key);
     if (!object.contentType || object.contentType.length > 255 || !Buffer.isBuffer(object.body)) throw new ProviderError("R2", "validation", false);
     const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, CacheControl: object.cacheControl, Metadata: normalizeMetadata(object.metadata) });
-    try { await client.send(command); }
+    try { await client.send(command, signal ? { abortSignal: signal } : undefined); }
     catch (error) { throw normalizeR2Error(error); }
   }
   async get(key: string): Promise<StoredObject> {

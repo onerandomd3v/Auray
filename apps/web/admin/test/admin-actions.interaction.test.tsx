@@ -40,6 +40,11 @@ test("product actions menu supports keyboard focus, dismissal, restoration and c
   assert.equal(document.activeElement, edit);
   assert.equal((edit as HTMLAnchorElement).getAttribute("href"), `/products/${product.id}`);
 
+  testing.fireEvent.keyDown(edit, { key: "Tab" });
+  assert.equal(document.activeElement, archive, "Tab from the initially focused action advances inside the mobile dialog");
+  testing.fireEvent.keyDown(archive, { key: "Tab", shiftKey: true });
+  assert.equal(document.activeElement, edit, "Shift+Tab returns to the previous action");
+
   testing.fireEvent.keyDown(edit, { key: "ArrowDown" });
   assert.equal(document.activeElement, archive);
   testing.fireEvent.keyDown(archive, { key: "End" });
