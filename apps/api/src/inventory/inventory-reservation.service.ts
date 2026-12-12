@@ -535,15 +535,15 @@ export class InventoryReservationService {
     }
 
     const productIds = [...new Set([...candidates.values()].map((row) => row.productId))].sort(compareUuid);
-    const products = new Map<string, { categoryId: string; status: string }>();
+    const products = new Map<string, { categoryId: string; status: string; deletionState: string }>();
     for (const id of productIds) {
-      const product = first(await this.query<{ id: string; category_id: string; status: string }>(
+      const product = first(await this.query<{ id: string; category_id: string; status: string; deletion_state: string }>(
         tx,
-        "select id,category_id,status from products where id=$1 for share",
+        "select id,category_id,status,deletion_state from products where id=$1 for share",
         [id],
       ));
       if (!product) throw new ConflictException("Requested variant product no longer exists.");
-      products.set(id, { categoryId: product.category_id.toLowerCase(), status: product.status });
+      products.set(id, { categoryId: product.category_id.toLowerCase(), status: product.status, deletionState: product.deletion_state });
     }
 
     const categoryIds = [...new Set([...products.values()].map((row) => row.categoryId))].sort(compareUuid);
@@ -567,7 +567,7 @@ export class InventoryReservationService {
       if (!variant) throw new ConflictException("Requested variant no longer exists.");
       const product = products.get(variant.product_id.toLowerCase());
       if (!product || product.status === undefined) throw new ConflictException("Requested variant changed during reservation.");
-      if (requirePurchasable && (product.status !== "published" || categories.get(product.categoryId) !== true || !variant.is_active)) {
+      if (product.deletionState !== "active" || (requirePurchasable && (product.status !== "published" || categories.get(product.categoryId) !== true || !variant.is_active))) {
         throw new ConflictException("Requested variant is not available for purchase.");
       }
     }

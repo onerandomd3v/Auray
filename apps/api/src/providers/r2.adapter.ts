@@ -12,10 +12,16 @@ export class R2ObjectStorage implements ObjectStorage {
       this.client = new S3Client({ region: "auto", endpoint: validateEndpoint(config.endpoint), credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey } });
     }
   }
-  async upload(object: StoredObject): Promise<void> {
+  async uploadIfAbsent(object: StoredObject, signal?: AbortSignal): Promise<void> {
     const client = this.requireClient(); const key = validateKey(object.key);
     if (!object.contentType || object.contentType.length > 255 || !Buffer.isBuffer(object.body)) throw new ProviderError("R2", "validation", false);
-    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, CacheControl: object.cacheControl, Metadata: normalizeMetadata(object.metadata) });
+    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: key, Body: object.body, ContentType: object.contentType, CacheControl: object.cacheControl, Metadata: normalizeMetadata(object.metadata), IfNoneMatch: "*" });
+    try { await client.send(command, signal ? { abortSignal: signal } : undefined); }
+    catch (error) { throw normalizeR2Error(error); }
+  }
+  async putRecoveryFence(key: string): Promise<void> {
+    const client = this.requireClient();
+    const command = new PutObjectCommand({ Bucket: this.config.bucket, Key: validateKey(key), Body: Buffer.from("Auray upload recovery fence. Do not delete without proving all legacy writers have stopped."), ContentType: "application/x-auray-recovery-fence", CacheControl: "no-store", Metadata: { "auray-recovery-fence": "v1" } });
     try { await client.send(command); }
     catch (error) { throw normalizeR2Error(error); }
   }

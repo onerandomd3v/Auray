@@ -66,6 +66,12 @@ test("mock filters, sorts and paginates with opaque cursors", async () => {
 
   const women = await api.listProducts({ category: "women" });
   assert.ok(women.data.length > 0 && women.data.every((p) => p.category.slug === "women"));
+  const men = await api.listProducts({ category: "men", limit: 100 });
+  assert.ok(men.data.some((product) => product.category.slug === "men"));
+  assert.ok(men.data.some((product) => product.category.slug === "agbada"));
+  assert.ok(men.data.some((product) => product.category.slug === "shirts"));
+  const agbada = await api.listProducts({ category: "agbada", limit: 100 });
+  assert.ok(agbada.data.length > 0 && agbada.data.every((product) => product.category.slug === "agbada"));
 
   const priced = (await api.listProducts({ sort: "price_asc", limit: 100 })).data.map((p) => p.variants[0].price.amountKobo);
   assert.deepEqual(priced, [...priced].sort((a, b) => a - b));

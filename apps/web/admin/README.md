@@ -8,7 +8,8 @@ Independent Next.js owner dashboard (port 3001), backed by the NestJS owner API 
 - `/products` — product list with search, category and status filters, cursor pagination, and supported status actions.
 - `/products/new` — create a draft product.
 - `/products/[id]` — edit product details and configure variants.
-- `/categories` — list, create and edit categories, including sort order and parent category.
+- `/categories` — search and filter primary categories, including their direct subcategory counts.
+- `/categories/[id]` — manage a primary category's subcategories, including product counts, sort order, availability and actions.
 - `/orders` — search, filter and paginate order snapshots, then review order details.
 - `/orders/[reference]` — read an individual order and its authoritative payment and fulfilment states.
 - `/refunds` — review eligible product payment attempts and request owner-authorized refunds.
@@ -18,7 +19,7 @@ Independent Next.js owner dashboard (port 3001), backed by the NestJS owner API 
 
 ## Catalogue integration boundary
 
-The backend routes are under `/v1/admin/catalog`: categories (`GET/POST/PUT`), products (`GET/POST/PUT` and `PATCH products/:id/status`), and product variants (`GET/POST/PUT`). Responses wrap records in `data`; product pages include `meta.nextCursor`. Variant `priceKobo` is an integer number in requests and a decimal string in responses.
+The backend routes are under `/v1/admin/catalog`: categories (`GET/POST/PUT/DELETE`, plus `GET categories/:id/subcategories`), products (`GET/POST/PUT` and `PATCH products/:id/status`), and product variants (`GET/POST/PUT`). Responses wrap records in `data`; product pages include `meta.nextCursor`. Variant `priceKobo` is an integer number in requests and a decimal string in responses.
 
 The authenticated, fixed-route Next.js BFF uses the API owner session and catalogue contracts. Browser code only calls same-origin `/api/admin/**` routes; API origins, the BFF transport key and client-identity HMAC key stay server-side. Sessions, MFA challenges and recovery grants use Secure, HttpOnly, host-only cookies. Mutations require the browser's exact Origin and the CSRF token from the readable host-only CSRF cookie in `X-CSRF-Token`. Every runtime uses the authenticated BFF and fails closed when configuration or an API integration is unavailable. Test-only fixtures are isolated under `test/support` and are never selectable by runtime configuration.
 
@@ -28,7 +29,7 @@ Production sign-in defaults to Caddy overwriting `x-auray-client-address` with i
 
 For a Vercel-hosted Admin, `ADMIN_TRUSTED_CLIENT_ADDRESS_SOURCE=vercel` opts into the Vercel ingress adapter. It accepts only the platform-provided single IP in `x-vercel-forwarded-for`, requires Vercel's `VERCEL=1` runtime marker, and creates the same HMAC identity before pseudonymization. Use this only when requests enter Vercel directly; a proxy in front of Vercel changes the trusted ingress assumptions. Keep the signed-proxy mode for Caddy deployments. The deployed request-header behavior and API route must be verified before enabling owner sign-in.
 
-Product media uses the authenticated same-origin BFF and owner-authorized API routes. The API validates decoded JPEG, PNG and WebP content, stores originals through the provider-agnostic storage contract, and returns only configured public media URLs. Variant stock reads and writes use the verified variant contract, with stock-only payloads and authoritative `onHand`; inventory reservations remain owned by the API. No category, product or variant delete action is exposed.
+Product media uses the authenticated same-origin BFF and owner-authorized API routes. The API validates decoded JPEG, PNG and WebP content, stores originals through the provider-agnostic storage contract, and returns only configured public media URLs. Variant stock reads and writes use the verified variant contract, with stock-only payloads and authoritative `onHand`; inventory reservations remain owned by the API. Category deletion is allowed only when the category has no subcategories and no products assigned; deleting a category never deletes products.
 
 The policy UI uses expected draft revisions, expected active-version IDs, explicit publication confirmation, immutable history and 50-version cursor pages. It uses the authenticated fixed-route BFF. The preview renders only a small Markdown subset as React text and elements; supplied HTML is never executed.
 

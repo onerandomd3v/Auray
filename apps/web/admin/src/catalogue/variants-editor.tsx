@@ -277,7 +277,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
       <div className="grid min-w-0 content-start gap-1"><span className="text-caption text-text-muted">Authoritative stock on hand</span><output className="flex min-h-12 items-center border-b border-border px-3 py-2" aria-label={`Current stock on hand for ${variant.sku}`}>{variant.onHand}</output><span className="text-caption text-text-muted">Reserved and available counts are not shown.</span></div>
     </div>
     <label className="mt-3 flex min-h-11 items-center gap-3 text-body"><input className="h-5 w-5 accent-olive" type="checkbox" checked={draft.isActive} onChange={(event) => setDraft({ ...draft, isActive: event.target.checked })} /><span>Variant is available for sale</span></label>
-    <div className="mt-4 flex items-center gap-4"><Button variant="secondary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save variant"}</Button>{saved && <span className="text-caption text-success" role="status">{saved}</span>}</div>
+    <div className="mt-4 flex items-center gap-4"><Button variant="secondary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save variant"}</Button>{saved && <Feedback tone="success" title="Variant saved">{saved}</Feedback>}</div>
     </fieldset>
     </form>
     <form onSubmit={(event) => { event.preventDefault(); void saveStock(); }} noValidate aria-label={`Stock quantity for ${variant.sku}`}>
@@ -302,7 +302,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
       <p id={`stock-hint-${variant.id}`} className="mt-1 text-caption text-text-muted">Whole number from 0 to 2,147,483,647.</p>
       {stockValidationError && <p id={`stock-error-${variant.id}`} className="mt-1 text-caption text-danger" role="alert">{stockValidationError}</p>}
       {stockError && <Feedback title="Stock could not be saved" action={stockError.includes("refreshed") || stockError.includes("refresh") ? <Button type="button" variant="quiet" disabled={saving || savingStock || refreshingStock} onClick={() => void refreshStock()}>{refreshingStock ? "Refreshing…" : "Refresh inventory"}</Button> : undefined}>{stockError}</Feedback>}
-      {stockNotice && <p className="mt-2 text-caption text-success" role="status">{stockNotice}</p>}
+      {stockNotice && <Feedback tone="success" title="Stock updated">{stockNotice}</Feedback>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={!stockDirty || saving || savingStock || refreshingStock}>{savingStock ? "Saving stock…" : "Save stock"}</Button>
         {stockDirty && <Button type="button" variant="secondary" disabled={saving || savingStock || refreshingStock} onClick={() => { setStockDraft(String(variant.onHand)); setStockValidationError(""); setStockError(""); setStockNotice(""); }}>Cancel</Button>}

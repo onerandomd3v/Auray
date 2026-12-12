@@ -1,7 +1,7 @@
 import { AdminHttpError, adminFetch as fetchAdmin, apiData } from "../client/admin-fetch";
 import { CatalogueError } from "./errors";
 import type { CatalogueAdapter } from "./adapter";
-import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Subcategory, Variant, VariantInput } from "./types";
 
 async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
   try { return await fetchAdmin<T>(path, init); }
@@ -13,8 +13,10 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const apiCatalogueAdapter: CatalogueAdapter = {
   async listCategories() { return apiData<Category[]>(await adminFetch("/api/admin/catalog/categories")); },
+  async listSubcategories(primaryCategoryId: string) { return apiData<Subcategory[]>(await adminFetch(`/api/admin/catalog/categories/${encodeURIComponent(primaryCategoryId)}/subcategories`)); },
   async createCategory(input: CategoryInput) { return apiData<Category>(await adminFetch("/api/admin/catalog/categories", { method: "POST", body: JSON.stringify(input) })); },
   async updateCategory(id: string, input: Partial<CategoryInput>) { return apiData<Category>(await adminFetch(`/api/admin/catalog/categories/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) })); },
+  async deleteCategory(id: string) { await adminFetch(`/api/admin/catalog/categories/${encodeURIComponent(id)}`, { method: "DELETE" }); },
   async listProducts(query: ProductQuery) {
     const params = new URLSearchParams();
     if (query.limit !== undefined) params.set("limit", String(query.limit));
@@ -29,6 +31,7 @@ export const apiCatalogueAdapter: CatalogueAdapter = {
   async createProduct(input: ProductInput) { return apiData<Product>(await adminFetch("/api/admin/catalog/products", { method: "POST", body: JSON.stringify(input) })); },
   async updateProduct(id: string, input: Partial<ProductInput>) { return apiData<Product>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) })); },
   async setProductStatus(id: string, status: ProductStatus) { return apiData<Product>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status }) })); },
+  async deleteProduct(id: string) { await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(id)}`, { method: "DELETE" }); },
   async listVariants(productId: string) { return apiData<Variant[]>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/variants`)); },
   async createVariant(productId: string, input: VariantInput) { return apiData<Variant>(await adminFetch(`/api/admin/catalog/products/${encodeURIComponent(productId)}/variants`, { method: "POST", body: JSON.stringify(input) })); },
   async updateVariant(id: string, input: Partial<VariantInput> & { isActive?: boolean; onHand?: number }) { return apiData<Variant>(await adminFetch(`/api/admin/catalog/variants/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(input) })); },

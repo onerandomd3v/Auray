@@ -27,8 +27,14 @@ test("category and product form validation mirrors API field limits", () => {
 
   const invalidProduct = { categoryId: "bad-id", slug: "UPPER CASE", name: "" };
   assert.deepEqual(Object.keys(validateProduct(invalidProduct)).sort(), ["categoryId", "name", "slug"]);
-  assert.deepEqual(validateProduct({ categoryId: mockCategories[0].id, slug: "linen-set", name: "Linen set" }), {});
-  assert.equal(validateProduct({ categoryId: mockCategories[0].id, slug: "a".repeat(181), name: "x" }).slug, "Use lowercase letters, numbers and single hyphens.");
+  assert.deepEqual(validateProduct({ categoryId: mockCategories[2].id, slug: "linen-set", name: "Linen set" }, mockCategories), {});
+  assert.equal(validateProduct({ categoryId: mockCategories[0].id, slug: "linen-set", name: "Linen set" }, mockCategories).categoryId, "Choose a subcategory under a primary category.");
+  assert.deepEqual(validateProduct({ categoryId: mockCategories[0].id, slug: "legacy-item", name: "Legacy item" }, mockCategories, mockCategories[0].id), {}, "existing direct-primary assignments remain editable until the owner chooses a subcategory");
+  const legacyGrandchild = { ...mockCategories[2], id: "10000000-0000-4000-8000-000000000005", parentId: mockCategories[2].id };
+  const categoriesWithLegacyGrandchild = [...mockCategories, legacyGrandchild];
+  assert.equal(validateProduct({ categoryId: legacyGrandchild.id, slug: "new-grandchild-item", name: "New grandchild item" }, categoriesWithLegacyGrandchild).categoryId, "Choose a subcategory under a primary category.", "legacy grandchildren cannot be selected for new assignments");
+  assert.deepEqual(validateProduct({ categoryId: legacyGrandchild.id, slug: "legacy-grandchild-item", name: "Legacy grandchild item" }, categoriesWithLegacyGrandchild, legacyGrandchild.id), {}, "an existing legacy grandchild assignment remains selectable while editing");
+  assert.equal(validateProduct({ categoryId: mockCategories[2].id, slug: "a".repeat(181), name: "x" }, mockCategories).slug, "Use lowercase letters, numbers and single hyphens.");
 });
 
 test("variant configuration validates SKU, size, colour and safe integer kobo", () => {
@@ -67,13 +73,13 @@ test("product status actions follow only the API lifecycle", async () => {
   await assert.rejects(mockCatalogueAdapter.setProductStatus(product.id, "published").then(() => mockCatalogueAdapter.setProductStatus(product.id, "draft")), (error: unknown) => error instanceof CatalogueError && error.status === 409);
 });
 
-test("category create and edit use supported fields without deletion", async () => {
+test("category create, edit and deletion use the supported API actions", async () => {
   const created = await mockCatalogueAdapter.createCategory({ name: "Test grouping", slug: "test-grouping", description: null, parentId: null, sortOrder: 20, isActive: true });
   assert.equal(created.sortOrder, 20);
   const updated = await mockCatalogueAdapter.updateCategory(created.id, { name: "Updated grouping", sortOrder: 2, isActive: false });
   assert.equal(updated.name, "Updated grouping");
   assert.equal(updated.isActive, false);
-  assert.equal("deleteCategory" in mockCatalogueAdapter, false);
+  assert.equal("deleteCategory" in mockCatalogueAdapter, true);
 });
 
 test("category hierarchy allows valid nesting and rejects self or descendant parents", async () => {
@@ -92,7 +98,7 @@ test("category hierarchy allows valid nesting and rejects self or descendant par
 
 test("product creation and editing preserve the API status lifecycle", async () => {
   const created = await mockCatalogueAdapter.createProduct({
-    categoryId: mockCategories[0].id,
+    categoryId: mockCategories[2].id,
     slug: "remediation-test-product",
     name: "Remediation Test Product",
     description: "Before edit",
@@ -146,7 +152,7 @@ test("status confirmations are explicit and filtered mutations reset only pagina
 
 test("filtered pagination restarts after changing the product that anchors the next cursor", async () => {
   const created = await Promise.all([1, 2, 3].map((index) => mockCatalogueAdapter.createProduct({
-    categoryId: mockCategories[0].id,
+    categoryId: mockCategories[2].id,
     slug: `cursor-anchor-product-${index}`,
     name: `Cursor Anchor Product ${index}`,
   })));

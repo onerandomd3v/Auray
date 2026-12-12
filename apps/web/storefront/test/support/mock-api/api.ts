@@ -223,9 +223,20 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       const limit = Math.min(Math.max(query.limit ?? 24, 1), 100);
       const q = query.q?.trim().toLowerCase();
       const sort = query.sort ?? (q ? "relevance" : "newest");
+      const includedCategories = new Set(query.category ? [query.category] : []);
+      let addedCategory = true;
+      while (addedCategory) {
+        addedCategory = false;
+        for (const category of mockCategories) {
+          if (category.parentSlug && includedCategories.has(category.parentSlug) && !includedCategories.has(category.slug)) {
+            includedCategories.add(category.slug);
+            addedCategory = true;
+          }
+        }
+      }
       let list = products
         .map((p, publishOrder) => ({ p, publishOrder }))
-        .filter(({ p }) => !query.category || p.category.slug === query.category)
+        .filter(({ p }) => !query.category || includedCategories.has(p.category.slug))
         .filter(({ p }) => !q || p.name.toLowerCase().includes(q))
         .filter(({ p }) =>
           !query.size && !query.color && !query.inStock

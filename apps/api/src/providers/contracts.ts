@@ -100,7 +100,8 @@ export interface EmailSender {
 }
 export interface StoredObject { key: string; body: Buffer; contentType: string; cacheControl?: string; metadata?: Record<string, string>; }
 export interface ObjectStorage {
-  upload(object: StoredObject): Promise<void>;
+  uploadIfAbsent(object: StoredObject, signal?: AbortSignal): Promise<void>;
+  putRecoveryFence(key: string): Promise<void>;
   get(key: string): Promise<StoredObject>;
   delete(key: string): Promise<void>;
 }

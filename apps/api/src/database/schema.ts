@@ -65,6 +65,7 @@ export const products = pgTable(
     name: varchar("name", { length: 240 }).notNull(),
     description: text("description"),
     status: varchar("status", { length: 24 }).notNull().default("draft"),
+    deletionState: varchar("deletion_state", { length: 16 }).notNull().default("active"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: createdAt(),
@@ -72,6 +73,7 @@ export const products = pgTable(
   },
   (table) => [
     check("products_status_check", sql`${table.status} in ('draft', 'published', 'archived')`),
+    check("products_deletion_state_check", sql`${table.deletionState} in ('active', 'deleting')`),
     index("products_category_status_idx").on(table.categoryId, table.status),
   ],
 );
@@ -88,9 +90,32 @@ export const productMedia = pgTable(
     byteSize: bigint("byte_size", { mode: "number" }).notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
     storageState: varchar("storage_state", { length: 16 }).notNull().default("ready"),
+    uploadProtocol: varchar("upload_protocol", { length: 16 }).notNull().default("legacy"),
     createdAt: createdAt(),
   },
-  (table) => [check("product_media_byte_size_positive", sql`${table.byteSize} > 0`), check("product_media_storage_state_check", sql`${table.storageState} in ('uploading', 'ready', 'deleting')`), index("product_media_product_idx").on(table.productId, table.sortOrder)],
+  (table) => [check("product_media_byte_size_positive", sql`${table.byteSize} > 0`), check("product_media_storage_state_check", sql`${table.storageState} in ('uploading', 'ready', 'deleting')`), check("product_media_upload_protocol_check", sql`${table.uploadProtocol} in ('legacy', 'conditional')`), index("product_media_product_idx").on(table.productId, table.sortOrder)],
+);
+
+export const productMediaOrphans = pgTable(
+  "product_media_orphans",
+  {
+    id: id(),
+    mediaId: uuid("media_id"),
+    productId: uuid("product_id"),
+    storageKey: text("storage_key").notNull().unique(),
+    uploadProtocol: varchar("upload_protocol", { length: 16 }).notNull(),
+    state: varchar("state", { length: 24 }).notNull().default("uploading"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: varchar("last_error", { length: 120 }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    fencedAt: timestamp("fenced_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("product_media_orphans_state_check", sql`${table.state} in ('uploading', 'pending', 'fenced', 'manual_review')`),
+    check("product_media_orphans_protocol_check", sql`${table.uploadProtocol} in ('legacy', 'conditional')`),
+    index("product_media_orphans_reconcile_idx").on(table.state, table.createdAt),
+  ],
 );
 
 export const productVariants = pgTable(
@@ -802,6 +827,7 @@ export const schema = {
   policyVersions,
   productCategories,
   productMedia,
+  productMediaOrphans,
   productVariants,
   products,
   providerWebhookEvents,

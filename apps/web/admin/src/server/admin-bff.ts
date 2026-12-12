@@ -19,6 +19,7 @@ export type AdminBffDependencies = Readonly<{
 const allowedRoutes = [
   /^\/v1\/admin\/auth\/(?:login|mfa\/verify|mfa\/recovery|mfa\/recovery-enrollment|mfa\/recovery-enrollment\/confirm|mfa\/recovery-codes\/rotate|session|logout|password\/(?:forgot|reset|change)|email\/(?:change|verify))$/,
   /^\/v1\/admin\/catalog\/(?:categories|categories\/[0-9a-f-]{36}|products|products\/[0-9a-f-]{36}|products\/[0-9a-f-]{36}\/variants|variants\/[0-9a-f-]{36})$/i,
+  /^\/v1\/admin\/catalog\/categories\/[0-9a-f-]{36}\/subcategories$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/status$/i,
   /^\/v1\/admin\/catalog\/products\/[0-9a-f-]{36}\/media$/i,
   /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,

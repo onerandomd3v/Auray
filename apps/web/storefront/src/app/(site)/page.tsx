@@ -11,11 +11,25 @@ import { priceRange } from "../../lib/catalogue/variants";
 const HERO_WORDS = ["Timeless.", "Versatile.", "You"];
 export default async function HomePage() {
   const { categories, newIn, all, heroProduct } = await loadHomepageData();
-  const withCover = categories.data
-    .map((category) => ({ category, cover: all.data.find((p) => p.category.slug === category.slug)?.images[0] }))
+  const primaryCategories = categories.data.filter((category) => category.parentSlug === null);
+  const withCover = primaryCategories
+    .map((category) => {
+      const descendantSlugs = new Set([category.slug]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const child of categories.data) {
+          if (child.parentSlug && descendantSlugs.has(child.parentSlug) && !descendantSlugs.has(child.slug)) {
+            descendantSlugs.add(child.slug);
+            changed = true;
+          }
+        }
+      }
+      return { category, cover: all.data.find((product) => descendantSlugs.has(product.category.slug))?.images[0] };
+    })
     .filter((c) => c.cover);
   const featured = withCover.slice(0, 2);
-  const more = categories.data.filter((c) => !featured.some((f) => f.category.slug === c.slug));
+  const more = primaryCategories.filter((c) => !featured.some((f) => f.category.slug === c.slug));
 
   return (
     <>

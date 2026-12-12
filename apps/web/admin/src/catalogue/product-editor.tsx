@@ -66,6 +66,9 @@ export function ProductEditorPageView({
   const statusLock = useRef(new SubmissionLock());
   const currentHref = useRef("");
   const currentHistoryState = useRef<unknown>(null);
+  const assignableCategories = categories.filter((item) => item.parentId !== null && categories.some((parent) => parent.id === item.parentId && parent.parentId === null));
+  const existingCategory = product ? categories.find((item) => item.id === product.categoryId) : undefined;
+  const hasLegacyAssignment = Boolean(existingCategory && !assignableCategories.some((item) => item.id === existingCategory.id));
 
   const load = useCallback(async () => {
     if (!adapter) return;
@@ -138,7 +141,7 @@ export function ProductEditorPageView({
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!adapter) return;
-    const nextErrors = validateProduct(input);
+    const nextErrors = validateProduct(input, categories, product?.categoryId);
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
       document.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
@@ -198,10 +201,11 @@ export function ProductEditorPageView({
         <fieldset disabled={saving} className="contents">
         <section className="border-b border-border py-7" aria-labelledby="details-heading">
           <div className="mb-5 flex items-start justify-between"><div><p className="m-0 eyebrow text-text-muted">Product information</p><h2 id="details-heading" className="mt-1 mb-0 font-display text-title font-normal">Details</h2></div></div>
-          {categories.length === 0 ? <Feedback title="Add a category first" action={<Link className="inline-flex min-h-11 items-center text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/categories">Manage categories</Link>}>Products must belong to a category.</Feedback> : <div className="grid grid-cols-1 gap-5">
+          {categories.length === 0 ? <Feedback title="Add a category first" action={<Link className="inline-flex min-h-11 items-center text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/categories">Manage categories</Link>}>Create a primary category, then add a subcategory for its products.</Feedback> : assignableCategories.length === 0 && !hasLegacyAssignment ? <Feedback title="Add a subcategory first" action={<Link className="inline-flex min-h-11 items-center text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:text-text" href="/categories">Manage categories</Link>}>Products are assigned to subcategories. Primary categories group products and show all of their subcategories together.</Feedback> : <div className="grid grid-cols-1 gap-5">
             <SelectField id="product-category" label="Category" required value={input.categoryId} onChange={(event) => update("categoryId", event.target.value)} error={fieldErrors.categoryId}>
-              <option value="">Choose a category</option>{categories.map((item) => <option key={item.id} value={item.id}>{item.name}{item.isActive ? "" : " (inactive)"}</option>)}
+              <option value="">Choose a subcategory</option>{hasLegacyAssignment && existingCategory && <option value={existingCategory.id}>{existingCategory.name} (existing assignment)</option>}{assignableCategories.map((item) => { const parent = categories.find((candidate) => candidate.id === item.parentId); return <option key={item.id} value={item.id}>{parent ? `${parent.name} / ` : ""}{item.name}{item.isActive ? "" : " (inactive)"}</option>; })}
             </SelectField>
+            <p className="-mt-3 mb-0 text-caption text-text-muted">{hasLegacyAssignment ? "This product keeps its existing legacy category assignment while you edit. Choose a valid subcategory only when you are ready to change it. It will not be moved automatically." : "Products belong to a subcategory. Selecting a primary category on the storefront includes products from all its subcategories."}</p>
             <TextField id="product-name" label="Name" required maxLength={240} value={input.name} onChange={(event) => {
               const name = event.target.value;
               setInput((current) => ({ ...current, name, ...(!slugTouched ? { slug: toSlug(name) } : {}) }));
@@ -214,7 +218,7 @@ export function ProductEditorPageView({
         </fieldset>
         <div className="sticky bottom-0 z-10 mt-6 flex items-center justify-end gap-4 border-t border-border bg-surface/95 py-4 backdrop-blur max-sm:flex-col max-sm:items-stretch">
           <Link className="inline-flex min-h-12 items-center justify-center px-4 text-small text-text underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href="/products">Cancel</Link>
-          <Button className="min-h-12 px-8" type="submit" disabled={saving || categories.length === 0}>{saving ? "Saving…" : <><Save aria-hidden="true" size={15} />{isNew ? "Create product" : "Save changes"}</>}</Button>
+          <Button className="min-h-12 px-8" type="submit" disabled={saving || (assignableCategories.length === 0 && !hasLegacyAssignment)}>{saving ? "Saving…" : <><Save aria-hidden="true" size={15} />{isNew ? "Create product" : "Save changes"}</>}</Button>
         </div>
       </form>
       <section className="border-b border-border py-7" aria-labelledby="media-heading">

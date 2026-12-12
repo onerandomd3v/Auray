@@ -80,7 +80,7 @@ export function MobileNavigation({ open, pathname, firstMenuLinkRef, onNavigate,
   onNavigate: () => void;
   onEscape: () => void;
 }) {
-  return <aside id="mobile-menu" className={`fixed inset-x-0 top-[76px] z-10 max-h-[calc(100vh-76px)] overflow-y-auto bg-action px-6 py-3 text-text-inverse lg:hidden ${open ? "" : "hidden"}`} onKeyDown={(event) => {
+  return <aside id="mobile-menu" className={`fixed inset-x-0 top-[76px] z-40 max-h-[calc(100vh-76px)] overflow-y-auto bg-action px-6 py-3 text-text-inverse lg:hidden ${open ? "" : "hidden"}`} onKeyDown={(event) => {
     if (event.key === "Escape" && open) {
       event.preventDefault();
       onEscape();

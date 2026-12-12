@@ -1,15 +1,18 @@
 import { CatalogueError } from "./errors";
-import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Variant, VariantInput } from "./types";
+import type { Category, CategoryInput, Product, ProductInput, ProductMedia, ProductMediaInput, ProductPage, ProductQuery, ProductStatus, Subcategory, Variant, VariantInput } from "./types";
 
 export interface CatalogueAdapter {
   listCategories(): Promise<Category[]>;
+  listSubcategories?(primaryCategoryId: string): Promise<Subcategory[]>;
   createCategory(input: CategoryInput): Promise<Category>;
   updateCategory(id: string, input: Partial<CategoryInput>): Promise<Category>;
+  deleteCategory?(id: string): Promise<void>;
   listProducts(query: ProductQuery): Promise<ProductPage>;
   getProduct(id: string): Promise<Product>;
   createProduct(input: ProductInput): Promise<Product>;
   updateProduct(id: string, input: Partial<ProductInput>): Promise<Product>;
   setProductStatus(id: string, status: ProductStatus): Promise<Product>;
+  deleteProduct(id: string): Promise<void>;
   listVariants(productId: string): Promise<Variant[]>;
   createVariant(productId: string, input: VariantInput): Promise<Variant>;
   updateVariant(id: string, input: Partial<VariantInput> & { isActive?: boolean; onHand?: number }): Promise<Variant>;
@@ -21,13 +24,16 @@ export interface CatalogueAdapter {
 
 export const unavailableCatalogueAdapter: CatalogueAdapter = {
   async listCategories() { return unavailable(); },
+  async listSubcategories() { return unavailable(); },
   async createCategory() { return unavailable(); },
   async updateCategory() { return unavailable(); },
+  async deleteCategory() { return unavailable(); },
   async listProducts() { return unavailable(); },
   async getProduct() { return unavailable(); },
   async createProduct() { return unavailable(); },
   async updateProduct() { return unavailable(); },
   async setProductStatus() { return unavailable(); },
+  async deleteProduct() { return unavailable(); },
   async listVariants() { return unavailable(); },
   async createVariant() { return unavailable(); },
   async updateVariant() { return unavailable(); },

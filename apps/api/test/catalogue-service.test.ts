@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type { Database } from "../src/database/database.module.js";
 import { CatalogueService } from "../src/catalogue/catalogue.service.js";
 import { parseCatalogueQuery } from "../src/catalogue/catalogue.controller.js";
@@ -28,7 +29,14 @@ test("catalogue cursors and decimal limits reject malformed forms before databas
 
 function serviceWithReservedStock(): CatalogueService {
   const row = { id: "00000000-0000-4000-8000-000000000001", on_hand: 5, reserved: 2, sku: "S-1", size: "M", color: "Blue", color_code: null, price_kobo: "1000", is_active: true };
-  const tx={execute:async()=>({rows:[row]})};
+  const tx={execute:async(query: { queryChunks: unknown[] })=>{
+    const { sql: statement } = new PgDialect().sqlToQuery(query as never);
+    if(statement.startsWith("select product_id from product_variants")) return { rows: [{ product_id: row.id }] };
+    if(statement.startsWith("select deletion_state from products")) return { rows: [{ deletion_state: "active" }] };
+    if(statement.startsWith("select * from product_variants")) return { rows: [row] };
+    if(statement.startsWith("select on_hand,reserved from variant_stock")) return { rows: [{ on_hand: 5, reserved: 2 }] };
+    return { rows: [] };
+  }};
   const database={transaction:async<T>(callback:(transaction:typeof tx)=>Promise<T>)=>callback(tx)} as unknown as Database;
   return new CatalogueService(database);
 }
@@ -48,11 +56,12 @@ test("variant unique constraints return distinct structured SKU and option confl
     ["product_variants_sku_unique", "SKU_CONFLICT"],
     ["product_variants_product_size_color_uq", "VARIANT_OPTIONS_CONFLICT"],
   ]) {
-    let call = 0;
-    const tx = { execute: async () => {
-      call += 1;
-      if (call === 1) return { rows: [{ id: "00000000-0000-4000-8000-000000000001" }] };
+    const tx = { execute: async (query: { queryChunks: unknown[] }) => {
+      const { sql: statement } = new PgDialect().sqlToQuery(query as never);
+      if (statement.startsWith("select id,deletion_state from products")) return { rows: [{ id: "00000000-0000-4000-8000-000000000001", deletion_state: "active" }] };
+      if (statement.startsWith("insert into product_variants"))
       throw { code: "23505", constraint };
+      return { rows: [] };
     } };
     const database = { transaction: async <T>(callback: (transaction: typeof tx) => Promise<T>) => callback(tx) } as unknown as Database;
     const catalogue = new CatalogueService(database);
