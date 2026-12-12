@@ -179,7 +179,7 @@ test("reconciliation waits for an active upload, then its fence defeats a delaye
   let startPut!: () => void; let finishPut!: () => void; let fenceExists = false;
   const putStarted = new Promise<void>((resolve) => { startPut = resolve; });
   const delayedPut = new Promise<void>((resolve) => { finishPut = resolve; });
-  const { service, setUploadActive, setOrphanState } = fixture({
+  const { service, calls, setUploadActive, setOrphanState } = fixture({
     uploadIfAbsent: async () => { startPut(); await delayedPut; if (fenceExists) throw new ProviderError("R2", "terminal", false); },
     putRecoveryFence: async () => { fenceExists = true; },
   });
@@ -188,7 +188,13 @@ test("reconciliation waits for an active upload, then its fence defeats a delaye
   const request = service.upload(productId, { buffer: body, size: body.length, mimetype: "image/png" }, "Linen shirt");
   await putStarted;
   setOrphanState("pending");
+  const beforeReconcile = calls.length;
   assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 0, deferred: 1, manualReview: 0 });
+  const busyAttempt = calls.slice(beforeReconcile);
+  assert.ok(busyAttempt.findIndex((call) => call.query.startsWith("select pg_try_advisory_xact_lock")) >= 0,
+    "reconciliation checks the active upload lock");
+  assert.equal(busyAttempt.some((call) => call.query.startsWith("update product_media_orphans set state='pending',attempts=")), false,
+    "a busy upload is not claimed or counted as an attempt");
   setUploadActive(false); // The API process/request is gone; R2 still has a delayed operation.
   assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 1, deferred: 0, manualReview: 0 });
   finishPut();

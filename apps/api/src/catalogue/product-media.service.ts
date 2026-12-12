@@ -196,11 +196,13 @@ export class ProductMediaService {
         continue;
       }
       const claimResult = await this.db().transaction(async (tx): Promise<"claimed" | "busy" | "stale"> => {
-        const orphan = (await this.runWith(tx, "update product_media_orphans set state='pending',attempts=attempts+1,updated_at=now() where id=$1 and state in ('uploading','pending') returning id", [item.id]))[0];
-        if (!orphan) return "stale";
         if (item.mediaId) {
           const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired", [String(item.mediaId)]))[0];
           if (!lock?.acquired) return "busy";
+        }
+        const orphan = (await this.runWith(tx, "update product_media_orphans set state='pending',attempts=attempts+1,updated_at=now() where id=$1 and state in ('uploading','pending') returning id", [item.id]))[0];
+        if (!orphan) return "stale";
+        if (item.mediaId) {
           const media = (await this.runWith(tx, "select storage_state as state from product_media where id=$1 and storage_key=$2 for update", [item.mediaId,item.storageKey]))[0];
           if (media?.state === "ready") {
             await this.runWith(tx, "delete from product_media_orphans where id=$1 and state='pending'", [item.id]);
