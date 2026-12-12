@@ -88,6 +88,7 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
   const [availabilityError, setAvailabilityError] = useState("");
   const [savingAvailability, setSavingAvailability] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeRevision, setNoticeRevision] = useState(0);
   const [noticeTitle, setNoticeTitle] = useState("Category saved");
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -124,6 +125,7 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
       setPendingAvailabilityChange(null);
       setNoticeTitle(isActive ? "Category activated" : "Category deactivated");
       setNotice(`${updated.name} ${isActive ? "activated" : "deactivated"}.`);
+      setNoticeRevision((value) => value + 1);
     } catch (reason) {
       setAvailabilityError(userMessage(reason));
     } finally {
@@ -142,6 +144,7 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
       setPendingDelete(null);
       setNoticeTitle("Category deleted");
       setNotice(`${category.name} deleted.`);
+      setNoticeRevision((value) => value + 1);
     } catch (reason) {
       setDeleteError(userMessage(reason));
     } finally {
@@ -156,13 +159,14 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
     });
     setNoticeTitle("Category saved");
     setNotice(`${category.name} saved.`);
+    setNoticeRevision((value) => value + 1);
     setDialogOpen(false);
   }
 
   return <Shell>
     <PageHeader eyebrow="Catalogue" title="Categories" description="Primary categories group subcategories. Products are assigned to subcategories." mobileActionsInline actions={<Button onClick={() => openCreate()} className="max-sm:hidden"><Plus aria-hidden="true" size={16} />New primary category</Button>} />
     {adapterError !== null && <Feedback title="Catalogue couldn't be loaded" action={<Button variant="quiet" onClick={retryAdapter}>Try again</Button>}>Your catalogue has not been changed.</Feedback>}
-    {notice && <Feedback tone="success" title={noticeTitle}>{notice}</Feedback>}
+    {notice && <Feedback key={noticeRevision} tone="success" title={noticeTitle}>{notice}</Feedback>}
     {error !== null && <Feedback title="Categories couldn't be loaded" action={<Button variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
     <div className="sticky top-[76px] z-20 -mx-5 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 border-b border-border bg-surface px-5 py-4 sm:max-lg:-mx-8 sm:max-lg:px-8 lg:static lg:z-auto lg:mx-0 lg:border-0 lg:px-0">
       <SearchInput id="category-search" label="Search" placeholder="Category name" maxLength={160} value={search} onChange={(event) => setSearch(event.target.value.slice(0, 160))} />
@@ -182,6 +186,9 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
           <div className="min-w-0">
             <Link href={`/categories/${encodeURIComponent(node.category.id)}`} className="break-words text-body font-medium text-text underline decoration-border-strong underline-offset-4 hover:decoration-text [overflow-wrap:anywhere]">{node.category.name}</Link>
             {node.category.description && <p className="mt-0.5 mb-0 break-words text-caption text-text-muted [overflow-wrap:anywhere]">{node.category.description}</p>}
+            {node.children.length > 0 && <ul className="mt-1 mb-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-caption" aria-label={`Matching subcategories under ${node.category.name}`}>
+              {node.children.map((child) => <li key={child.category.id}><Link className="text-text-muted underline decoration-border-strong underline-offset-2 hover:text-text" href={`/categories/${encodeURIComponent(child.category.id)}`}>{child.category.name}</Link></li>)}
+            </ul>}
           </div>
           <span className="min-w-0 break-all text-small text-text-muted">/{node.category.slug}</span>
           <span className="text-center text-small text-text-muted">{node.category.sortOrder}</span>
@@ -257,6 +264,7 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
   const [subcategories, setSubcategories] = useState<Subcategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  const [availabilityError, setAvailabilityError] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selected, setSelected] = useState<Category | null>(null);
   const [pendingAvailabilityChange, setPendingAvailabilityChange] = useState<Subcategory | null>(null);
@@ -264,6 +272,7 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
   const [deleteError, setDeleteError] = useState("");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
+  const [noticeRevision, setNoticeRevision] = useState(0);
   const requestId = useRef(0);
   const lock = useRef(new SubmissionLock());
 
@@ -277,10 +286,10 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
       const children = adapter.listSubcategories
         ? await adapter.listSubcategories(primaryCategoryId)
         : allCategories.filter((item) => item.parentId === primaryCategoryId).map((item) => ({ ...item, productCount: 0 }));
-      const primary = allCategories.find((item) => item.id === primaryCategoryId && item.parentId === null);
-      if (!primary) throw new CatalogueError("The primary category could not be found.", "CATEGORY_NOT_FOUND", 404);
+      const parentCategory = allCategories.find((item) => item.id === primaryCategoryId);
+      if (!parentCategory) throw new CatalogueError("The category could not be found.", "CATEGORY_NOT_FOUND", 404);
       if (currentRequest === requestId.current) {
-        setCategory(primary);
+        setCategory(parentCategory);
         setAllCategories(allCategories);
         setSubcategories(children);
       }
@@ -299,18 +308,21 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
     void load();
     setDialogOpen(false);
     setNotice(`${item.name} saved.`);
+    setNoticeRevision((value) => value + 1);
   }
   async function updateAvailability() {
     const item = pendingAvailabilityChange;
     if (!adapter || !item || !lock.current.tryAcquire()) return;
     setSaving(true);
+    setAvailabilityError("");
     try {
       const updated = await adapter.updateCategory(item.id, { isActive: !item.isActive });
       setSubcategories((current) => current.map((row) => row.id === updated.id ? { ...row, ...updated } : row));
       setPendingAvailabilityChange(null);
       setNotice(`${updated.name} ${updated.isActive ? "activated" : "deactivated"}.`);
+      setNoticeRevision((value) => value + 1);
     } catch (reason) {
-      setError(reason);
+      setAvailabilityError(userMessage(reason));
     } finally {
       lock.current.release();
       setSaving(false);
@@ -324,8 +336,10 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
     try {
       await adapter.deleteCategory(item.id);
       setSubcategories((current) => current.filter((row) => row.id !== item.id));
+      setAllCategories((current) => current.filter((row) => row.id !== item.id));
       setPendingDelete(null);
       setNotice(`${item.name} deleted.`);
+      setNoticeRevision((value) => value + 1);
     } catch (reason) {
       setDeleteError(userMessage(reason));
     } finally {
@@ -336,11 +350,11 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
 
   return <Shell>
     <Link href="/categories" aria-label="Back to categories" title="Back to categories" className="mb-2 inline-flex size-11 items-center justify-center text-text-muted hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"><ArrowLeft aria-hidden="true" size={20} /></Link>
-    <PageHeader eyebrow="Primary category" title={category?.name ?? "Primary category"} description={category?.description ?? "Manage the subcategories and products grouped here."} mobileActionsInline showDivider={false} actions={<Button onClick={openCreate} disabled={!category}><Plus aria-hidden="true" size={16} />Add subcategory</Button>} />
+    <PageHeader eyebrow={category?.parentId ? "Subcategory" : "Primary category"} title={category?.name ?? "Primary category"} description={category?.description ?? "Manage the subcategories and products grouped here."} mobileActionsInline showDivider={false} actions={category?.parentId ? undefined : <Button onClick={openCreate} disabled={!category}><Plus aria-hidden="true" size={16} />Add subcategory</Button>} />
     {adapterError !== null && <Feedback title="Catalogue couldn't be loaded" action={<Button variant="quiet" onClick={retryAdapter}>Try again</Button>}>Your catalogue has not been changed.</Feedback>}
-    {notice && <Feedback tone="success" title="Category updated">{notice}</Feedback>}
+    {notice && <Feedback key={noticeRevision} tone="success" title="Category updated">{notice}</Feedback>}
     {error !== null && <Feedback title="Category couldn't be loaded or updated" action={<Button variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
-    {loading ? <LoadingState label="Loading subcategories" /> : category && subcategories.length === 0 ? <EmptyState title="No subcategories yet" action={<Button onClick={openCreate}>Add a subcategory</Button>}>Products belong in subcategories under this primary category.</EmptyState> : category && <>
+    {loading ? <LoadingState label="Loading subcategories" /> : category && subcategories.length === 0 ? <EmptyState title={category.parentId ? "No nested categories" : "No subcategories yet"} action={category.parentId ? undefined : <Button onClick={openCreate}>Add a subcategory</Button>}>{category.parentId ? "This existing nested category is empty. New nested categories can only be added under primary categories." : "Products belong in subcategories under this primary category."}</EmptyState> : category && <>
       <div className="-mx-4 mb-3 overflow-x-auto overscroll-x-contain px-4 pb-2 md:mx-0 md:overflow-visible md:px-0" data-testid="mobile-subcategory-list" aria-label={`Subcategories under ${category.name}, scroll horizontally to view slug, sort order, product count, availability, and actions`}>
       <div className="mb-2 grid min-w-[712px] grid-cols-[12rem_9rem_5rem_6rem_7rem_3rem] gap-2 border-b-0 pb-0 md:min-w-0 md:grid-cols-[minmax(14rem,1fr)_minmax(8rem,0.8fr)_5rem_7rem_7rem_3rem] md:gap-3 md:border-b md:border-border md:pb-2" aria-hidden="true">
         <span className="eyebrow text-text-muted">Subcategory</span><span className="eyebrow text-text-muted">Slug</span><span className="eyebrow text-center text-text-muted">Sort order</span><span className="eyebrow text-center text-text-muted">Products</span><span className="eyebrow text-center text-text-muted">Availability</span><span className="sr-only">Actions</span>
@@ -367,7 +381,7 @@ export function PrimaryCategoryPage({ primaryCategoryId, adapter: providedAdapte
       </div>
     </>}
     {adapter && category && <CategoryDialog open={dialogOpen} category={selected} initialParentId={primaryCategoryId} categories={allCategories} adapter={adapter} onClose={() => setDialogOpen(false)} onSaved={onSaved} />}
-    {pendingAvailabilityChange && <ConfirmationDialog open title={`${pendingAvailabilityChange.isActive ? "Deactivate" : "Activate"} ${pendingAvailabilityChange.name}?`} description={pendingAvailabilityChange.isActive ? "This hides the subcategory and its assigned products from the storefront. Nothing is deleted." : "This makes the subcategory and eligible published products available on the storefront again."} confirmLabel={`${pendingAvailabilityChange.isActive ? "Deactivate" : "Activate"} subcategory`} cancelLabel="Cancel" tone={pendingAvailabilityChange.isActive ? "danger" : "primary"} pending={saving} onCancel={() => setPendingAvailabilityChange(null)} onConfirm={() => void updateAvailability()} />}
+    {pendingAvailabilityChange && <ConfirmationDialog open title={`${pendingAvailabilityChange.isActive ? "Deactivate" : "Activate"} ${pendingAvailabilityChange.name}?`} description={pendingAvailabilityChange.isActive ? "This hides the subcategory and its assigned products from the storefront. Nothing is deleted." : "This makes the subcategory and eligible published products available on the storefront again."} confirmLabel={`${pendingAvailabilityChange.isActive ? "Deactivate" : "Activate"} subcategory`} cancelLabel="Cancel" tone={pendingAvailabilityChange.isActive ? "danger" : "primary"} pending={saving} onCancel={() => { setPendingAvailabilityChange(null); setAvailabilityError(""); }} onConfirm={() => void updateAvailability()}>{availabilityError && <Feedback title="Availability was not changed">{availabilityError}</Feedback>}</ConfirmationDialog>}
     {pendingDelete && <ConfirmationDialog
       open
       title={pendingDelete.productCount > 0 ? "Move products before deleting" : `Delete subcategory ${pendingDelete.name}?`}
@@ -458,7 +472,7 @@ export function CategoryDialog({ open, category, initialParentId = null, categor
       <TextField id="category-slug" label="Slug" required maxLength={160} value={draft.slug} onChange={(event) => { setSlugTouched(true); setDraft({ ...draft, slug: event.target.value }); setErrors((current) => ({ ...current, slug: undefined })); }} error={errors.slug} hint="Lowercase letters, numbers and single hyphens." />
       <TextareaField id="category-description" label="Description" rows={3} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
       <SelectField id="category-parent" label="Parent category" value={draft.parentId} error={errors.parentId} onChange={(event) => setDraft({ ...draft, parentId: event.target.value })}>
-        <option value="">No parent</option>{categories.filter((item) => item.id !== category?.id && !descendants.has(item.id)).map((item) => <option key={item.id} value={item.id}>{item.name}{item.isActive ? "" : " (inactive)"}</option>)}
+        <option value="">No parent</option>{categories.filter((item) => (item.parentId === null || item.id === category?.parentId) && item.id !== category?.id && !descendants.has(item.id)).map((item) => <option key={item.id} value={item.id}>{item.name}{item.isActive ? "" : " (inactive)"}</option>)}
       </SelectField>
       <p className="-mt-3 mb-0 text-caption text-text-muted">Leave the parent empty to create a primary grouping. Products are assigned to subcategories.</p>
       <TextField id="category-sort-order" label="Sort order" type="number" step="1" value={draft.sortOrder} error={errors.sortOrder} onChange={(event) => setDraft({ ...draft, sortOrder: event.target.value })} />

@@ -25,13 +25,17 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
   useEffect(() => {
     if (open) {
       wasOpen.current = true;
-      (mobileSheet ? mobileMenuRef.current : menuRef.current)?.querySelector<HTMLElement>("[role='menuitem']:not([aria-disabled='true'])")?.focus();
+      const isMobile = typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 767px)").matches
+        : window.innerWidth < 768;
+      const useMobileSheet = mobileSheet && isMobile;
+      (useMobileSheet ? mobileMenuRef.current : menuRef.current)?.querySelector<HTMLElement>("[role='menuitem']:not([disabled]):not([aria-disabled='true'])")?.focus();
       return;
     }
     if (wasOpen.current && restoreFocusOnClose.current) triggerRef.current?.focus();
     wasOpen.current = false;
     restoreFocusOnClose.current = false;
-  }, [open]);
+  }, [open, mobileSheet]);
 
   useEffect(() => {
     if (!open) return;
@@ -55,7 +59,7 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
       return;
     }
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const targets = Array.from(menu?.querySelectorAll<HTMLElement>("[role='menuitem']:not([aria-disabled='true'])") ?? []);
+    const targets = Array.from(menu?.querySelectorAll<HTMLElement>("[role='menuitem']:not([disabled]):not([aria-disabled='true'])") ?? []);
     if (!targets.length) return;
     event.preventDefault();
     const currentIndex = targets.indexOf(document.activeElement as HTMLElement);
@@ -70,8 +74,13 @@ export function ActionMenu({ label, items, disabled = false, mobileSheet = false
   }
 
   function trapMobileFocus(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
     if (event.key !== "Tab") return;
-    const targets = Array.from(mobileDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), [role='menuitem']:not([aria-disabled='true'])") ?? []);
+    const targets = Array.from(mobileDialogRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), [role='menuitem']:not([disabled]):not([aria-disabled='true'])") ?? []);
     if (!targets.length) return;
     const first = targets[0]!;
     const last = targets[targets.length - 1]!;

@@ -1,9 +1,9 @@
-import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Put, Query, UploadedFile, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Put, Query, Req, UploadedFile, UseGuards, ValidationPipe, type Type } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { UseInterceptors } from "@nestjs/common";
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
 import { CatalogueService } from "./catalogue.service.js";
-import { CatalogueOwnerGuard } from "./owner-auth.js";
+import { CatalogueOwnerGuard, getCatalogueOwnerPrincipal } from "./owner-auth.js";
 import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
 import { ProductMediaService } from "./product-media.service.js";
@@ -101,17 +101,18 @@ export class AdminCatalogueController {
   @Post("categories") async createCategory(@Body(dtoBody(CreateCategoryDto)) body: CreateCategoryDto) { return { data: await this.catalogue.adminCategoryCreate(bodyRecord(body)) }; }
   @Get("categories/:id") async category(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminCategory(id) }; }
   @Put("categories/:id") async updateCategory(@Param("id") id: string,@Body(dtoBody(UpdateCategoryDto)) body: UpdateCategoryDto) { return { data: await this.catalogue.adminCategoryUpdate(requirePathUuid(id),bodyRecord(body)) }; }
-  @Delete("categories/:id") async deleteCategory(@Param("id") id: string) { await this.catalogue.adminCategoryDelete(requirePathUuid(id)); return { data: { deleted: true } }; }
+  @Delete("categories/:id") async deleteCategory(@Param("id") id: string, @Req() request: object) { const principal = getCatalogueOwnerPrincipal(request); if (!principal) throw new BadRequestException(); await this.catalogue.adminCategoryDelete(requirePathUuid(id), principal.ownerId); return { data: { deleted: true } }; }
 
   @Get("products") async products(@Query() query:unknown) { const result=await this.catalogue.adminProducts(parseCatalogueQuery(query,["limit","cursor","q","categoryId","status"])); return { data:result.data,meta:{nextCursor:result.nextCursor} }; }
   @Post("products") async createProduct(@Body(dtoBody(CreateProductDto)) body: CreateProductDto) { return { data: await this.catalogue.adminProductCreate(bodyRecord(body)) }; }
   @Get("products/:id") async product(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminProduct(id) }; }
   @Put("products/:id") async updateProduct(@Param("id") id: string,@Body(dtoBody(UpdateProductDto)) body: UpdateProductDto) { return { data: await this.catalogue.adminProductUpdate(requirePathUuid(id),bodyRecord(body)) }; }
-  @Delete("products/:id") async deleteProduct(@Param("id") id: string) {
+  @Delete("products/:id") async deleteProduct(@Param("id") id: string, @Req() request: object) {
+    const principal = getCatalogueOwnerPrincipal(request); if (!principal) throw new BadRequestException();
     const productId = requirePathUuid(id);
     await this.catalogue.prepareProductDeletion(productId);
     await this.media.deleteForProduct(productId);
-    await this.catalogue.finishProductDeletion(productId);
+    await this.catalogue.finishProductDeletion(productId, principal.ownerId);
     return { data: { deleted: true } };
   }
   @Patch("products/:id/status") async productStatus(@Param("id") id: string,@Body(dtoBody(ProductStatusDto)) body: ProductStatusDto) { return { data: await this.catalogue.adminProductStatus(requirePathUuid(id),body.status) }; }

@@ -46,8 +46,10 @@ test("orders list searches, filters, paginates and renders four independent stat
   const second = sampleOrder({ orderReference: "ARY-2026-00002", customer: { name: "Kola Sample", email: "kola@example.test", phone: "+2348012345002" }, orderStatus: "pending", productPaymentStatus: "pending", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: "not_quoted" });
   const third = sampleOrder({ orderReference: "ARY-2026-00003" });
   const rows = [base, second, third, sampleOrder({ orderReference: "ARY-2026-00004" })];
+  const queries: Array<{ q?: string; orderStatus?: string; productPaymentStatus?: string; page: number; pageSize: number }> = [];
   const adapter = {
     async listOrders(query: { q?: string; orderStatus?: string; productPaymentStatus?: string; page: number; pageSize: number }) {
+      queries.push(query);
       const filtered = rows.filter((row) => (!query.q || `${row.orderReference} ${row.customer.name} ${row.customer.email}`.toLowerCase().includes(query.q.toLowerCase())) && (!query.orderStatus || row.orderStatus === query.orderStatus) && (!query.productPaymentStatus || row.productPaymentStatus === query.productPaymentStatus));
       const start = (query.page - 1) * query.pageSize;
       return { data: filtered.slice(start, start + query.pageSize), total: filtered.length };
@@ -67,10 +69,12 @@ test("orders list searches, filters, paginates and renders four independent stat
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Previous" }));
   await testing.screen.findAllByText("ARY-2026-00001");
   testing.fireEvent.change(testing.screen.getByLabelText("Search"), { target: { value: "kola" } });
-  testing.fireEvent.change(testing.screen.getByLabelText("Order status"), { target: { value: "pending" } });
+  testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Order status" }));
+  testing.fireEvent.click(testing.screen.getAllByRole("option", { name: "Pending" })[0]!);
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Apply filters" }));
   await testing.screen.findAllByText("ARY-2026-00002");
   assert.equal(testing.screen.queryByText("ARY-2026-00001"), null);
+  assert.ok(queries.some((query) => query.q === "kola" && query.orderStatus === "pending"), "the selected status is sent to the list adapter");
 });
 
 test("contact correction validates inputs and preserves item, amount, payment, fulfilment and policy snapshots", async () => {

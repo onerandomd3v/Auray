@@ -22,8 +22,8 @@ export class CatalogueService {
 
   private async requireSubcategory(executor: Pick<Database,"execute">, value: unknown): Promise<string> {
     const id = requireUuid(value);
-    const category = (await this.execute(executor, `select parent_id as "parentId" from product_categories where id=$1 for share`, [id]))[0];
-    if (!category || category.parentId === null) throw new BadRequestException("Choose a subcategory under a primary category.");
+    const category = (await this.execute(executor, `select c.parent_id as "parentId",p.parent_id as "grandparentId" from product_categories c left join product_categories p on p.id=c.parent_id where c.id=$1 for share of c`, [id]))[0];
+    if (!category || category.parentId === null || category.grandparentId !== null) throw new BadRequestException("Choose a subcategory under a primary category.");
     return id;
   }
 
@@ -181,7 +181,13 @@ export class CatalogueService {
     const parentId = b.parentId ?? null;
     if (parentId !== null) requireUuid(parentId);
     const name = requiredText(b.name, 160); const slug = requiredSlug(b.slug,160);
-    try { return await this.one(`insert into product_categories(name,slug,description,parent_id,sort_order,is_active) values($1,$2,$3,$4,$5,$6) returning id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"`, [name,slug,optionalText(b.description),parentId,int4(b.sortOrder ?? 0),bool(b.isActive ?? true)]) as Row; }
+    try { return await this.db().transaction(async (tx) => {
+      if (parentId !== null) {
+        const parent = (await this.execute(tx, `select parent_id as "parentId" from product_categories where id=$1 for share`, [parentId]))[0];
+        if (!parent || parent.parentId !== null) throw new BadRequestException("Subcategories cannot contain other categories.");
+      }
+      return (await this.execute(tx, `insert into product_categories(name,slug,description,parent_id,sort_order,is_active) values($1,$2,$3,$4,$5,$6) returning id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"`, [name,slug,optionalText(b.description),parentId,int4(b.sortOrder ?? 0),bool(b.isActive ?? true)]))[0]!;
+    }); }
     catch(e) { return this.mapWriteError(e); }
   }
   async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories order by sort_order,slug`); }
@@ -189,7 +195,6 @@ export class CatalogueService {
     requireUuid(parentId);
     const parent = (await this.rows(`select id,parent_id as "parentId" from product_categories where id=$1`, [parentId]))[0];
     if (!parent) throw new NotFoundException();
-    if (parent.parentId !== null) throw new BadRequestException("Choose a primary category.");
     return this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",count(p.id)::int as "productCount"
       from product_categories c left join products p on p.category_id=c.id where c.parent_id=$1
       group by c.id order by c.sort_order,c.slug`, [parentId]);
@@ -207,8 +212,14 @@ export class CatalogueService {
         const assignedProducts = await this.execute(tx, "select 1 from products where category_id=$1 limit 1", [id]);
         if (assignedProducts.length) throw new BadRequestException("Move products to a subcategory before promoting this category.");
       }
+      if (b.parentId !== undefined && parentId !== current.parentId && parentId !== null) {
+        const children = await this.execute(tx, "select 1 from product_categories where parent_id=$1 limit 1", [id]);
+        if (children.length) throw new BadRequestException("A category with subcategories cannot be nested under another category.");
+      }
       if(parentId===id) throw new BadRequestException();
       if(parentId) {
+        const parent=(await this.execute(tx,"select parent_id as \"parentId\" from product_categories where id=$1 for share",[parentId]))[0];
+        if(!parent || (parent.parentId !== null && parentId !== current.parentId)) throw new BadRequestException("New categories can only be added under a primary category.");
         const ancestor=await this.execute(tx,`with recursive tree as(select id,parent_id from product_categories where id=$1 union all select c.id,c.parent_id from product_categories c join tree t on c.id=t.parent_id) select 1 from tree where id=$2`,[parentId,id]);
         if(ancestor.length) throw new BadRequestException();
       }
@@ -224,16 +235,17 @@ export class CatalogueService {
       return (await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]))[0]!;
     }); } catch(e) { return this.mapWriteError(e); }
   }
-  async adminCategoryDelete(id: string): Promise<void> {
+  async adminCategoryDelete(id: string, actorAdminId: number): Promise<void> {
     requireUuid(id);
     try {
       await this.db().transaction(async (tx) => {
-        const current = (await this.execute(tx, `select id,parent_id as "parentId" from product_categories where id=$1 for update`, [id]))[0];
+        const current = (await this.execute(tx, `select id,name,slug,parent_id as "parentId" from product_categories where id=$1 for update`, [id]))[0];
         if (!current) throw new NotFoundException();
         const children = await this.execute(tx, `select 1 from product_categories where parent_id=$1 limit 1`, [id]);
         if (children.length) throw new ConflictException("Delete this category's subcategories before deleting it.");
         const products = await this.execute(tx, `select 1 from products where category_id=$1 limit 1`, [id]);
         if (products.length) throw new ConflictException("Move or delete the products assigned to this subcategory before deleting it.");
+        await this.execute(tx, `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'catalog.category.deleted','category',$2,$3::jsonb)`, [actorAdminId,id,JSON.stringify({name:current.name,slug:current.slug,parentId:current.parentId})]);
         await this.execute(tx, `delete from product_categories where id=$1`, [id]);
       });
     } catch (error) {
@@ -281,22 +293,23 @@ export class CatalogueService {
       if(!product) throw new NotFoundException();
       if(product.deletion_state === "deleting") return;
       const history=(await this.execute(tx,`select 1 where exists(select 1 from order_items oi where oi.product_id=$1) or exists(select 1 from product_variants v where v.product_id=$1 and (exists(select 1 from order_items oi where oi.variant_id=v.id) or exists(select 1 from stock_reservations sr where sr.variant_id=v.id) or exists(select 1 from variant_stock s where s.variant_id=v.id and s.reserved>0)))`,[id]))[0];
-      if(history) throw new ConflictException("PRODUCT_HAS_COMMERCE_HISTORY");
+      if(history) throw new ConflictException({code:"PRODUCT_HAS_COMMERCE_HISTORY"});
       const uploading=(await this.execute(tx,"select 1 from product_media where product_id=$1 and storage_state='uploading' limit 1",[id]))[0];
       if(uploading) throw new ConflictException("PRODUCT_MEDIA_UPLOAD_IN_PROGRESS");
       await this.execute(tx,"update products set status='archived',archived_at=coalesce(archived_at,now()),deletion_state='deleting',updated_at=now() where id=$1",[id]);
     });
   }
-  async finishProductDeletion(id:string):Promise<void> {
+  async finishProductDeletion(id:string, actorAdminId:number | null):Promise<void> {
     requireUuid(id);
     await this.db().transaction(async(tx)=>{
-      const product=(await this.execute(tx,"select id,deletion_state from products where id=$1 for update",[id]))[0];
+      const product=(await this.execute(tx,"select id,name,slug,category_id as \"categoryId\",deletion_state from products where id=$1 for update",[id]))[0];
       if(!product) return;
       if(product.deletion_state !== "deleting") throw new ConflictException("PRODUCT_DELETION_NOT_STARTED");
       const history=(await this.execute(tx,`select 1 where exists(select 1 from order_items oi where oi.product_id=$1) or exists(select 1 from product_variants v where v.product_id=$1 and (exists(select 1 from order_items oi where oi.variant_id=v.id) or exists(select 1 from stock_reservations sr where sr.variant_id=v.id) or exists(select 1 from variant_stock s where s.variant_id=v.id and s.reserved>0)))`,[id]))[0];
-      if(history) throw new ConflictException("PRODUCT_HAS_COMMERCE_HISTORY");
+      if(history) throw new ConflictException({code:"PRODUCT_HAS_COMMERCE_HISTORY"});
       const media=(await this.execute(tx,"select 1 from product_media where product_id=$1 limit 1",[id]))[0];
       if(media) throw new ConflictException("PRODUCT_MEDIA_CLEANUP_INCOMPLETE");
+      await this.execute(tx, `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values($1,'catalog.product.deleted','product',$2,$3::jsonb)`, [actorAdminId,id,JSON.stringify({name:product.name,slug:product.slug,categoryId:product.categoryId})]);
       await this.execute(tx,"delete from variant_stock where variant_id in (select id from product_variants where product_id=$1)",[id]);
       await this.execute(tx,"delete from product_variants where product_id=$1",[id]);
       await this.execute(tx,"delete from products where id=$1 and deletion_state='deleting'",[id]);

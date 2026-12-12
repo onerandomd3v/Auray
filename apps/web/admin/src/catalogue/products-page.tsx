@@ -137,6 +137,8 @@ export function ProductsPage({ adapter: providedAdapter, Shell = AdminShell }: {
       await adapter.deleteProduct(product.id);
       setPendingDeleteProduct(null);
       setProducts((current) => current.filter((item) => item.id !== product.id));
+      setCursor(null);
+      setCursorHistory([]);
       setNotice(`${product.name} was deleted.`);
     } catch (reason) {
       setActionError(reason instanceof Error && "code" in reason && reason.code === "PRODUCT_HAS_COMMERCE_HISTORY"

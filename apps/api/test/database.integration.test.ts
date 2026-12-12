@@ -537,14 +537,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(mediaObjects.has(secondKey), false, "the provider deletion succeeded before the database failure");
       assert.equal((await pool.query("select storage_state from product_media where id=$1", [secondMediaId])).rows[0]?.storage_state, "deleting",
         "the durable media row keeps the missing provider key available for retry");
-      await assert.rejects(deletionCatalogue.finishProductDeletion(deletingProductId), (error: unknown) =>
+      await assert.rejects(deletionCatalogue.finishProductDeletion(deletingProductId, null), (error: unknown) =>
         typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
         "product and stock rows remain until every media row is cleaned up");
 
       await pool.query(`drop trigger ${failureTrigger} on product_media`);
       await pool.query(`drop function ${failureFunction}()`);
       await mediaService.deleteForProduct(deletingProductId);
-      await deletionCatalogue.finishProductDeletion(deletingProductId);
+      await deletionCatalogue.finishProductDeletion(deletingProductId, null);
       assert.equal((await pool.query("select id from products where id=$1", [deletingProductId])).rowCount, 0);
       assert.equal((await pool.query("select id from product_variants where id=$1", [deletingVariantId])).rowCount, 0);
       assert.equal((await pool.query("select variant_id from variant_stock where variant_id=$1", [deletingVariantId])).rowCount, 0);
@@ -1578,7 +1578,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   reservationsBeforeCatalogue = (await pool.query("select * from stock_reservations order by id")).rows;
   const hierarchyRoot = await catalogue.adminCategoryCreate({ slug: "hierarchy-root", name: "Hierarchy root" });
   const hierarchyChild = await catalogue.adminCategoryCreate({ slug: "hierarchy-child", name: "Hierarchy child", parentId: hierarchyRoot.id });
-  const hierarchyGrandchild = await catalogue.adminCategoryCreate({ slug: "hierarchy-grandchild", name: "Hierarchy grandchild", parentId: hierarchyChild.id });
+  const otherHierarchyRoot = await catalogue.adminCategoryCreate({ slug: "other-hierarchy-root", name: "Other hierarchy root" });
+  await assert.rejects(catalogue.adminCategoryUpdate(hierarchyRoot.id as string, { parentId: otherHierarchyRoot.id as string }), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "a primary category with existing children cannot be nested and create a new third level");
+  await assert.rejects(catalogue.adminCategoryCreate({ slug: "hierarchy-grandchild", name: "Hierarchy grandchild", parentId: hierarchyChild.id }), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "the admin hierarchy cannot create a subcategory inside a subcategory");
+  const legacyGrandchildId = randomUUID();
+  await pool.query("insert into product_categories(id,name,slug,parent_id) values($1,'Legacy grandchild','legacy-grandchild',$2)", [legacyGrandchildId,hierarchyChild.id]);
+  assert.equal((await catalogue.adminSubcategories(hierarchyChild.id as string)).some((item) => item.id === legacyGrandchildId), true,
+    "existing deeper category data remains visible from its parent detail page");
+  const manageableGrandchild = await catalogue.adminCategoryUpdate(legacyGrandchildId, { name: "Managed legacy grandchild" });
+  assert.equal(manageableGrandchild.name, "Managed legacy grandchild", "existing deeper categories remain editable without allowing new ones");
   await assert.rejects(catalogue.adminProductCreate({ categoryId: hierarchyRoot.id, slug: "hierarchy-root-product", name: "Hierarchy root product" }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "products cannot be assigned directly to a primary category");
@@ -1593,24 +1605,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "legacy products assigned to a primary category cannot be newly published");
   await pool.query("insert into products(category_id,slug,name,status) values($1,'legacy-published-primary-product','Legacy published primary product','published')", [hierarchyRoot.id]);
-  for (const [categoryId, slug] of [
-    [hierarchyChild.id as string, "hierarchy-child-product"],
-    [hierarchyGrandchild.id as string, "hierarchy-grandchild-product"],
-  ]) {
-    const product = await catalogue.adminProductCreate({ categoryId, slug, name: slug });
-    await catalogue.adminProductStatus(product.id as string, "published");
-  }
+  const hierarchyProduct = await catalogue.adminProductCreate({ categoryId: hierarchyChild.id as string, slug: "hierarchy-child-product", name: "hierarchy-child-product" });
+  await catalogue.adminProductStatus(hierarchyProduct.id as string, "published");
   await assert.rejects(catalogue.adminCategoryUpdate(hierarchyChild.id as string, { parentId: null }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "a category with assigned products cannot be promoted into a primary category");
   const rootProducts = await catalogue.productsPublic({ category: "hierarchy-root", limit: "100" });
   assert.deepEqual(rootProducts.data.map((product) => product.slug).sort(), [
-    "hierarchy-child-product", "hierarchy-grandchild-product", "legacy-published-primary-product",
+    "hierarchy-child-product", "legacy-published-primary-product",
   ], "selecting a primary category includes products assigned to all active descendants");
   const childProducts = await catalogue.productsPublic({ category: "hierarchy-child", limit: "100" });
   assert.deepEqual(childProducts.data.map((product) => product.slug).sort(), [
-    "hierarchy-child-product", "hierarchy-grandchild-product",
-  ], "selecting a subcategory includes itself and any nested descendants only");
+    "hierarchy-child-product",
+  ], "selecting a subcategory includes its products");
   await assert.rejects(catalogue.adminCategoryUpdate(categoryRows[0]!.id, { parentId: childCategory.id }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "category hierarchy updates must reject cycles");
@@ -1643,7 +1650,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const deletableVariant = await catalogue.adminVariantCreate(deletableProduct.id as string, { sku: "TEST-DELETE-1", size: "One size", color: "Black", priceKobo: 900 });
   await catalogue.adminVariantUpdate(deletableVariant.id as string, { onHand: 2 });
   await catalogue.prepareProductDeletion(deletableProduct.id as string);
-  await catalogue.finishProductDeletion(deletableProduct.id as string);
+  await catalogue.finishProductDeletion(deletableProduct.id as string, 1);
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='catalog.product.deleted' and entity_id=$1", [deletableProduct.id])).rows[0]!.count), 1,
+    "product deletion is audited in the transaction that removes its database rows");
   await assert.rejects(catalogue.adminProduct(deletableProduct.id as string), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404,
     "products without commerce history can be deleted");
