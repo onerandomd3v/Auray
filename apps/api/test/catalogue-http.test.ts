@@ -94,6 +94,7 @@ test("AppModule keeps health routes and denies every catalogue management path b
     ["GET", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000"],
     ["PUT", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000"],
     ["PATCH", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/status"],
+    ["DELETE", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000"],
     ["GET", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/variants"],
     ["GET", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/media"],
     ["POST", "/v1/admin/catalog/products/00000000-0000-4000-8000-000000000000/media"],

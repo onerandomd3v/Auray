@@ -1453,6 +1453,37 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   const childCategory = await catalogue.adminCategoryCreate({ slug: "test-child-category", name: "Test child category", parentId: categoryRows[0]!.id });
   await catalogue.adminCategoryUpdate(childCategory.id as string, { name: "Updated child category" });
+  const hierarchyRoot = await catalogue.adminCategoryCreate({ slug: "hierarchy-root", name: "Hierarchy root" });
+  const hierarchyChild = await catalogue.adminCategoryCreate({ slug: "hierarchy-child", name: "Hierarchy child", parentId: hierarchyRoot.id });
+  const hierarchyGrandchild = await catalogue.adminCategoryCreate({ slug: "hierarchy-grandchild", name: "Hierarchy grandchild", parentId: hierarchyChild.id });
+  await assert.rejects(catalogue.adminProductCreate({ categoryId: hierarchyRoot.id, slug: "hierarchy-root-product", name: "Hierarchy root product" }), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "products cannot be assigned directly to a primary category");
+  const legacyPrimaryProduct = (await pool.query<{ id: string }>(
+    "insert into products(category_id,slug,name) values($1,'legacy-primary-category-product','Legacy primary category product') returning id",
+    [hierarchyRoot.id],
+  )).rows[0]!;
+  await assert.rejects(catalogue.adminProductStatus(legacyPrimaryProduct.id, "published"), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "legacy products assigned to a primary category cannot be newly published");
+  for (const [categoryId, slug] of [
+    [hierarchyChild.id as string, "hierarchy-child-product"],
+    [hierarchyGrandchild.id as string, "hierarchy-grandchild-product"],
+  ]) {
+    const product = await catalogue.adminProductCreate({ categoryId, slug, name: slug });
+    await catalogue.adminProductStatus(product.id as string, "published");
+  }
+  await assert.rejects(catalogue.adminCategoryUpdate(hierarchyChild.id as string, { parentId: null }), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "a category with assigned products cannot be promoted into a primary category");
+  const rootProducts = await catalogue.productsPublic({ category: "hierarchy-root", limit: "100" });
+  assert.deepEqual(rootProducts.data.map((product) => product.slug).sort(), [
+    "hierarchy-child-product", "hierarchy-grandchild-product",
+  ], "selecting a primary category includes products assigned to all active descendants");
+  const childProducts = await catalogue.productsPublic({ category: "hierarchy-child", limit: "100" });
+  assert.deepEqual(childProducts.data.map((product) => product.slug).sort(), [
+    "hierarchy-child-product", "hierarchy-grandchild-product",
+  ], "selecting a subcategory includes itself and any nested descendants only");
   await assert.rejects(catalogue.adminCategoryUpdate(categoryRows[0]!.id, { parentId: childCategory.id }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
     "category hierarchy updates must reject cycles");
@@ -1468,15 +1499,27 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(cycleResults.filter((result) => result.status === "fulfilled").length, 1, "serialized category updates prevent concurrent cycles");
   assert.equal(cycleResults.filter((result) => result.status === "rejected").length, 1);
   const inactiveParent = await catalogue.adminCategoryCreate({ slug: "inactive-parent", name: "Inactive parent", isActive: false });
-  await catalogue.adminCategoryCreate({ slug: "active-child-inactive-parent", name: "Active child", parentId: inactiveParent.id });
+  const inactiveChild = await catalogue.adminCategoryCreate({ slug: "active-child-inactive-parent", name: "Active child", parentId: inactiveParent.id });
 
   const secondCategory = await catalogue.adminCategoryCreate({ slug: "test-category-2", name: "Test category 2", sortOrder: 1 });
-  const secondProduct = await catalogue.adminProductCreate({ categoryId: secondCategory.id, slug: "test-product-2", name: "Test product 2" });
+  const secondSubcategory = await catalogue.adminCategoryCreate({ slug: "test-category-2-sub", name: "Test category 2 subcategory", parentId: secondCategory.id });
+  const secondProduct = await catalogue.adminProductCreate({ categoryId: secondSubcategory.id, slug: "test-product-2", name: "Test product 2" });
+  await assert.rejects(catalogue.adminProductUpdate(secondProduct.id as string, { categoryId: secondCategory.id as string }), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 400,
+    "products cannot be moved directly to a primary category");
   await catalogue.adminProductUpdate(secondProduct.id as string, { name: "Updated product 2", description: "Updated through catalogue service" });
   await catalogue.adminProductStatus(secondProduct.id as string, "published");
   const secondVariant = await catalogue.adminVariantCreate(secondProduct.id as string, { sku: "TEST-PUB-2", size: "S", color: "Blue", priceKobo: 1800 });
   await pool.query("delete from variant_stock where variant_id=$1", [secondVariant.id]);
   await catalogue.adminVariantUpdate(secondVariant.id as string, { onHand: 3 });
+  const deletableProduct = await catalogue.adminProductCreate({ categoryId: secondSubcategory.id, slug: "deletable-product", name: "Deletable product" });
+  const deletableVariant = await catalogue.adminVariantCreate(deletableProduct.id as string, { sku: "TEST-DELETE-1", size: "One size", color: "Black", priceKobo: 900 });
+  await catalogue.adminVariantUpdate(deletableVariant.id as string, { onHand: 2 });
+  await catalogue.prepareProductDeletion(deletableProduct.id as string);
+  await catalogue.finishProductDeletion(deletableProduct.id as string);
+  await assert.rejects(catalogue.adminProduct(deletableProduct.id as string), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 404,
+    "products without commerce history can be deleted");
   const emptyVariant = await catalogue.adminVariantCreate(productRows[0]!.id, { sku: "TEST-EMPTY-STOCK", size: "M", color: "Blue", priceKobo: 2300 });
   const availableDifferentSize = await catalogue.adminVariantCreate(productRows[0]!.id, { sku: "TEST-L-BLUE", size: "L", color: "Blue", priceKobo: 2600 });
   await catalogue.adminVariantUpdate(availableDifferentSize.id as string, { onHand: 2 });
@@ -1490,11 +1533,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     (error as { getStatus(): number }).getStatus() === 409 &&
     JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes("VARIANT_OPTIONS_CONFLICT"),
     "duplicate product size/colour pairs carry a distinct conflict code");
+  await catalogue.adminProductUpdate(productRows[0]!.id, { categoryId: childCategory.id as string });
   await catalogue.adminProductStatus(productRows[0]!.id, "published");
-  const draftProduct=await catalogue.adminProductCreate({categoryId:categoryRows[0]!.id,slug:"draft-hidden-product",name:"Draft hidden product"});
-  const inactiveProduct=await catalogue.adminProductCreate({categoryId:inactiveParent.id,slug:"inactive-category-product",name:"Inactive category product"});
+  const draftProduct=await catalogue.adminProductCreate({categoryId:childCategory.id as string,slug:"draft-hidden-product",name:"Draft hidden product"});
+  const inactiveProduct=await catalogue.adminProductCreate({categoryId:inactiveChild.id,slug:"inactive-category-product",name:"Inactive category product"});
   await catalogue.adminProductStatus(inactiveProduct.id as string,"published");
-  await assert.rejects(catalogue.adminProductCreate({ categoryId: categoryRows[0]!.id, slug: "test-product", name: "Duplicate product" }), (error: unknown) =>
+  await assert.rejects(catalogue.adminProductCreate({ categoryId: childCategory.id as string, slug: "test-product", name: "Duplicate product" }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
     "product slug conflicts map to 409");
   await assert.rejects(catalogue.adminProductStatus(productRows[0]!.id, "draft"), (error: unknown) =>
@@ -1506,11 +1550,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const categoryPage2 = await catalogue.categoriesPublic({ limit: "1", cursor: categoryPage1.nextCursor! });
   assert.equal(categoryPage1.data[0]!.slug === categoryPage2.data[0]!.slug, false);
   const categories = await catalogue.categoriesPublic({ limit: "100" });
-  assert.equal(categories.data.find((c) => c.slug === "active-child-inactive-parent")?.parentSlug, null);
+  assert.equal(categories.data.find((c) => c.slug === "active-child-inactive-parent")?.parentSlug, "inactive-parent",
+    "a child keeps its parent relationship instead of appearing as a primary category when the parent is inactive");
   const roundTripNamePages = async (categorySlug: string, name: string, productSlugs: string[]) => {
     const category = await catalogue.adminCategoryCreate({ slug: categorySlug, name: categorySlug });
+    const subcategory = await catalogue.adminCategoryCreate({ slug: `${categorySlug}-items`, name: `${categorySlug} items`, parentId: category.id });
     for (const slug of productSlugs) {
-      const product = await catalogue.adminProductCreate({ categoryId: category.id, slug, name });
+      const product = await catalogue.adminProductCreate({ categoryId: subcategory.id, slug, name });
       await catalogue.adminProductStatus(product.id as string, "published");
     }
     const visited: string[] = [];
@@ -1569,7 +1615,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal((visibleProduct.variants as Array<{availability:{status:string}}>).some((v) => v.availability.status === "out_of_stock"), true);
   assert.equal((visibleProduct.variants as Array<{id:string;availability:{status:string}}>).find((v)=>v.id===emptyVariant.id)?.availability.status,"out_of_stock");
   const stockBoundaryProduct = await catalogue.adminProductCreate({
-    categoryId: categoryRows[0]!.id,
+    categoryId: childCategory.id as string,
     slug: "cursor-stock-boundary",
     name: "Cursor stock boundary",
   });
@@ -1618,6 +1664,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const adminPage2 = await catalogue.adminProducts({ limit: "1", status: "published", cursor: adminPage1.nextCursor! });
   assert.notEqual(adminPage1.data[0]!.slug, adminPage2.data[0]!.slug);
   assert.equal((await catalogue.adminProducts({ status: "draft" })).data.some((p) => p.slug === draftProduct.slug), true);
+  const thumbnailProduct = await catalogue.adminProductCreate({ categoryId: childCategory.id as string, slug: "thumbnail-list-fixture", name: "Thumbnail list fixture" });
+  await catalogue.adminProductStatus(thumbnailProduct.id as string, "published");
+  await pool.query(
+    "insert into product_media(product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values($1,$2,$3,$4,$5,$6,$7,$8)",
+    [thumbnailProduct.id, "integration/thumbnail-list-fixture.webp", "https://media.example.test/thumbnail-list-fixture.webp", "Fixture thumbnail", "image/webp", 1, 0, "ready"],
+  );
+  const thumbnailPage = await catalogue.adminProducts({ q: "Thumbnail list fixture" });
+  assert.equal(thumbnailPage.data[0]?.thumbnailUrl, "https://media.example.test/thumbnail-list-fixture.webp");
   const relevanceWithoutQuery=await catalogue.productsPublic({limit:"1",sort:"relevance"});
   assert.equal(JSON.parse(Buffer.from(relevanceWithoutQuery.nextCursor!,"base64url").toString("utf8")).sort,"newest",
     "relevance without q normalizes consistently to newest order");
@@ -1829,6 +1883,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal((await catalogue.productPublic("test-product-2").catch(() => null)), null, "archived products are hidden publicly");
   const historicalAfterArchive=(await pool.query("select product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,unit_price_kobo from order_items where id=$1",[archivedItemRows[0]!.id])).rows[0];
   assert.deepEqual(historicalAfterArchive,historicalBeforeArchive,"archiving a product preserves historical order item references and snapshots");
+  await assert.rejects(catalogue.prepareProductDeletion(secondProduct.id as string), (error: unknown) =>
+    typeof error === "object" && error !== null && "getStatus" in error && "getResponse" in error &&
+    (error as { getStatus(): number }).getStatus() === 409 && JSON.stringify((error as { getResponse(): unknown }).getResponse()).includes("PRODUCT_HAS_COMMERCE_HISTORY"),
+    "products with order history cannot be deleted");
   await assert.rejects(
     pool.query("update order_items set product_name_snapshot = 'changed' where id = $1", [itemRows[0]!.id]),
     { code: "55000" },

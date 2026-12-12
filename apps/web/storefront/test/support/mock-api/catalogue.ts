@@ -37,6 +37,8 @@ export type MockProductSeed = {
 export const mockCategories: Category[] = [
   { slug: "women", name: "Women", description: "Statement pieces and everyday elegance", parentSlug: null },
   { slug: "men", name: "Men", description: "Tailoring and traditional wear", parentSlug: null },
+  { slug: "agbada", name: "Agbada", description: "Traditional three-piece attire", parentSlug: "men" },
+  { slug: "shirts", name: "Shirts", description: "Tailored shirts and knitwear", parentSlug: "men" },
   { slug: "outerwear", name: "Outerwear", description: "Coats and layers", parentSlug: null },
   { slug: "essentials", name: "Essentials", description: "Pieces you reach for every day", parentSlug: null },
 ];
@@ -79,7 +81,7 @@ export const mockProducts: MockProductSeed[] = [
     slug: "olive-agbada",
     name: "Olive Agbada",
     description: "Hand-finished three-piece agbada in olive check, with an embroidered neckline.",
-    category: "men",
+    category: "agbada",
     images: [{ key: "agbada", alt: "Man in an olive check agbada holding a carved cane" }],
     colours: [{ color: "Olive", colorCode: "#636B2F" }],
     sizes: ["M", "L", "XL"],
@@ -140,7 +142,7 @@ export const mockProducts: MockProductSeed[] = [
     slug: "lattice-knit-shirt",
     name: "Lattice Knit Shirt",
     description: "Long-sleeve shirt with a raised lattice knit over a fine black base. Wear it buttoned or open.",
-    category: "men",
+    category: "shirts",
     images: [{ key: "lattice", alt: "Man in a black shirt with a yellow lattice knit, seated among branches" }],
     colours: [{ color: "Black and yellow", colorCode: "#E2C024" }],
     sizes: ["M", "L", "XL"],

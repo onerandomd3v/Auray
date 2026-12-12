@@ -1,4 +1,4 @@
-import type { CategoryInput, ProductInput, VariantInput } from "./types";
+import type { Category, CategoryInput, ProductInput, VariantInput } from "./types";
 
 export type FieldErrors<T extends string> = Partial<Record<T, string>>;
 
@@ -16,9 +16,12 @@ export function validateCategory(input: CategoryInput): FieldErrors<keyof Catego
   return errors;
 }
 
-export function validateProduct(input: ProductInput): FieldErrors<keyof ProductInput> {
+export function validateProduct(input: ProductInput, categories?: readonly Category[]): FieldErrors<keyof ProductInput> {
   const errors: FieldErrors<keyof ProductInput> = {};
   if (!uuidPattern.test(input.categoryId)) errors.categoryId = "Choose a category.";
+  else if (categories && !categories.some((category) => category.id === input.categoryId && category.parentId !== null)) {
+    errors.categoryId = "Choose a subcategory under a primary category.";
+  }
   if (!slugPattern.test(input.slug) || input.slug.length > 180) errors.slug = "Use lowercase letters, numbers and single hyphens.";
   if (!input.name.trim() || input.name.length > 240) errors.name = "Enter a name up to 240 characters.";
   return errors;

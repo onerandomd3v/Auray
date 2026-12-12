@@ -83,6 +83,12 @@ export class ProductMediaService {
     await this.run("delete from product_media where id=$1 and storage_state='deleting'", [id]);
   }
 
+  async deleteForProduct(productId: string): Promise<void> {
+    if (!isUuid(productId)) throw new BadRequestException();
+    const rows = await this.run("select id from product_media where product_id=$1 order by id", [productId]);
+    for (const row of rows) await this.delete(String(row.id));
+  }
+
   private async media(id: string): Promise<Row> {
     if (!isUuid(id)) throw new BadRequestException();
     const row = (await this.run(`select id,product_id as "productId",storage_key as "storageKey",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where id=$1`, [id]))[0];

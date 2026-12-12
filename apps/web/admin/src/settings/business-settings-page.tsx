@@ -127,7 +127,7 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
     {!loading && loaded && <form className="grid max-w-2xl gap-5" onSubmit={(event) => void submit(event)} aria-label="Business settings">
       {!conflict && saveError && <Feedback title="Settings were not saved" action={saveRetryable ? <Button type="button" variant="secondary" disabled={saving} onClick={() => void saveDraft()}>Retry save</Button> : undefined}>{saveError}</Feedback>}
       {loadError && <Feedback title="Settings could not be loaded" action={<Button type="button" variant="quiet" onClick={() => setReadRetryAttempt((count) => count + 1)}>Try loading again</Button>}>{loadError}</Feedback>}
-      {success && <p role="status" className="m-0 border border-border p-3 text-small">{success}</p>}
+      {success && <Feedback tone="success" title="Settings saved">{success}</Feedback>}
       {validation && <p role="alert" className="m-0 border border-danger p-3 text-small">{validation}</p>}
       {!initialized && <p className="m-0 text-small text-text-muted">Set up the customer-facing business details for the first time.</p>}
       <Input id="business-name" label="Business display name" required maxLength={400} value={values.businessName} onChange={(event) => change("businessName", event.target.value)} />

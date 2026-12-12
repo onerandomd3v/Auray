@@ -20,6 +20,13 @@ export class CatalogueService {
     return (await executor.execute(bindSql(text,values))).rows as Row[];
   }
 
+  private async requireSubcategory(executor: Pick<Database,"execute">, value: unknown): Promise<string> {
+    const id = requireUuid(value);
+    const category = (await this.execute(executor, `select parent_id as "parentId" from product_categories where id=$1 for share`, [id]))[0];
+    if (!category || category.parentId === null) throw new BadRequestException("Choose a subcategory under a primary category.");
+    return id;
+  }
+
   private async one(text: string, values: unknown[] = []): Promise<Row | undefined> {
     return (await this.execute(this.db(),text,values))[0];
   }
@@ -34,7 +41,7 @@ export class CatalogueService {
     if(!Number.isInteger(limit)||limit<1||limit>100) throw new BadRequestException();
     let cursor:{sortOrder:number;slug:string}|undefined;
     if(Object.hasOwn(query,"cursor")) { if(!query.cursor||query.cursor.includes("\0")||query.cursor.length>512||!/^[A-Za-z0-9_-]+$/.test(query.cursor)) throw new BadRequestException(); try { const raw=Buffer.from(query.cursor,"base64url"); if(raw.toString("base64url")!==query.cursor) throw new Error(); cursor=JSON.parse(raw.toString("utf8")) as {sortOrder:number;slug:string}; } catch { throw new BadRequestException(); } if(!cursor||Object.keys(cursor).sort().join(",")!=="slug,sortOrder"||!Number.isInteger(cursor.sortOrder)||cursor.sortOrder < -2_147_483_648||cursor.sortOrder>2_147_483_647||typeof cursor.slug!=="string"||!isSlug(cursor.slug,160)) throw new BadRequestException(); }
-    const rows=await this.rows(`select c.slug,c.name,c.description,case when p.is_active=true then p.slug else null end as "parentSlug",c.sort_order as "sortOrder" from product_categories c
+    const rows=await this.rows(`select c.slug,c.name,c.description,p.slug as "parentSlug",c.sort_order as "sortOrder" from product_categories c
       left join product_categories p on p.id=c.parent_id where c.is_active=true and ($1::integer is null or (c.sort_order,c.slug)>($1,$2)) order by c.sort_order,c.slug limit $3`,[cursor?.sortOrder??null,cursor?.slug??null,limit+1]);
     const more=rows.length>limit; const data=rows.slice(0,limit).map((category)=>({slug:category.slug,name:category.name,description:category.description,parentSlug:category.parentSlug}));
     const last=rows[Math.min(limit,rows.length)-1];
@@ -46,7 +53,12 @@ export class CatalogueService {
     const product = await this.one(`select p.id,p.slug,p.name,p.description,c.slug as category_slug,c.name as category_name,
       c.description as category_description,case when pc.is_active=true then pc.slug else null end as parent_slug
       from products p join product_categories c on c.id=p.category_id left join product_categories pc on pc.id=c.parent_id
-      where p.slug=$1 and p.status='published' and c.is_active=true`, [slug]);
+      where p.slug=$1 and p.status='published' and c.is_active=true and not exists(
+        with recursive category_ancestors(id,parent_id,is_active) as (
+          select id,parent_id,is_active from product_categories where id=c.id
+          union all select parent.id,parent.parent_id,parent.is_active from product_categories parent join category_ancestors child on parent.id=child.parent_id
+        ) select 1 from category_ancestors where is_active=false
+      )`, [slug]);
     if (!product) throw new NotFoundException();
     return (await this.projectProducts([product]))[0]!;
   }
@@ -107,7 +119,11 @@ export class CatalogueService {
       if(commonInvalid||timestampInvalid||rankInvalid||nameInvalid||priceInvalid) throw new BadRequestException();
     }
     const baseParams:unknown[]=[normalized.q,normalized.category,normalized.size,normalized.color,query.inStock===undefined?null:query.inStock==="true"];
-    const candidatesSql=`with candidates as (
+    const candidatesSql=`with recursive category_tree(id) as (
+      select id from product_categories where slug=$2 and is_active=true
+      union all
+      select child.id from product_categories child join category_tree parent on child.parent_id=parent.id where child.is_active=true
+    ), candidates as (
       select p.id,p.slug,p.name,p.description,coalesce(p.published_at,p.created_at) as published_sort_at,
         to_char(coalesce(p.published_at,p.created_at) at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_published_at,
         c.slug as category_slug,c.name as category_name,c.description as category_description,
@@ -116,7 +132,12 @@ export class CatalogueService {
         case when lower(btrim(p.name))=lower($1) then 0 when left(lower(btrim(p.name)),char_length(lower($1)))=lower($1) then 1 when position(lower($1) in lower(btrim(p.name)))>0 then 2 else 3 end as rank
       from products p join product_categories c on c.id=p.category_id left join product_categories pc on pc.id=c.parent_id
       left join product_variants v on v.product_id=p.id and v.is_active=true
-      where p.status='published' and c.is_active=true and ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::text is null or c.slug=$2)
+       where p.status='published' and c.is_active=true and not exists(
+         with recursive category_ancestors(id,parent_id,is_active) as (
+           select id,parent_id,is_active from product_categories where id=c.id
+           union all select parent.id,parent.parent_id,parent.is_active from product_categories parent join category_ancestors child on parent.id=child.parent_id
+         ) select 1 from category_ancestors where is_active=false
+       ) and ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::text is null or c.id in (select id from category_tree))
        and (($3::text is null and $4::text is null and $5::boolean is null) or exists(select 1 from product_variants x left join variant_stock xs on xs.variant_id=x.id where x.product_id=p.id and x.is_active=true and ($3::text is null or x.size=$3) and ($4::text is null or x.color=$4) and ($5::boolean is null or (coalesce(xs.on_hand,0)>coalesce(xs.reserved,0))=$5)))
       group by p.id,c.id,pc.id
     )`;
@@ -164,6 +185,15 @@ export class CatalogueService {
     catch(e) { return this.mapWriteError(e); }
   }
   async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories order by sort_order,slug`); }
+  async adminSubcategories(parentId: string): Promise<Row[]> {
+    requireUuid(parentId);
+    const parent = (await this.rows(`select id,parent_id as "parentId" from product_categories where id=$1`, [parentId]))[0];
+    if (!parent) throw new NotFoundException();
+    if (parent.parentId !== null) throw new BadRequestException("Choose a primary category.");
+    return this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",count(p.id)::int as "productCount"
+      from product_categories c left join products p on p.category_id=c.id where c.parent_id=$1
+      group by c.id order by c.sort_order,c.slug`, [parentId]);
+  }
   async adminCategory(id: string): Promise<Row> { requireUuid(id); const x=await this.one(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
   async adminCategoryUpdate(id: string,b: Row): Promise<Row> {
     requireUuid(id);
@@ -173,6 +203,10 @@ export class CatalogueService {
       if(!current) throw new NotFoundException();
       const parentId=b.parentId===undefined?current.parentId:b.parentId;
       if(parentId!==null&&parentId!==undefined) requireUuid(parentId);
+      if (b.parentId !== undefined && parentId === null && current.parentId !== null) {
+        const assignedProducts = await this.execute(tx, "select 1 from products where category_id=$1 limit 1", [id]);
+        if (assignedProducts.length) throw new BadRequestException("Move products to a subcategory before promoting this category.");
+      }
       if(parentId===id) throw new BadRequestException();
       if(parentId) {
         const ancestor=await this.execute(tx,`with recursive tree as(select id,parent_id from product_categories where id=$1 union all select c.id,c.parent_id from product_categories c join tree t on c.id=t.parent_id) select 1 from tree where id=$2`,[parentId,id]);
@@ -190,7 +224,24 @@ export class CatalogueService {
       return (await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]))[0]!;
     }); } catch(e) { return this.mapWriteError(e); }
   }
-  async adminProductCreate(b:Row):Promise<Row> { try { const x=await this.one(`insert into products(category_id,slug,name,description) values($1,$2,$3,$4) returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[requireUuid(b.categoryId),requiredSlug(b.slug,180),requiredText(b.name,240),optionalText(b.description)]); return x!; } catch(e) { return this.mapWriteError(e); } }
+  async adminCategoryDelete(id: string): Promise<void> {
+    requireUuid(id);
+    try {
+      await this.db().transaction(async (tx) => {
+        const current = (await this.execute(tx, `select id,parent_id as "parentId" from product_categories where id=$1 for update`, [id]))[0];
+        if (!current) throw new NotFoundException();
+        const children = await this.execute(tx, `select 1 from product_categories where parent_id=$1 limit 1`, [id]);
+        if (children.length) throw new ConflictException("Delete this category's subcategories before deleting it.");
+        const products = await this.execute(tx, `select 1 from products where category_id=$1 limit 1`, [id]);
+        if (products.length) throw new ConflictException("Move or delete the products assigned to this subcategory before deleting it.");
+        await this.execute(tx, `delete from product_categories where id=$1`, [id]);
+      });
+    } catch (error) {
+      if (postgresCode(error) === "23503") throw new ConflictException("This category is still in use. Remove its subcategories or move its products before deleting it.");
+      throw error;
+    }
+  }
+  async adminProductCreate(b:Row):Promise<Row> { const requestedCategoryId=requireUuid(b.categoryId); const slug=requiredSlug(b.slug,180); const name=requiredText(b.name,240); const description=optionalText(b.description); try { return await this.db().transaction(async(tx)=>{const categoryId=await this.requireSubcategory(tx,requestedCategoryId); return (await this.execute(tx,`insert into products(category_id,slug,name,description) values($1,$2,$3,$4) returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[categoryId,slug,name,description]))[0]!;}); } catch(e) { return this.mapWriteError(e); } }
   async adminProducts(query:Record<string,string>):Promise<{data:Row[];nextCursor:string|null}> {
     const limit=query.limit===undefined?24:parseLimit(query.limit);
     if(limit>100) throw new BadRequestException();
@@ -217,14 +268,36 @@ export class CatalogueService {
       after=`and (p.created_at<$${params.length}::timestamptz or (p.created_at=$${params.length}::timestamptz and p.slug>$4))`;
     }
     params.push(limit+1);
-    const rows=await this.rows(`select p.id,p.category_id as "categoryId",p.slug,p.name,p.description,p.status,p.published_at as "publishedAt",p.archived_at as "archivedAt",p.created_at::text as cursor_created_at from products p where ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3) ${after} order by p.created_at desc,p.slug asc limit $${params.length}`,params);
-    const more=rows.length>limit;const data=rows.slice(0,limit).map((row)=>({id:row.id,categoryId:row.categoryId,slug:row.slug,name:row.name,description:row.description,status:row.status,publishedAt:row.publishedAt,archivedAt:row.archivedAt}));
+    const rows=await this.rows(`select p.id,p.category_id as "categoryId",p.slug,p.name,p.description,p.status,p.published_at as "publishedAt",p.archived_at as "archivedAt",(select pm.public_url from product_media pm where pm.product_id=p.id and pm.storage_state='ready' order by pm.sort_order,pm.id limit 1) as "thumbnailUrl",p.created_at::text as cursor_created_at from products p where ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3) ${after} order by p.created_at desc,p.slug asc limit $${params.length}`,params);
+    const more=rows.length>limit;const data=rows.slice(0,limit).map((row)=>({id:row.id,categoryId:row.categoryId,slug:row.slug,name:row.name,description:row.description,status:row.status,publishedAt:row.publishedAt,archivedAt:row.archivedAt,thumbnailUrl:row.thumbnailUrl??null}));
     const last=rows[Math.min(limit,rows.length)-1];
     return {data,nextCursor:more&&last?Buffer.from(JSON.stringify({filterHash:fingerprint,slug:last.slug})).toString("base64url"):null};
   }
   async adminProduct(id:string):Promise<Row> { requireUuid(id); const x=await this.one(`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
-  async adminProductUpdate(id:string,b:Row):Promise<Row> { requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) put("category_id",requireUuid(b.categoryId)); if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) { await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); return (await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]))[0]!; } return c; }); } catch(e) { return this.mapWriteError(e); } }
-  async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
+  async prepareProductDeletion(id:string):Promise<void> {
+    requireUuid(id);
+    await this.db().transaction(async(tx)=>{
+      const product=(await this.execute(tx,"select id from products where id=$1 for update",[id]))[0];
+      if(!product) throw new NotFoundException();
+      const history=(await this.execute(tx,`select 1 where exists(select 1 from order_items oi where oi.product_id=$1) or exists(select 1 from product_variants v where v.product_id=$1 and (exists(select 1 from order_items oi where oi.variant_id=v.id) or exists(select 1 from stock_reservations sr where sr.variant_id=v.id) or exists(select 1 from variant_stock s where s.variant_id=v.id and s.reserved>0)))`,[id]))[0];
+      if(history) throw new ConflictException("PRODUCT_HAS_COMMERCE_HISTORY");
+      await this.execute(tx,"update products set status='archived',archived_at=coalesce(archived_at,now()),updated_at=now() where id=$1",[id]);
+    });
+  }
+  async finishProductDeletion(id:string):Promise<void> {
+    requireUuid(id);
+    await this.db().transaction(async(tx)=>{
+      const product=(await this.execute(tx,"select id from products where id=$1 for update",[id]))[0];
+      if(!product) return;
+      const history=(await this.execute(tx,`select 1 where exists(select 1 from order_items oi where oi.product_id=$1) or exists(select 1 from product_variants v where v.product_id=$1 and (exists(select 1 from order_items oi where oi.variant_id=v.id) or exists(select 1 from stock_reservations sr where sr.variant_id=v.id) or exists(select 1 from variant_stock s where s.variant_id=v.id and s.reserved>0)))`,[id]))[0];
+      if(history) throw new ConflictException("PRODUCT_HAS_COMMERCE_HISTORY");
+      await this.execute(tx,"delete from variant_stock where variant_id in (select id from product_variants where product_id=$1)",[id]);
+      await this.execute(tx,"delete from product_variants where product_id=$1",[id]);
+      await this.execute(tx,"delete from products where id=$1",[id]);
+    });
+  }
+  async adminProductUpdate(id:string,b:Row):Promise<Row> { requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) put("category_id",await this.requireSubcategory(tx,b.categoryId)); if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) { await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); return (await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]))[0]!; } return c; }); } catch(e) { return this.mapWriteError(e); } }
+  async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); if(status==="published") await this.requireSubcategory(tx,c.categoryId); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
   async adminVariants(productId:string):Promise<Row[]> { await this.adminProduct(productId); return this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 order by v.sku`,[productId]); }
   async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
   async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=await this.execute(tx,"select id from products where id=$1 for update",[productId]); if(!p.length) throw new NotFoundException(); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapVariantWriteError(e);} }

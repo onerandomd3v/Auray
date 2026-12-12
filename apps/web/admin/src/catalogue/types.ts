@@ -10,6 +10,10 @@ export interface Category {
   isActive: boolean;
 }
 
+export interface Subcategory extends Category {
+  productCount: number;
+}
+
 export interface Product {
   id: string;
   categoryId: string;
@@ -19,6 +23,7 @@ export interface Product {
   status: ProductStatus;
   publishedAt: string | null;
   archivedAt: string | null;
+  thumbnailUrl?: string | null;
 }
 
 export interface Variant {
