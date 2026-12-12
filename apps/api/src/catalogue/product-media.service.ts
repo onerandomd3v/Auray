@@ -27,11 +27,19 @@ export class ProductMediaService {
   async list(productId: string): Promise<Row[]> {
     await this.requireProduct(productId);
     return this.db().transaction(async (tx) => {
-      const rows = await this.runWith(tx, `select id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where product_id=$1 order by sort_order,id`, [productId]);
+      const rows = await this.runWith(tx, `select id,product_id as "productId",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState",created_at as "uploadStartedAt" from product_media where product_id=$1 order by sort_order,id`, [productId]);
       for (const row of rows) {
         if (row.storageState !== "uploading") continue;
+        // The reservation commits just before the uploader takes its advisory lock.
+        // Keep fresh reservations active through that handoff; only probe older rows.
+        const ageMs = Date.now() - new Date(String(row.uploadStartedAt)).getTime();
+        if (!Number.isFinite(ageMs) || ageMs < 2 * 60_000) { row.uploadActive = true; continue; }
         const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired", [String(row.id)]))[0];
         row.uploadActive = !lock?.acquired;
+        if (lock?.acquired) {
+          const current = (await this.runWith(tx, "select storage_state as state from product_media where id=$1", [String(row.id)]))[0];
+          if (current?.state) row.storageState = current.state;
+        }
       }
       return rows;
     });
@@ -105,6 +113,13 @@ export class ProductMediaService {
     let row: Row;
     try { row = await this.media(id); }
     catch (error) { if (error instanceof NotFoundException) return; throw error; }
+    if (row.uploadProtocol !== "conditional" && (row.storageState === "uploading" || row.storageState === "deleting")) {
+      await this.run(`insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state,last_error)
+        values ($1,$2,$3,'legacy','manual_review','LEGACY_UPLOAD_PROTOCOL')
+        on conflict (storage_key) do update set state='manual_review',last_error='LEGACY_UPLOAD_PROTOCOL',updated_at=now()`, [id,row.productId,row.storageKey]);
+      if (row.storageState === "uploading") await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state='uploading'", [id]);
+      throw new ConflictException("MEDIA_RECOVERY_REQUIRES_REVIEW");
+    }
     if (row.storageState === "uploading") {
       const fenced = await this.db().transaction(async (tx) => {
         const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as acquired", [id]))[0];
@@ -144,29 +159,58 @@ export class ProductMediaService {
   async reconcilePending(limit = 50): Promise<{ scanned: number; fenced: number; deferred: number; manualReview: number }> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new BadRequestException("LIMIT_INVALID");
     // Rows from pre-protocol API instances cannot be safely fenced: their unconditional PUT
-    // could overwrite a marker. Preserve them for explicit operator review.
+    // could overwrite a marker. Preserve them for explicit operator review. A conditional
+    // upload already in deleting state is a completed object and uses idempotent DELETE retry.
     await this.run(`insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state,last_error)
       select pm.id,pm.product_id,pm.storage_key,'legacy','manual_review','LEGACY_UPLOAD_PROTOCOL'
-      from product_media pm where pm.storage_state in ('uploading','deleting')
+      from product_media pm where pm.upload_protocol='legacy' and pm.storage_state in ('uploading','deleting')
       on conflict (storage_key) do nothing`);
+    const deletingMedia = await this.run(`select pm.id,pm.storage_key as "storageKey" from product_media pm
+      where pm.storage_state='deleting' and pm.upload_protocol='conditional'
+        and not exists (select 1 from product_media_orphans o where o.media_id=pm.id)
+      order by pm.id limit $1`, [limit]);
+    let fenced = 0; let deferred = 0;
+    for (const media of deletingMedia) {
+      try {
+        await this.storage.delete(String(media.storageKey));
+        await this.run("delete from product_media where id=$1 and storage_state='deleting' and upload_protocol='conditional'", [media.id]);
+      } catch { deferred += 1; }
+    }
     const candidates = await this.run(`select id,media_id as "mediaId",storage_key as "storageKey",upload_protocol as "uploadProtocol",state
       from product_media_orphans where state='pending' or (state='uploading' and created_at < now()-interval '2 minutes')
-      order by created_at,id limit $1`, [limit]);
-    let fenced = 0; let deferred = 0; let manualReview = Number((await this.run("select count(*)::int as count from product_media_orphans where state='manual_review'"))[0]?.count ?? 0);
+        or (state='fenced' and media_id is not null and exists (select 1 from product_media pm where pm.id=product_media_orphans.media_id))
+      order by created_at,id limit $1`, [Math.max(0, limit - deletingMedia.length)]);
+    let manualReview = Number((await this.run("select count(*)::int as count from product_media_orphans where state='manual_review'"))[0]?.count ?? 0);
     for (const item of candidates) {
       if (item.uploadProtocol !== "conditional") {
         await this.run("update product_media_orphans set state='manual_review',last_error='LEGACY_UPLOAD_PROTOCOL',updated_at=now() where id=$1", [item.id]); manualReview += 1; continue;
       }
-      const claimed = await this.db().transaction(async (tx) => {
+      if (item.state === "fenced") {
+        try {
+          if (item.mediaId) {
+            await this.run("update product_media set storage_state='deleting' where id=$1 and storage_state in ('uploading','ready','deleting')", [item.mediaId]);
+            await this.run("delete from product_media where id=$1 and storage_state='deleting'", [item.mediaId]);
+          }
+          fenced += 1;
+        } catch { deferred += 1; }
+        continue;
+      }
+      const claimResult = await this.db().transaction(async (tx): Promise<"claimed" | "busy" | "stale"> => {
+        const orphan = (await this.runWith(tx, "update product_media_orphans set state='pending',attempts=attempts+1,updated_at=now() where id=$1 and state in ('uploading','pending') returning id", [item.id]))[0];
+        if (!orphan) return "stale";
         if (item.mediaId) {
           const lock = (await this.runWith(tx, "select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired", [String(item.mediaId)]))[0];
-          if (!lock?.acquired) return false;
-          await this.runWith(tx, "update product_media set storage_state='deleting' where id=$1 and storage_key=$2 and storage_state in ('uploading','ready','deleting')", [item.mediaId,item.storageKey]);
+          if (!lock?.acquired) return "busy";
+          const media = (await this.runWith(tx, "select storage_state as state from product_media where id=$1 and storage_key=$2 for update", [item.mediaId,item.storageKey]))[0];
+          if (media?.state === "ready") {
+            await this.runWith(tx, "delete from product_media_orphans where id=$1 and state='pending'", [item.id]);
+            return "stale";
+          }
+          if (media) await this.runWith(tx, "update product_media set storage_state='deleting' where id=$1 and storage_key=$2 and storage_state in ('uploading','deleting')", [item.mediaId,item.storageKey]);
         }
-        await this.runWith(tx, "update product_media_orphans set state='pending',attempts=attempts+1,updated_at=now() where id=$1 and state in ('uploading','pending')", [item.id]);
-        return true;
+        return "claimed";
       });
-      if (!claimed) { deferred += 1; continue; }
+      if (claimResult !== "claimed") { if (claimResult === "busy") deferred += 1; continue; }
       try {
         await this.storage.putRecoveryFence(String(item.storageKey));
         await this.run("update product_media_orphans set state='fenced',fenced_at=coalesce(fenced_at,now()),last_error=null,updated_at=now() where id=$1 and state='pending'", [item.id]);
@@ -177,7 +221,7 @@ export class ProductMediaService {
         deferred += 1;
       }
     }
-    return { scanned: candidates.length, fenced, deferred, manualReview };
+    return { scanned: candidates.length + deletingMedia.length, fenced, deferred, manualReview };
   }
 
   private async reconcileOne(mediaId: string): Promise<void> {
@@ -199,7 +243,7 @@ export class ProductMediaService {
 
   private async media(id: string): Promise<Row> {
     if (!isUuid(id)) throw new BadRequestException();
-    const row = (await this.run(`select id,product_id as "productId",storage_key as "storageKey",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where id=$1`, [id]))[0];
+    const row = (await this.run(`select id,product_id as "productId",storage_key as "storageKey",upload_protocol as "uploadProtocol",public_url as url,alt_text as "altText",sort_order as position,storage_state as "storageState" from product_media where id=$1`, [id]))[0];
     if (!row) throw new NotFoundException(); return row;
   }
 

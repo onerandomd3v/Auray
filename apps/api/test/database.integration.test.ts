@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { Pool, type PoolClient } from "pg";
 import { test } from "node:test";
 import sharp from "sharp";
@@ -484,7 +485,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await assert.rejects(mediaService.delete(String(uploadedMedia.id)), ProviderError);
     assert.equal((await pool.query("select storage_state from product_media where id=$1", [uploadedMedia.id])).rows[0]?.storage_state, "deleting");
     rejectMediaDelete = false;
-    await mediaService.delete(String(uploadedMedia.id));
+    assert.deepEqual(await mediaService.reconcilePending(), { scanned: 1, fenced: 0, deferred: 0, manualReview: 0 },
+      "scheduled reconciliation retries a failed DELETE for a completed conditional upload");
     assert.equal((await pool.query("select id from product_media where id=$1", [uploadedMedia.id])).rowCount, 0);
 
     const strandedMediaId = randomUUID();
@@ -492,8 +494,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'Stranded upload','image/webp',100,2,'uploading','conditional')", [strandedMediaId, mediaProductId, strandedKey, `https://media.example.test/${strandedKey}`]);
     await pool.query("insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state) values($1,$2,$3,'conditional','uploading')", [strandedMediaId, mediaProductId, strandedKey]);
     mediaObjects.add(strandedKey);
-    assert.equal((await mediaService.list(mediaProductId)).find((row) => row.id === strandedMediaId)?.uploadActive, false,
-      "a stranded row is reported inactive only when the per-upload fence can be acquired");
+    assert.equal((await mediaService.list(mediaProductId)).find((row) => row.id === strandedMediaId)?.uploadActive, true,
+      "an uploading reservation stays active until recovery durably changes its state");
     failFenceKey = strandedKey;
     await assert.rejects(mediaService.delete(strandedMediaId), ProviderError,
       "fence failure leaves an abandoned upload available for retry");
@@ -503,6 +505,50 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       "a stranded uploading row is fenced then removed after the recovery write succeeds");
     assert.equal(mediaObjects.has(strandedKey), false);
     assert.equal(mediaFences.has(strandedKey), true, "the tombstone remains as a durable remote fence");
+
+    const staleClaimId = randomUUID(); const staleClaimKey = `products/${mediaProductId}/stale-claim.webp`;
+    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'Completed upload','image/webp',100,4,'ready','conditional')", [staleClaimId,mediaProductId,staleClaimKey,`https://media.example.test/${staleClaimKey}`]);
+    await pool.query("insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state) values($1,$2,$3,'conditional','pending')", [staleClaimId,mediaProductId,staleClaimKey]);
+    let removedStaleClaim = false;
+    const staleClaimDatabase = new Proxy(db as object, { get(target, property, receiver) {
+      if (property === "execute") return async (query: Parameters<typeof db.execute>[0]) => {
+        const result = await db.execute(query);
+        const text = new PgDialect().sqlToQuery(query as never).sql;
+        if (!removedStaleClaim && text.startsWith("select id,media_id as")) {
+          removedStaleClaim = true;
+          await pool.query("delete from product_media_orphans where media_id=$1", [staleClaimId]);
+        }
+        return result;
+      };
+      if (property === "transaction") return db.transaction.bind(db);
+      return Reflect.get(target, property, receiver);
+    } });
+    const staleClaimService = new ProductMediaService(staleClaimDatabase as never, mediaStorage);
+    assert.deepEqual(await staleClaimService.reconcilePending(), { scanned: 1, fenced: 0, deferred: 0, manualReview: 0 },
+      "a stale candidate whose orphan disappears before claim cannot change media state");
+    assert.equal((await pool.query("select storage_state from product_media where id=$1", [staleClaimId])).rows[0]?.storage_state, "ready");
+    assert.equal(mediaFences.has(staleClaimKey), false, "a completed upload is not fenced after its orphan claim is lost");
+    await pool.query("delete from product_media where id=$1", [staleClaimId]);
+
+    const conditionalDeleteId = randomUUID(); const conditionalDeleteKey = `products/${mediaProductId}/conditional-delete-retry.webp`;
+    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'Retry image','image/webp',100,5,'deleting','conditional')", [conditionalDeleteId,mediaProductId,conditionalDeleteKey,`https://media.example.test/${conditionalDeleteKey}`]);
+    mediaObjects.add(conditionalDeleteKey); failMediaDeleteKey = conditionalDeleteKey;
+    assert.deepEqual(await mediaService.reconcilePending(), { scanned: 1, fenced: 0, deferred: 1, manualReview: 0 },
+      "a failed normal image deletion stays automatically retryable, not legacy manual review");
+    assert.deepEqual(await mediaService.reconcilePending(), { scanned: 1, fenced: 0, deferred: 0, manualReview: 0 });
+    assert.equal((await pool.query("select id from product_media where id=$1", [conditionalDeleteId])).rowCount, 0);
+
+    const legacyUploadId = randomUUID(); const legacyUploadKey = `products/${mediaProductId}/mixed-version-upload.webp`;
+    await pool.query("insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'Old API upload','image/webp',100,6,'uploading','legacy')", [legacyUploadId,mediaProductId,legacyUploadKey,`https://media.example.test/${legacyUploadKey}`]);
+    mediaObjects.add(legacyUploadKey);
+    await assert.rejects(mediaService.delete(legacyUploadId), (error: unknown) =>
+      typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
+      "legacy uploads are never passed to an unsafe DELETE/fence retry path");
+    assert.equal((await pool.query("select state from product_media_orphans where media_id=$1", [legacyUploadId])).rows[0]?.state, "manual_review");
+    assert.equal((await pool.query("select storage_state from product_media where id=$1", [legacyUploadId])).rows[0]?.storage_state, "deleting");
+    assert.equal(mediaObjects.has(legacyUploadKey), true, "an unresolved unconditional PUT is retained for operator evidence");
+    await pool.query("delete from product_media_orphans where media_id=$1", [legacyUploadId]);
+    await pool.query("delete from product_media where id=$1", [legacyUploadId]);
 
     const timeoutProductId = randomUUID(); timeoutMediaProductId = timeoutProductId;
     await pool.query("insert into products(id,category_id,slug,name) values($1,$2,$3,'Timed out media test')", [timeoutProductId, mediaCategoryId, `timeout-${timeoutProductId}`]);
@@ -528,7 +574,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await pool.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Olive',100)", [deletingVariantId, deletingProductId, `DELETE-${deletingVariantId}`]);
     await pool.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,3,0)", [deletingVariantId]);
     await pool.query(
-      "insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state) values($1,$2,$3,$4,'First image','image/png',100,0,'ready'),($5,$2,$6,$7,'Second image','image/png',100,1,'ready')",
+      "insert into product_media(id,product_id,storage_key,public_url,alt_text,content_type,byte_size,sort_order,storage_state,upload_protocol) values($1,$2,$3,$4,'First image','image/png',100,0,'ready','conditional'),($5,$2,$6,$7,'Second image','image/png',100,1,'ready','conditional')",
       [firstMediaId, deletingProductId, firstKey, `https://media.example.test/${firstKey}`, secondMediaId, secondKey, `https://media.example.test/${secondKey}`],
     );
     mediaObjects.add(firstKey); mediaObjects.add(secondKey);

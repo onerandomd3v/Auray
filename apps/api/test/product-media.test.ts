@@ -14,34 +14,38 @@ function fixture(storageOverride: Partial<ObjectStorage> = {}, readyUpdateReturn
   let orphanState: string | null = null;
   let orphanKey = "products/test/one.webp";
   let uploadActive = false;
+  let uploadAgeMs = 0;
+  let finishOnLock = false;
   const db = {
     execute: async (query: { queryChunks: unknown[] }) => {
       const result = new PgDialect().sqlToQuery(query as never); calls.push({ query: result.sql, params: result.params });
       if (result.sql.startsWith("select id,deletion_state from products")) return { rows: [{ id: productId, deletion_state: "active" }] };
       if (result.sql.startsWith("select id from products")) return { rows: [{ id: productId }] };
       if (result.sql.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
-      if (result.sql.startsWith("select pg_try_advisory_xact_lock")) return { rows: [{ acquired: !uploadActive }] };
+      if (result.sql.startsWith("select pg_try_advisory_xact_lock")) { if (finishOnLock && !uploadActive) state = "ready"; return { rows: [{ acquired: !uploadActive }] }; }
       if (result.sql.startsWith("insert into product_media_orphans(media_id,product_id,storage_key,upload_protocol,state,last_error)")) return { rows: [] };
+      if (result.sql.startsWith("select pm.id,pm.storage_key as \"storageKey\" from product_media")) return { rows: state === "deleting" && orphanState === null ? [{ id: mediaId, storageKey: "products/test/one.webp" }] : [] };
       if (result.sql.startsWith("insert into product_media_orphans")) { orphanState = "uploading"; orphanKey = String(result.params[2]); return { rows: [] }; }
       if (result.sql.startsWith("delete from product_media_orphans")) { orphanState = null; return { rows: [] }; }
       if (result.sql.startsWith("select state from product_media_orphans")) return { rows: orphanState ? [{ state: orphanState }] : [] };
       if (result.sql.startsWith("select storage_key as \"storageKey\",state from product_media_orphans")) return { rows: orphanState ? [{ storageKey: orphanKey, state: orphanState }] : [] };
-      if (result.sql.startsWith("select id,media_id as \"mediaId\",storage_key as \"storageKey\"")) return { rows: orphanState === "pending" || orphanState === "uploading" ? [{ id: "00000000-0000-4000-8000-000000000003", mediaId, storageKey: orphanKey, uploadProtocol: "conditional", state: orphanState }] : [] };
+      if (result.sql.startsWith("select id,media_id as \"mediaId\",storage_key as \"storageKey\"")) return { rows: orphanState === "pending" || orphanState === "uploading" || (orphanState === "fenced" && state !== "deleted") ? [{ id: "00000000-0000-4000-8000-000000000003", mediaId, storageKey: orphanKey, uploadProtocol: "conditional", state: orphanState }] : [] };
       if (result.sql.startsWith("update product_media_orphans set state='pending'")) { if (orphanState === "uploading" || orphanState === "pending") orphanState = "pending"; return { rows: result.sql.includes("returning") && orphanState ? [{ id: "00000000-0000-4000-8000-000000000003", storageKey: orphanKey }] : [] }; }
       if (result.sql.startsWith("update product_media_orphans set state='fenced'")) { orphanState = "fenced"; return { rows: [] }; }
       if (result.sql.startsWith("insert into product_media")) { state = "uploading"; return { rows: [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] }; }
       if (result.sql.startsWith("select id from product_media where id") && result.sql.includes("storage_state='uploading'")) return { rows: state === "uploading" ? [{ id: mediaId }] : [] };
       if (result.sql.startsWith("update product_media set storage_state='ready'")) { if (readyUpdateReturnsRow) state = "ready"; return { rows: readyUpdateReturnsRow ? [{ id: mediaId, productId, url: "https://media.example.test/test.webp", altText: "Linen shirt", position: 0 }] : [] }; }
-      if (result.sql.startsWith("select id,product_id as \"productId\",storage_key")) return { rows: [{ id: mediaId, productId, storageKey: "products/test/one.webp", storageState: state }] };
+      if (result.sql.startsWith("select id,product_id as \"productId\",storage_key")) return { rows: [{ id: mediaId, productId, storageKey: "products/test/one.webp", uploadProtocol: "conditional", storageState: state }] };
       if (result.sql.startsWith("update product_media set storage_state='deleting'")) { if (hideUploadFailure && result.sql.includes("storage_state in ('uploading','ready','deleting')")) throw new Error("temporary database hide failure"); state = "deleting"; return { rows: result.sql.includes("returning id") ? [{ id: mediaId }] : [] }; }
       if (result.sql.startsWith("delete from product_media")) { if (deleteRowFailures > 0) { deleteRowFailures -= 1; throw new Error("temporary database delete failure"); } state = "deleted"; return { rows: [] }; }
-      if (result.sql.startsWith("select id,product_id as \"productId\",public_url")) return { rows: [{ id: mediaId, productId, storageState: state }] };
+      if (result.sql.startsWith("select id,product_id as \"productId\",public_url")) return { rows: [{ id: mediaId, productId, storageState: state, uploadStartedAt: new Date(Date.now() - uploadAgeMs) }] };
+      if (result.sql.startsWith("select storage_state as state from product_media")) return { rows: [{ state }] };
       return { rows: [] };
     },
   };
   Object.assign(db, { transaction: async <T>(callback: (tx: typeof db) => Promise<T>) => callback(db) });
   const storage: ObjectStorage = { uploadIfAbsent: storageOverride.uploadIfAbsent ?? (async () => {}), putRecoveryFence: async () => {}, get: async (key) => ({ key, body: Buffer.alloc(0), contentType: "image/webp" }), delete: async () => {}, ...storageOverride };
-  return { service: new ProductMediaService(db as never, storage), calls, storage, setState(value: string) { state = value; }, setUploadActive(value: boolean) { uploadActive = value; }, setOrphanState(value: string | null) { orphanState = value; } };
+  return { service: new ProductMediaService(db as never, storage), calls, storage, setState(value: string) { state = value; }, setUploadActive(value: boolean) { uploadActive = value; }, setOrphanState(value: string | null) { orphanState = value; }, setUploadAge(value: number) { uploadAgeMs = value; }, finishOnLock() { finishOnLock = true; } };
 }
 
 async function validImage(): Promise<Buffer> { return sharp({ create: { width: 4, height: 4, channels: 3, background: { r: 32, g: 80, b: 120 } } }).png().toBuffer(); }
@@ -194,7 +198,8 @@ test("reconciliation waits for an active upload, then its fence defeats a delaye
 
 test("a timed-out fence response is retried safely after a crash, and fenced records are retained", async () => {
   let attempts = 0;
-  const { service, setOrphanState } = fixture({ putRecoveryFence: async () => { attempts += 1; if (attempts === 1) throw new ProviderError("R2", "retryable", true); } });
+  const { service, setOrphanState, setState } = fixture({ putRecoveryFence: async () => { attempts += 1; if (attempts === 1) throw new ProviderError("R2", "retryable", true); } });
+  setState("deleting");
   setOrphanState("pending");
   assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 0, deferred: 1, manualReview: 0 });
   setOrphanState("pending"); // Simulates process restart with durable DB state after an unconfirmed provider response.
@@ -202,6 +207,15 @@ test("a timed-out fence response is retried safely after a crash, and fenced rec
   assert.equal(attempts, 2, "the same idempotent fence is retried");
   assert.deepEqual(await service.reconcilePending(), { scanned: 0, fenced: 0, deferred: 0, manualReview: 0 });
   assert.equal(attempts, 2, "a retained fenced marker is not deleted or needlessly rewritten");
+});
+
+test("database cleanup failure after fencing stays eligible for reconciliation", async () => {
+  const { service, setState, setOrphanState } = fixture({}, true, 1);
+  setState("uploading"); setOrphanState("pending");
+  assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 0, deferred: 1, manualReview: 0 });
+  setState("deleting"); setOrphanState("fenced");
+  assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 1, deferred: 0, manualReview: 0 },
+    "a retained remote marker lets a later run finish database cleanup without another PUT");
 });
 
 test("owner removal recovers a stranded upload only when its database writer is no longer active", async (context) => {
@@ -216,13 +230,19 @@ test("owner removal recovers a stranded upload only when its database writer is 
   assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'") && call.query.includes("storage_state='uploading'")), "recovery changes the abandoned row into a durable cleanup state");
 });
 
-test("media list distinguishes an actively uploading row from a stranded upload", async () => {
-  const { service, setState, setUploadActive } = fixture();
+test("media list protects the reservation handoff and rereads state after acquiring a stale upload lock", async () => {
+  const { service, calls, setState, setUploadActive, setUploadAge, finishOnLock } = fixture();
   setState("uploading");
   setUploadActive(true);
   assert.equal((await service.list(productId))[0]?.uploadActive, true);
   setUploadActive(false);
-  assert.equal((await service.list(productId))[0]?.uploadActive, false);
+  assert.equal((await service.list(productId))[0]?.uploadActive, true,
+    "a reservation-to-advisory-lock handoff cannot be exposed as an interrupted upload");
+  setUploadAge(3 * 60_000);
+  finishOnLock();
+  const refreshed = (await service.list(productId))[0];
+  assert.ok(calls.some((call) => call.query.startsWith("select pg_try_advisory_xact_lock")));
+  assert.equal(refreshed?.storageState, "ready", "the list rereads the row after acquiring the lock to avoid stale uploading status");
 });
 
 test("delete marks media hidden before the provider call and retains a retryable row on R2 failure", async () => {
@@ -231,6 +251,16 @@ test("delete marks media hidden before the provider call and retains a retryable
   assert.equal(deletes, 1);
   assert.ok(calls.some((call) => call.query.startsWith("update product_media set storage_state='deleting'")));
   assert.equal(calls.some((call) => call.query.startsWith("delete from product_media")), false);
+});
+
+test("scheduled reconciliation retries failed deletion of a completed conditional upload", async () => {
+  let deletes = 0;
+  const { service, setState } = fixture({ delete: async () => { deletes += 1; if (deletes === 1) throw new ProviderError("R2", "retryable", true); } });
+  await assert.rejects(service.delete(mediaId), ProviderError);
+  assert.equal(deletes, 1);
+  assert.deepEqual(await service.reconcilePending(), { scanned: 1, fenced: 0, deferred: 0, manualReview: 0 });
+  assert.equal(deletes, 2, "completed conditional media is retried with idempotent R2 DELETE");
+  setState("deleted");
 });
 
 test("R2 success followed by database failure stays hidden and can be retried idempotently", async () => {

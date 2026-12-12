@@ -73,6 +73,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
   const inputRef = useRef<HTMLInputElement>(null);
   const cropPreviewRef = useRef<HTMLDivElement>(null);
   const requestId = useRef(0);
+  const refreshInFlight = useRef(false);
   const mutationVersion = useRef(0);
   const nextUploadId = useRef(0);
   const uploadLock = useRef(new SubmissionLock());
@@ -110,7 +111,9 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
   }, [adapter, productId]);
 
   const refreshGallery = useCallback(async () => {
-    const currentRequest = ++requestId.current;
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    const currentRequest = requestId.current;
     const startingMutationVersion = mutationVersion.current;
     try {
       const result = await adapter.listProductMedia(productId);
@@ -121,6 +124,8 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
         : upload));
     } catch {
       // Keep the last known gallery state when a background refresh is unavailable.
+    } finally {
+      refreshInFlight.current = false;
     }
   }, [adapter, productId]);
 
@@ -254,7 +259,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
     try {
       const saved = await adapter.uploadProductMedia(productId, upload.file, altText);
       mutationVersion.current += 1;
-      setMedia((current) => [...current, saved].sort((a, b) => a.position - b.position));
+      setMedia((current) => [...current.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.position - b.position));
       setUploads((current) => current.filter((item) => item.id !== upload.id));
       if (saved.url !== upload.previewUrl) releaseUrl(upload.previewUrl);
       setNotice("Image uploaded.");

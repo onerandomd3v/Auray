@@ -398,6 +398,86 @@ test("a list request started during an alt-text save cannot restore older media 
   assert.ok(testing.screen.getByRole("img", { name: "Committed garment description" }));
 });
 
+test("gallery polling does not overlap slow reads and upload completion upserts a refreshed media item", async () => {
+  const active = media({ id: "polling-upload", storageState: "uploading", uploadActive: true });
+  const saved = media({ id: "polling-upload", altText: "Committed polling image", url: "https://example.test/polling.webp" });
+  const pendingRefresh = deferred<ProductMedia[]>();
+  const pendingUpload = deferred<ProductMedia>();
+  let listCalls = 0;
+  let poll: (() => void) | undefined;
+  const originalSetInterval = window.setInterval;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() {
+      listCalls += 1;
+      if (listCalls === 1) return [active];
+      if (listCalls === 2) return pendingRefresh.promise;
+      return [saved];
+    },
+    async uploadProductMedia() { return pendingUpload.promise; },
+  };
+  window.setInterval = ((callback: TimerHandler) => { poll = callback as () => void; return 17; }) as typeof window.setInterval;
+  try {
+    renderMedia(adapter);
+    await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
+    assert.ok(poll);
+    await testing.act(async () => { poll?.(); await Promise.resolve(); });
+    await testing.act(async () => { poll?.(); await Promise.resolve(); });
+    assert.equal(listCalls, 2, "a slow background read is not continually superseded by interval ticks");
+
+    testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+    testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: saved.altText } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
+    await testing.screen.findByRole("button", { name: "Processing and uploading…" });
+    await testing.act(async () => { pendingRefresh.resolve([active]); await pendingRefresh.promise; });
+    await testing.act(async () => { poll?.(); await Promise.resolve(); });
+    assert.equal(listCalls, 3);
+    await testing.act(async () => { pendingUpload.resolve(saved); await pendingUpload.promise; });
+    await testing.screen.findByText("Image uploaded.");
+    assert.equal(testing.screen.getAllByRole("img", { name: saved.altText }).length, 1,
+      "the refresh and upload response for the same ID leave one gallery entry");
+  } finally {
+    window.setInterval = originalSetInterval;
+  }
+});
+
+test("a background refresh cannot leave a failed-upload foreground reload stuck", async () => {
+  const active = media({ id: "foreground-reload", storageState: "uploading", uploadActive: true });
+  const pendingRefresh = deferred<ProductMedia[]>();
+  const pendingLoad = deferred<ProductMedia[]>();
+  let listCalls = 0;
+  let poll: (() => void) | undefined;
+  const originalSetInterval = window.setInterval;
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listProductMedia() {
+      listCalls += 1;
+      if (listCalls === 1) return [active];
+      if (listCalls === 2) return pendingRefresh.promise;
+      return pendingLoad.promise;
+    },
+    async uploadProductMedia() { throw new Error("Upload outcome needs a gallery refresh"); },
+  };
+  window.setInterval = ((callback: TimerHandler) => { poll = callback as () => void; return 18; }) as typeof window.setInterval;
+  try {
+    renderMedia(adapter);
+    await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
+    await testing.act(async () => { poll?.(); await Promise.resolve(); });
+    testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+    testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "Retry garment" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
+    await testing.screen.findByRole("button", { name: "Processing and uploading…" });
+    await testing.screen.findByText("Loading product images");
+    await testing.act(async () => { pendingRefresh.resolve([active]); await pendingRefresh.promise; });
+    await testing.act(async () => { pendingLoad.resolve([media({ id: "ready-after-retry", altText: "Ready after retry" })]); await pendingLoad.promise; });
+    await testing.screen.findByRole("img", { name: "Ready after retry" });
+    assert.equal(testing.screen.queryByText("Loading product images"), null,
+      "background polling does not supersede the foreground load that owns the loading indicator");
+  } finally {
+    window.setInterval = originalSetInterval;
+  }
+});
+
 test("an obsolete list failure after upload does not replace gallery success with a load error", async () => {
   const initialRead = deferred<ProductMedia[]>();
   const saved = media({ id: "uploaded-before-read-failure", url: "https://example.test/success.webp", altText: "Saved garment" });
