@@ -30,6 +30,28 @@ const writeCalls: string[] = [];
 })
 class CatalogueDtoValidationTestModule {}
 
+test("product deletion attributes the initial fence to the verified catalogue owner", async () => {
+  const calls: unknown[][] = [];
+  const catalogue = {
+    prepareProductDeletion: async (...args: unknown[]) => { calls.push(["prepare", ...args]); },
+    finishProductDeletion: async (...args: unknown[]) => { calls.push(["finish", ...args]); },
+  };
+  const media = { deleteForProduct: async (...args: unknown[]) => { calls.push(["media", ...args]); } };
+  const request = {};
+  const ownerGuard = new CatalogueOwnerGuard({ authorize: async () => ({ ownerId: 1 }) } as never);
+  const context = { switchToHttp: () => ({ getRequest: () => request }) } as never;
+  assert.equal(await ownerGuard.canActivate(context), true);
+
+  const controller = new AdminCatalogueController(catalogue as never, media as never);
+  await controller.deleteProduct("00000000-0000-4000-8000-000000000001", request);
+
+  assert.deepEqual(calls, [
+    ["prepare", "00000000-0000-4000-8000-000000000001", 1],
+    ["media", "00000000-0000-4000-8000-000000000001"],
+    ["finish", "00000000-0000-4000-8000-000000000001", 1],
+  ]);
+});
+
 test("malformed public catalogue list parameters are rejected before database access", async () => {
   const catalogue = new CatalogueService(undefined);
   await assert.rejects(catalogue.productsPublic({ limit: "zero" }), (error: unknown) =>
