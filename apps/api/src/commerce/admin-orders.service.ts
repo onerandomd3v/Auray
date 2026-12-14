@@ -1,5 +1,6 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { DATABASE_POOL } from "../database/readiness.js";
+import { fulfilmentEligibilityCtesSql } from "./fulfilment-eligibility.sql.js";
 import { adminOrderPaymentStateSql } from "./order-payment-state.sql.js";
 import type { Pool } from "pg";
 
@@ -93,31 +94,16 @@ export class AdminOrdersService {
   async fulfilmentQueue(query: Readonly<{ status: typeof fulfilmentQueueStates[number]; page: number; pageSize: number }>) {
     if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" });
     const result = await this.pool.query<{ counts: unknown; total: string; data: unknown }>(`
-      with payment_state as (${paymentStateSubquery}), latest_payment as (
-        select distinct on (order_id) order_id,status from payment_attempts where provider='bachs'
-        order by order_id,created_at desc,id desc
-      ), eligible as (
-        select o.id,o.created_at,o.fulfilment_status,coalesce(ps.status,'pending') as payment_status
-        from orders o
-        left join payment_state ps on ps.order_id=o.id
-        left join latest_payment lp on lp.order_id=o.id
-        where o.order_status='paid' and lp.status='succeeded'
-          and (
-            (o.fulfilment_status in ('unfulfilled','processing','dispatched') and ps.status='paid'
-              and not exists(select 1 from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id
-                where rpa.order_id=o.id and rr.status in ('requested','pending','ambiguous','succeeded')))
-            or (o.fulfilment_status in ('delivered','returned') and ps.status in ('paid','partially_refunded','refund_pending','refunded'))
-          )
-      ), counts as (
+      with ${fulfilmentEligibilityCtesSql}, counts as (
         select jsonb_build_object(
           'unfulfilled',count(*) filter(where fulfilment_status='unfulfilled'),
           'processing',count(*) filter(where fulfilment_status='processing'),
           'dispatched',count(*) filter(where fulfilment_status='dispatched'),
           'delivered',count(*) filter(where fulfilment_status='delivered'),
           'returned',count(*) filter(where fulfilment_status='returned')) as by_status
-        from eligible
+        from fulfilment_eligible
       ), selected as (
-        select * from eligible where fulfilment_status=$1 order by created_at desc,id desc limit $2 offset $3
+        select * from fulfilment_eligible where fulfilment_status=$1 order by created_at desc,id desc limit $2 offset $3
       ), item_counts as (
         select oi.order_id,sum(oi.quantity)::int as item_count from order_items oi join selected s on s.id=oi.order_id group by oi.order_id
       ), delivery_state as (
@@ -146,7 +132,7 @@ export class AdminOrdersService {
         left join delivery_state ds on ds.order_id=s.id
       )
       select counts.by_status as counts,
-        (select count(*)::text from eligible where fulfilment_status=$1) as total,
+        (select count(*)::text from fulfilment_eligible where fulfilment_status=$1) as total,
         coalesce((select jsonb_agg(payload order by created_at desc,id desc) from queue_rows),'[]'::jsonb) as data
       from counts`,
       [query.status, query.pageSize, (query.page - 1) * query.pageSize]);
