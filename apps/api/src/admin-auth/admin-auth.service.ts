@@ -1108,6 +1108,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     await this.rateLimit("email-verification-capacity|1", 60);
     const tokenHash = hash(token);
     const verified = await this.transaction(async (client) => {
+      await client.query("select pg_advisory_xact_lock(477,1)");
       const ownerResult = await client.query<AdminRecord>(
         "select id,email,password_hash,totp_secret_encrypted,totp_enabled_at,totp_last_step,credential_version,disabled_at,mfa_state from admin_users where id=1 for update",
       );
@@ -1153,6 +1154,11 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
         throw error;
       }
       if (updated.rowCount !== 1) throw new UnauthorizedException();
+      await client.query(
+        `update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp()
+         where event_type='admin_order.paid' and recipient=$1 and status in ('pending','processing','failed')`,
+        [owner.email],
+      );
       await client.query(
         "insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.login_email_changed','admin_user','1',$1::jsonb)",
         [JSON.stringify({ previousEmailHash: hash(owner.email), newEmailHash: hash(challenge.target_email) })],

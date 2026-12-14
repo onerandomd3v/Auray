@@ -1498,9 +1498,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const currentEmailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
       const currentEmail = await auth.resolveAccountSecurityEmail(currentEmailChallenge.id);
       const currentVerifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(currentEmail!.html)![1]!;
+      await pool.query(`insert into email_outbox(idempotency_key,event_type,recipient,payload,status)
+        values ('cod477:email-change-pending-test','admin_order.paid','schema-test@example.invalid','{"customerName":"Guest fixture"}','pending'),
+               ('cod477:email-change-processing-test','admin_order.paid','schema-test@example.invalid','{"customerName":"Guest fixture"}','processing')`);
       const verifyRace = await Promise.allSettled([auth.verifyEmailChange(currentVerifyToken, postRequest()), auth.verifyEmailChange(currentVerifyToken, postRequest())]);
       assert.equal(verifyRace.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent email verification can be consumed only once");
       assert.equal((await pool.query("select email from admin_users where id=1")).rows[0]!.email, "newer-owner@example.invalid");
+      assert.deepEqual((await pool.query<{ idempotency_key: string; status: string }>(
+        "select idempotency_key,status from email_outbox where idempotency_key like 'cod477:email-change-%' order by idempotency_key")).rows,
+        [{ idempotency_key: "cod477:email-change-pending-test", status: "cancelled" }, { idempotency_key: "cod477:email-change-processing-test", status: "cancelled" }],
+        "verified owner email changes cancel queued paid-order notices addressed to the superseded email");
       await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${changedPasswordSession.sessionToken}` } }, false), /Unauthorized/,
         "verified email change revokes the current session and forces sign-in again");
       const securityEvents = (await pool.query<{ event_type: string }>("select event_type from email_outbox where event_type like 'admin.account_security.%'")).rows.map((row) => row.event_type);
@@ -3170,6 +3177,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, orderStatus: "pending_payment", fulfilmentStatus: "unfulfilled", productTotalKobo: "7500" });
       assert.equal(JSON.stringify(orderNotification.payload).includes(rawToken), false,
         "transactional notification does not persist the guest bearer token");
+      assert.equal(Number((await pool.query("select count(*)::int as count from email_outbox where idempotency_key=$1", [`cod477:owner-order-paid:${persisted.id}`])).rows[0]!.count), 0,
+        "order creation does not enqueue an owner paid-order notification");
 
       const receipt = await commerce.guestOrder(orderReference, rawToken);
       assert.equal((receipt as { orderStatus: string }).orderStatus, "pending_payment");
@@ -3308,6 +3317,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(paidNotification.count, 1, "a verified paid transition atomically enqueues one paid notification");
         assert.equal(paidNotification.eventType, "guest_order.paid");
         assert.equal(paidNotification.orderStatus, "paid");
+        const ownerPaidNotification = (await pool.query<{ count: number; eventType: string; recipient: string; payload: Record<string, unknown> }>(
+          `select count(*)::int as count,min(event_type) as "eventType",min(recipient) as recipient,
+             (array_agg(payload order by created_at))[1] as payload
+           from email_outbox where idempotency_key=$1`, [`cod477:owner-order-paid:${paidOrderId}`])).rows[0]!;
+        assert.equal(ownerPaidNotification.count, 1, "verified payment atomically enqueues one owner notification");
+        assert.equal(ownerPaidNotification.eventType, "admin_order.paid");
+        assert.equal(ownerPaidNotification.recipient, (await pool.query("select email from admin_users where id=1")).rows[0]!.email,
+          "the owner login email is authoritative and separate from the support address");
+        const { orderDate: serializedOrderDate, ...ownerPaidDetails } = ownerPaidNotification.payload;
+        assert.deepEqual(ownerPaidDetails, {
+          orderId: paidOrderId, orderReference: payableReference, customerName: "Guest Checkout Test",
+          productTotalKobo: "10000", purchasedItemCount: 4,
+        });
+        assert.equal(new Date(String(serializedOrderDate)).toISOString(),
+          (await pool.query("select created_at from orders where id=$1", [paidOrderId])).rows[0]!.created_at.toISOString());
+        assert.equal(JSON.stringify(ownerPaidNotification.payload).includes(String(payableOrder.data.guestAccessToken)), false,
+          "owner paid-order notification does not store the private guest receipt token");
         await pool.query("update orders set fulfilment_status='processing' where id=$1", [paidOrderId]);
         const fulfilmentNotification = (await pool.query<{ eventType: string; status: string }>(
           `select event_type as "eventType",payload->>'fulfilmentStatus' as status from email_outbox
