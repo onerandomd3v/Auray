@@ -3082,17 +3082,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "preview rejects an unavailable requested quantity without reserving stock");
       assert.equal(Number((await pool.query("select reserved from variant_stock where variant_id=$1", [fixture.variantIds[1]])).rows[0]!.reserved), 0);
 
-      const invalidKeys = ["invalid-guest", "missing-acceptance", "false-acceptance", "invalid-policy", "stale-policy"]
+      const invalidKeys = ["invalid-guest", "invalid-whatsapp", "invalid-note", "missing-acceptance", "false-acceptance", "invalid-policy", "stale-policy"]
         .map((prefix) => `${prefix}-${randomUUID()}`);
       await assert.rejects(commerce.checkout(invalidKeys[0]!, { ...payload, customer: { ...customer, email: "not-an-email" } }),
         (error: unknown) => statusCode(error) === 400, "invalid guest contact data is rejected");
-      await assert.rejects(commerce.checkout(invalidKeys[1]!, { ...payload, policyAccepted: undefined }),
+      await assert.rejects(commerce.checkout(invalidKeys[1]!, { ...payload, customer: { ...customer, whatsapp: "+0123456789" } }),
+        (error: unknown) => statusCode(error) === 400, "invalid WhatsApp numbers are rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[2]!, { ...payload, customer: { ...customer, orderNote: "x".repeat(501) } }),
+        (error: unknown) => statusCode(error) === 400, "order notes over 500 characters are rejected");
+      await assert.rejects(commerce.checkout(invalidKeys[3]!, { ...payload, policyAccepted: undefined }),
         (error: unknown) => statusCode(error) === 422, "missing affirmative policy acceptance is rejected");
-      await assert.rejects(commerce.checkout(invalidKeys[2]!, { ...payload, policyAccepted: false }),
+      await assert.rejects(commerce.checkout(invalidKeys[4]!, { ...payload, policyAccepted: false }),
         (error: unknown) => statusCode(error) === 422, "false policy acceptance is rejected");
-      await assert.rejects(commerce.checkout(invalidKeys[3]!, { ...payload, acceptedPolicyVersionId: "not-a-uuid" }),
+      await assert.rejects(commerce.checkout(invalidKeys[5]!, { ...payload, acceptedPolicyVersionId: "not-a-uuid" }),
         (error: unknown) => statusCode(error) === 422, "malformed policy version IDs are rejected");
-      await assert.rejects(commerce.checkout(invalidKeys[4]!, { ...payload, acceptedPolicyVersionId: randomUUID() }),
+      await assert.rejects(commerce.checkout(invalidKeys[6]!, { ...payload, acceptedPolicyVersionId: randomUUID() }),
         (error: unknown) => statusCode(error) === 409, "stale policy versions are rejected");
       assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=any($1::varchar[])", [invalidKeys])).rows[0]!.count), 0,
         "invalid guest or policy inputs leave no durable idempotency claim");
@@ -3112,7 +3116,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "unavailable variants and products roll back their idempotency claims");
 
       const idempotencyKey = `guest-success-${randomUUID()}`;
-      const created = await commerce.checkout(idempotencyKey, payload);
+      const contactPayload = { ...payload, customer: { ...customer, whatsapp: "00 234 (803) 123-4567", orderNote: "  Please call first  " } };
+      const created = await commerce.checkout(idempotencyKey, contactPayload);
       assert.equal(created.replay, false);
       if (created.replay) assert.fail("first successful checkout must return its token once");
       const orderReference = String(created.data.orderReference);
@@ -3125,13 +3130,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.match(rawPaymentToken, /^[A-Za-z0-9_-]{43}$/);
 
       const persisted = (await pool.query<{
-        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date;
+        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date; whatsapp: string | null; orderNote: string | null;
       }>(`select o.id,o.checkout_attempt_id as "checkoutAttemptId",o.product_total_kobo::text as total,
-                 o.accepted_policy_content as "acceptedPolicyContent",o.policy_accepted_at as "acceptedPolicyAt"
+                 o.accepted_policy_content as "acceptedPolicyContent",o.policy_accepted_at as "acceptedPolicyAt",
+                 o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote"
           from orders o where o.order_reference=$1`, [orderReference])).rows[0]!;
       assert.equal(persisted.total, "7500");
       assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
       assert.ok(persisted.acceptedPolicyAt instanceof Date);
+      assert.equal(persisted.whatsapp, "+2348031234567", "checkout normalizes WhatsApp into E.164 inside the transaction");
+      assert.equal(persisted.orderNote, "Please call first", "checkout trims and persists the optional plain-text note");
       const storedToken = (await pool.query<{ tokenHash: string; lifetime: string }>(
         `select token_hash as "tokenHash",extract(epoch from expires_at-issued_at)::text as lifetime
          from guest_order_tokens where order_id=$1`, [persisted.id])).rows[0]!;
@@ -4386,6 +4394,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "stale policy rolls back the newly claimed idempotency row");
       const retryAfterRollback = await commerce.checkout(rollbackKey, rollbackPayload);
       assert.equal(retryAfterRollback.replay, false, "rolled-back checkout key is safely reusable");
+      assert.deepEqual((await pool.query<{ customerWhatsapp: string | null; customerOrderNote: string | null }>(
+        `select customer_whatsapp as "customerWhatsapp",customer_order_note as "customerOrderNote" from orders where checkout_attempt_id=(select id from checkout_attempts where idempotency_key=$1)`, [rollbackKey])).rows[0],
+      { customerWhatsapp: null, customerOrderNote: null }, "legacy checkout requests persist no fabricated contact fields");
 
       const concurrentFixture = await makeFixture(`guest-race-${randomUUID().slice(0, 8)}`, [1]);
       const concurrentPayload = {
