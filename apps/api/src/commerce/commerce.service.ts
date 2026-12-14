@@ -39,6 +39,8 @@ export interface GuestDetailsInput {
   name: string;
   email: string;
   phone: string;
+  whatsapp?: string;
+  orderNote?: string | null;
   deliveryAddress: DeliveryAddressInput;
 }
 
@@ -228,11 +230,12 @@ export class CommerceService {
       const orderReference = `AUR-${randomUUID().replaceAll("-", "").toUpperCase()}`;
       const order = first(await this.query<{ id: string; createdAt: Date }>(tx,
         `insert into orders (checkout_attempt_id,order_reference,order_status,fulfilment_status,
-           customer_name,customer_email,customer_phone,delivery_address,product_total_kobo,
+           customer_name,customer_email,customer_phone,customer_whatsapp,customer_order_note,delivery_address,product_total_kobo,
            accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
-         values ($1,$2,'pending_payment','unfulfilled',$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
+         values ($1,$2,'pending_payment','unfulfilled',$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
          returning id,created_at as "createdAt"`, [
           inserted.id, orderReference, input.customer.name, input.customer.email, input.customer.phone,
+          input.customer.whatsapp ?? null, input.customer.orderNote ?? null,
           JSON.stringify(input.customer.deliveryAddress), total.toString(), acceptedPolicy.versionId,
           acceptedPolicy.content, acceptedPolicy.acceptedAt,
         ]));
@@ -554,9 +557,14 @@ function normalizeCart(input: readonly CartLineInput[] | undefined): CartLineInp
 function validateGuest(customer: GuestDetailsInput | undefined): void {
   if (!customer || typeof customer.name !== "string" || !customer.name.trim() || customer.name.length > 240 ||
     typeof customer.email !== "string" || customer.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
-    typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40) throw new BadRequestException();
+    typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40 ||
+    (customer.whatsapp !== undefined && !isE164(customer.whatsapp)) ||
+    (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.length > 500))) throw new BadRequestException();
+  if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
   normalizeAddress(customer.deliveryAddress);
 }
+
+function isE164(value: string): boolean { return /^\+[1-9]\d{7,14}$/.test(value); }
 
 function normalizeAddress(input: DeliveryAddressInput | undefined): DeliveryAddressInput {
   if (!input || typeof input !== "object" || Array.isArray(input) ||

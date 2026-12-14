@@ -1,17 +1,19 @@
 import type { GuestDetails } from "../api/types";
 
 /** Form field names for the guest details step. */
-export type DetailsField = "name" | "email" | "phone" | "line1" | "line2" | "city" | "state" | "postalCode" | "country";
+export type DetailsField = "name" | "email" | "phone" | "whatsapp" | "orderNote" | "line1" | "line2" | "city" | "state" | "postalCode" | "country";
 export type DetailsErrors = Partial<Record<DetailsField | "policy", string>>;
-export type DetailsDraft = Record<DetailsField, string>;
+export type DetailsDraft = Record<DetailsField, string> & { sameWhatsappAsPhone: boolean };
 
-export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
+export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", whatsapp: "", sameWhatsappAsPhone: true, orderNote: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
 
 /** Contract limits (docs/public-commerce.openapi.json → GuestDetails, DeliveryAddress). */
 export const DETAILS_LIMITS: Record<DetailsField, number> = {
   name: 240,
   email: 320,
   phone: 40,
+  whatsapp: 40,
+  orderNote: 500,
   line1: 240,
   line2: 240,
   city: 120,
@@ -32,7 +34,11 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const v = (field: DetailsField) => (typeof raw[field] === "string" ? (raw[field] as string).replace(/\s+/g, " ").trim() : "");
   const errors: DetailsErrors = {};
-  const draft = Object.fromEntries((Object.keys(DETAILS_LIMITS) as DetailsField[]).map((f) => [f, v(f)])) as DetailsDraft;
+  const sameWhatsappAsPhone = raw.sameWhatsappAsPhone !== false && raw.sameWhatsappAsPhone !== "false";
+  const draft = Object.fromEntries((Object.keys(DETAILS_LIMITS) as DetailsField[]).map((f) => [f, v(f)])) as unknown as DetailsDraft;
+  draft.orderNote = typeof raw.orderNote === "string" ? raw.orderNote.trim() : "";
+  draft.sameWhatsappAsPhone = sameWhatsappAsPhone;
+  if (sameWhatsappAsPhone) draft.whatsapp = draft.phone;
   draft.email = draft.email.toLowerCase();
   draft.country = draft.country.toUpperCase();
 
@@ -43,6 +49,9 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   const digits = draft.phone.replace(/\D/g, "");
   if (!draft.phone) errors.phone = "Enter a phone number we can reach you on.";
   else if (digits.length < 5 || /[^\d\s+()-]/.test(draft.phone)) errors.phone = "Enter a valid phone number, for example 0803 123 4567.";
+  const whatsappDigits = draft.whatsapp.replace(/\D/g, "");
+  if (!draft.whatsapp) errors.whatsapp = "Enter a WhatsApp number or use your phone number.";
+  else if (whatsappDigits.length < 8 || whatsappDigits.length > 15 || /[^\d\s+()-]/.test(draft.whatsapp)) errors.whatsapp = "Enter a valid WhatsApp number with its country code.";
   if (!draft.line1) errors.line1 = "Enter your street address.";
   if (!draft.city) errors.city = "Enter your town or city.";
   if (!draft.state) errors.state = "Enter your state or region.";
@@ -58,6 +67,8 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
       name: draft.name,
       email: draft.email,
       phone: draft.phone,
+      whatsapp: normalizeWhatsapp(draft.whatsapp),
+      orderNote: draft.orderNote.trim() || null,
       deliveryAddress: {
         line1: draft.line1,
         line2: draft.line2 || null,
@@ -69,6 +80,13 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
     },
     errors,
   };
+}
+
+function normalizeWhatsapp(value: string): string {
+  const compact = value.replace(/[\s()-]/g, "");
+  if (compact.startsWith("+")) return compact;
+  if (/^0\d{7,14}$/.test(compact)) return `+234${compact.slice(1)}`;
+  return `+${compact}`;
 }
 
 /** Maps an API field-error path (for example `customer.deliveryAddress.line1`) to a form field. */

@@ -43,7 +43,7 @@ select o.id, o.order_reference as "orderReference", o.created_at as "createdAt",
   coalesce(ps.status,'pending') as "productPaymentStatus", o.fulfilment_status as "fulfilmentStatus",
   ds.status as "deliveryPaymentStatus", o.product_total_kobo::text as "productTotalKobo",
   o.customer_name as "customerName", o.customer_email as "customerEmail",
-  o.customer_phone as "customerPhone", o.delivery_address as "deliveryAddress",
+  o.customer_phone as "customerPhone", o.customer_whatsapp as "customerWhatsapp", o.customer_order_note as "customerOrderNote", o.delivery_address as "deliveryAddress",
   o.accepted_policy_version_id as "acceptedPolicyVersionId",
   coalesce((select jsonb_agg(jsonb_build_object('productName',oi.product_name_snapshot,'sku',oi.sku_snapshot,
     'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,
@@ -56,7 +56,7 @@ left join delivery_state ds on ds.order_id=o.id`;
 type OrderRow = {
   id: string; orderReference: string; createdAt: Date; orderStatus: string; productPaymentStatus: string;
   fulfilmentStatus: string; deliveryPaymentStatus: string; productTotalKobo: string; customerName: string;
-  customerEmail: string; customerPhone: string; deliveryAddress: Record<string, unknown>;
+  customerEmail: string; customerPhone: string; customerWhatsapp: string | null; customerOrderNote: string | null; deliveryAddress: Record<string, unknown>;
   acceptedPolicyVersionId: string; items: Array<Record<string, unknown>>;
 };
 
@@ -130,7 +130,7 @@ function toOrderSummary(row: OrderRow) {
     orderReference: order.orderReference, createdAt: order.createdAt, orderStatus: order.orderStatus,
     productPaymentStatus: order.productPaymentStatus, fulfilmentStatus: order.fulfilmentStatus,
     deliveryPaymentStatus: order.deliveryPaymentStatus, productTotalKobo: order.productTotalKobo,
-    customer: { name: order.customer.name, email: order.customer.email },
+    customer: { name: order.customer.name, email: order.customer.email, whatsapp: order.customer.whatsapp },
   };
 }
 
@@ -140,7 +140,8 @@ function toOrderRecord(row: OrderRow) {
     orderReference: row.orderReference, createdAt: row.createdAt.toISOString(), orderStatus: row.orderStatus,
     productPaymentStatus: row.productPaymentStatus, fulfilmentStatus: row.fulfilmentStatus,
     deliveryPaymentStatus: row.deliveryPaymentStatus, productTotalKobo: safeAmount(row.productTotalKobo),
-    customer: { name: row.customerName, email: row.customerEmail, phone: row.customerPhone },
+    customer: { name: row.customerName, email: row.customerEmail, phone: row.customerPhone, whatsapp: row.customerWhatsapp ?? null },
+    orderNote: row.customerOrderNote ?? null,
     deliveryAddress: {
       line1: stringField(address, "line1"), line2: nullableStringField(address, "line2"),
       city: stringField(address, "city"), state: stringField(address, "state"),

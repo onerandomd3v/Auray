@@ -83,7 +83,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   const bagBlocked = !bagView || bagView.hasUnavailable || bagView.productTotalKobo === null;
 
   const update = (field: DetailsField, value: string) => {
-    setDraft((d) => ({ ...d, [field]: value }));
+    setDraft((d) => ({ ...d, [field]: value, ...(field === "phone" && d.sameWhatsappAsPhone ? { whatsapp: value } : {}) }));
     if (errors[field]) setErrors((e) => ({ ...e, [field]: undefined }));
     setKey(null);
   };
@@ -289,7 +289,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         ) : null}
 
         {pendingOrder ? null : step === "details" ? (
-          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSubmit={toReview} />
+          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSameWhatsappChange={(same) => setDraft((d) => ({ ...d, sameWhatsappAsPhone: same, whatsapp: same ? d.phone : d.whatsapp }))} onSubmit={toReview} />
         ) : (
           <ReviewStep
             draft={draft}

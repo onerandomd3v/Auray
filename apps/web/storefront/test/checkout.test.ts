@@ -16,7 +16,7 @@ const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.we
 const POLICY_ID = "00000000-0000-4000-8000-0000000000aa";
 const slug = "draped-headwrap-set";
 const line = { variantId: mockVariantId(mockProducts.findIndex((p) => p.slug === slug), 0), productSlug: slug, quantity: 2 };
-const details = (overrides: Record<string, string> = {}) => ({
+const details = (overrides: Record<string, unknown> = {}) => ({
   name: "Ada Obi",
   email: "ada@example.com",
   phone: "0803 123 4567",
@@ -48,7 +48,7 @@ test("guest details are validated, normalised and mapped back from API paths", (
 
   const bad = validateDetails(details({ name: "", email: "not-an-email", phone: "12", line1: "", city: "", state: "", country: "Nigeria" }));
   assert.equal(bad.details, null);
-  assert.deepEqual(Object.keys(bad.errors).sort(), ["city", "country", "email", "line1", "name", "phone", "state"]);
+  assert.deepEqual(Object.keys(bad.errors).sort(), ["city", "country", "email", "line1", "name", "phone", "state", "whatsapp"]);
   assert.match(validateDetails(details({ name: "x".repeat(241) })).errors.name ?? "", /240 characters/);
   assert.equal(validateDetails(null).details, null);
 
@@ -56,6 +56,16 @@ test("guest details are validated, normalised and mapped back from API paths", (
   assert.equal(fieldForPath("customer.email"), "email");
   assert.equal(fieldForPath("policyAccepted"), "policy");
   assert.equal(fieldForPath("items[0].variantId"), null);
+});
+
+test("new checkout WhatsApp defaults to phone, supports alternate E.164 contact and bounds order notes", () => {
+  const same = validateDetails(details({ whatsapp: "", sameWhatsappAsPhone: true, orderNote: "  Please call first  " }));
+  assert.equal(same.details?.whatsapp, "+2348031234567");
+  assert.equal(same.details?.orderNote, "Please call first");
+  const alternate = validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "+1 (202) 555-0100" }));
+  assert.equal(alternate.details?.whatsapp, "+12025550100");
+  assert.match(validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "bad" })).errors.whatsapp ?? "", /valid WhatsApp/);
+  assert.match(validateDetails(details({ orderNote: "x".repeat(501) })).errors.orderNote ?? "", /500 characters/);
 });
 
 test("email validation preserves the format rules at and below the length limit", () => {

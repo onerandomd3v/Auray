@@ -23,6 +23,8 @@ Public hostnames are deployment configuration: storefront, Admin, API and produc
 - **NestJS API:** public commerce routes, admin authentication and owner routes, validation, pricing, reservations, checkout and payment reconciliation, policy acceptance/versioning, fulfilment, audit records, notifications and provider adapters.
 - **PostgreSQL and Drizzle:** durable business state, reviewed forward migrations, transaction boundaries, uniqueness/idempotency constraints, audit history, reservation accounting and transactional notification outbox. Integration tests use an isolated PostgreSQL database.
 
+Guest order snapshots retain optional WhatsApp contact and a plain-text order note. These nullable fields preserve historical records and legacy API clients. They are returned only by authenticated owner order projections. Owner WhatsApp actions open a status-aware `wa.me` link for manual review and sending; no WhatsApp message is sent by the application.
+
 ## Backend modules and providers
 
 The API is a modular monolith organized around catalogue, inventory, commerce, policy, admin authentication, business settings, notifications, database and provider modules. External SDK details stay behind narrow interfaces:

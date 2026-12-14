@@ -42,7 +42,7 @@ test("order list uses bound filters and offsets, and returns a minimized owner s
   assert.deepEqual(result.data[0], {
     orderReference: "ARY-2026-00001", createdAt: "2026-11-19T12:00:00.000Z", orderStatus: "confirmed",
     productPaymentStatus: "paid", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: "not_quoted",
-    productTotalKobo: 125000, customer: { name: "Ada Buyer", email: "ada@example.test" },
+    productTotalKobo: 125000, customer: { name: "Ada Buyer", email: "ada@example.test", whatsapp: null },
   });
   assert.equal(JSON.stringify(result).includes("+2348012345678"), false);
   assert.equal(JSON.stringify(result).includes("providerReference"), false);

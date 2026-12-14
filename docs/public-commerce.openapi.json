@@ -1283,6 +1283,16 @@
             "minLength": 5,
             "maxLength": 40
           },
+          "whatsapp": {
+            "type": "string",
+            "pattern": "^\\+[1-9][0-9]{7,14}$",
+            "description": "Optional for legacy checkout clients. New storefront checkouts provide a normalized E.164 WhatsApp number."
+          },
+          "orderNote": {
+            "type": ["string", "null"],
+            "maxLength": 500,
+            "description": "Optional plain-text order instructions; blank values are stored as null."
+          },
           "deliveryAddress": {
             "$ref": "#/components/schemas/DeliveryAddress"
           }

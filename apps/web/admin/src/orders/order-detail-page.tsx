@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ComponentType, type FormEvent, type ReactNode } from "react";
-import { ArrowLeft, KeyRound, Pencil } from "lucide-react";
+import { ArrowLeft, KeyRound, MessageCircle, Pencil } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
 import { Alert, Badge, Feedback, LoadingState } from "../components/feedback";
 import { Button } from "../components/button";
@@ -169,9 +169,10 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
       </section>
 
       <section aria-labelledby="guest-heading" className="mb-8 grid min-w-0 gap-5 border-y border-border py-6 md:grid-cols-2">
-        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={displayedOrder.customer.name} /><Info label="Email" value={displayedOrder.customer.email} /><Info label="Phone" value={displayedOrder.customer.phone} /></dl></div>
+        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={displayedOrder.customer.name} /><Info label="Email" value={displayedOrder.customer.email} /><Info label="Phone" value={displayedOrder.customer.phone} /><Info label="WhatsApp" value={displayedOrder.customer.whatsapp || "Not provided"} /></dl>{displayedOrder.customer.whatsapp && <WhatsAppContact order={displayedOrder} />}</div>
         <div className="min-w-0"><h2 className="mb-3 font-display text-title font-normal">Delivery address</h2><address className="break-words text-small not-italic">{displayedOrder.deliveryAddress.line1}{displayedOrder.deliveryAddress.line2 && <><br />{displayedOrder.deliveryAddress.line2}</>}<br />{displayedOrder.deliveryAddress.city}, {displayedOrder.deliveryAddress.state}{displayedOrder.deliveryAddress.postalCode && <> {displayedOrder.deliveryAddress.postalCode}</>}<br />{displayedOrder.deliveryAddress.country}</address></div>
       </section>
+      <section aria-labelledby="order-note-heading" className="mb-8"><h2 id="order-note-heading" className="mb-3 font-display text-title font-normal">Order note</h2><p className="whitespace-pre-wrap break-words text-small">{displayedOrder.orderNote || "No order note was provided."}</p></section>
 
       <section aria-labelledby="history-heading" className="mb-8">
         <h2 id="history-heading" className="mb-3 font-display text-title font-normal">Order history</h2>
@@ -202,6 +203,14 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
 }
 
 function Info({ label, value }: { label: string; value: string }) { return <div className="grid min-w-0 gap-0.5"><dt className="text-caption text-text-muted">{label}</dt><dd className="m-0 break-words">{value}</dd></div>; }
+
+function WhatsAppContact({ order }: { order: OrderRecord }) {
+  const number = order.customer.whatsapp;
+  if (!number || !/^\+[1-9]\d{7,14}$/.test(number)) return null;
+  const first = order.customer.name.trim().split(/\s+/)[0] || "there";
+  const message = order.productPaymentStatus === "paid" ? `Hi ${first}!\n\nThank you for shopping with Auray. We've received your payment for order ${order.orderReference} and would like to arrange delivery of your items.\n\nPlease let us know when you're available to receive your order.` : order.productPaymentStatus === "pending" ? `Hi ${first}!\n\nThank you for shopping with Auray. We're reaching out regarding your order ${order.orderReference}. Please let us know if you need any assistance.` : `Hi ${first}!\n\nWe're contacting you about your Auray order ${order.orderReference}. Please let us know how we can help.`;
+  return <a className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-pill border border-border px-4 text-small underline focus-visible:outline-2 focus-visible:outline-offset-2" href={`https://wa.me/${number.slice(1)}?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer"><MessageCircle aria-hidden="true" size={17} />Contact via WhatsApp</a>;
+}
 
 function emptyValues(): FormValues { return { name: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG", reasonCode: "" }; }
 

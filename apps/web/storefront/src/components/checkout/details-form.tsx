@@ -14,6 +14,8 @@ const LABELS: Record<DetailsField, string> = {
   name: "Full name",
   email: "Email",
   phone: "Phone number",
+  whatsapp: "WhatsApp number",
+  orderNote: "Order note",
   line1: "Street address",
   line2: "Apartment, suite or landmark",
   city: "Town or city",
@@ -28,6 +30,7 @@ type Props = {
   showSummary: boolean;
   disabled: boolean;
   onChange: (field: DetailsField, value: string) => void;
+  onSameWhatsappChange: (same: boolean) => void;
   /** Returns false when the details are invalid; focus then moves to the error summary. */
   onSubmit: () => boolean;
 };
@@ -36,7 +39,7 @@ type Props = {
  * Contact and delivery details. Labels are always visible, autocomplete hints let browsers fill the form,
  * and a linked error summary appears above the form after a failed submit.
  */
-export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSubmit }: Props) {
+export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSameWhatsappChange, onSubmit }: Props) {
   const errorFields = (Object.keys(errors) as Array<DetailsField | "policy">).filter((f): f is DetailsField => f !== "policy");
   const field = (name: DetailsField, extra: Record<string, unknown> = {}) => ({
     id: `checkout-${name}`,
@@ -65,7 +68,7 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
             {errorFields.map((f) => (
               <li key={f}>
                 <a href={`#checkout-${f}`} className="link-static text-danger">
-                  {LABELS[f]}: {errors[f]}
+                  {LABELS[f] ?? f}: {errors[f]}
                 </a>
               </li>
             ))}
@@ -81,7 +84,12 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
           <TextField {...field("email", { type: "email", inputMode: "email", autoComplete: "email", required: true, hint: "For your order confirmation. We won't add you to any mailing list." })} />
           <TextField {...field("phone", { type: "tel", inputMode: "tel", autoComplete: "tel", required: true, hint: "We call or message to arrange delivery." })} />
         </div>
+        <label className="flex min-h-11 items-center gap-3 text-small text-text"><input type="checkbox" checked={draft.sameWhatsappAsPhone} onChange={(event) => onSameWhatsappChange(event.target.checked)} />Same as my phone number</label>
+        {!draft.sameWhatsappAsPhone && <TextField {...field("whatsapp", { type: "tel", inputMode: "tel", autoComplete: "tel", required: true, hint: "Include your country code, for example +234 803 123 4567." })} />}
+        <p className="-mt-4 text-caption text-text-muted">Auray may contact you on WhatsApp about your order and delivery.</p>
       </fieldset>
+
+      <fieldset className="flex flex-col gap-3"><legend className="font-display text-title text-text">Order note</legend><label htmlFor="checkout-orderNote" className="text-caption text-text-muted">Optional</label><textarea id="checkout-orderNote" maxLength={500} value={draft.orderNote} onChange={(event) => onChange("orderNote", event.target.value)} placeholder="Any special instructions regarding your order or delivery?" className="min-h-28 border border-border bg-surface-raised p-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" aria-describedby="checkout-orderNote-count"/><p id="checkout-orderNote-count" className="text-caption text-text-muted">{draft.orderNote.length}/500 characters</p></fieldset>
 
       <fieldset className="flex flex-col gap-6">
         <legend className="mb-6 font-display text-title text-text">Delivery address</legend>

@@ -241,6 +241,8 @@ export const orders = pgTable(
     customerName: varchar("customer_name", { length: 240 }).notNull(),
     customerEmail: varchar("customer_email", { length: 320 }).notNull(),
     customerPhone: varchar("customer_phone", { length: 40 }).notNull(),
+    customerWhatsapp: varchar("customer_whatsapp", { length: 16 }),
+    customerOrderNote: varchar("customer_order_note", { length: 500 }),
     deliveryAddress: jsonb("delivery_address").$type<Record<string, string>>().notNull(),
     productTotalKobo: amount("product_total_kobo"),
     acceptedPolicyVersionId: uuid("accepted_policy_version_id").notNull().references(() => policyVersions.id, { onDelete: "restrict" }),
