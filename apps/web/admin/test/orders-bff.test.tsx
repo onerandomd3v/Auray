@@ -49,6 +49,19 @@ test("fulfilment queue BFF forwards only bounded lifecycle filters through the o
   assert.equal((await result.json() as { data: { total: number } }).data.total, 0);
 });
 
+test("fulfilment queue BFF omits the query separator when no filters are supplied", async () => {
+  let upstreamUrl = "";
+  const result = await fulfilmentQueueRoute(request("/api/admin/orders/fulfilment-queue"), {
+    env,
+    fetcher: async (input) => {
+      upstreamUrl = String(input);
+      return response({ data: { data: [], total: 0, counts: { unfulfilled: 0 } } });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(upstreamUrl, "https://api.example.test/v1/admin/orders/fulfilment-queue");
+});
+
 test("orders BFF rejects unknown, duplicate, and unsafe references before upstream calls", async () => {
   let calls = 0;
   const fetcher = async () => { calls += 1; return response({}); };

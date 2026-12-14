@@ -24,7 +24,8 @@ export async function fulfilmentQueueRoute(request: Request, dependencies: Admin
   if ([...params.keys()].some((key) => !allowed.has(key) || params.getAll(key).length !== 1)) return adminError(400, "ORDER_QUERY_INVALID");
   const query = new URLSearchParams();
   for (const key of ["status", "page", "pageSize"] as const) { const value = params.get(key); if (value !== null) query.set(key, value); }
-  const result = await callAdminApi(request, `/v1/admin/orders/fulfilment-queue?${query.toString()}`, "GET", "session", undefined, dependencies);
+  const path = `/v1/admin/orders/fulfilment-queue${query.size ? `?${query.toString()}` : ""}`;
+  const result = await callAdminApi(request, path, "GET", "session", undefined, dependencies);
   if (!isAdminApiResult(result)) return result;
   return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
 }

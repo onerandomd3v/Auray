@@ -50,6 +50,22 @@ test("a queue page that becomes empty keeps previous-page navigation available",
   } finally { view.unmount(); }
 });
 
+test("a queue stage that becomes empty resets an out-of-range page to page one", async () => {
+  const requestedPages: number[] = [];
+  const adapter: FulfilmentQueueAdapter = { async list(_status, page) {
+    requestedPages.push(page);
+    return page === 1 ? { ...queue, total: 21 } : { ...queue, data: [], total: 0, counts: { ...counts } };
+  } };
+  const view = testing.render(<FulfilmentPage adapter={adapter} />, { wrapper: BareShell });
+  try {
+    await testing.waitFor(() => assert.ok(view.getByText("Ada Sample")));
+    await testing.act(async () => { await testing.fireEvent.click(view.getByRole("button", { name: "Next" })); });
+    await testing.waitFor(() => assert.deepEqual(requestedPages, [1, 2, 1]));
+    await testing.waitFor(() => assert.equal(view.getByRole("navigation", { name: "Fulfilment queue pages" }).textContent?.includes("Page 1"), true));
+    assert.ok(view.getByText("Ada Sample"));
+  } finally { view.unmount(); }
+});
+
 test("Fulfilment workspace renders empty and retryable error states", async () => {
   const empty: FulfilmentQueueAdapter = { async list() { return { data: [], total: 0, counts: { ...counts } }; } };
   const view = testing.render(<FulfilmentPage adapter={empty} />, { wrapper: BareShell });

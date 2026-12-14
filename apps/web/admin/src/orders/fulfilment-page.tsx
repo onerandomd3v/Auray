@@ -32,7 +32,13 @@ export function FulfilmentPage({ adapter: initialAdapter }: { adapter?: Fulfilme
     if (!adapter) return;
     const id = ++sequence.current;
     setLoading(true); setError(null);
-    try { const result = await adapter.list(stage, pageNumber, pageSize); if (id === sequence.current) setData(result); }
+    try {
+      const result = await adapter.list(stage, pageNumber, pageSize);
+      if (id === sequence.current) {
+        if (result.total === 0 && pageNumber > 1) setPageNumber(1);
+        else setData(result);
+      }
+    }
     catch (reason) { if (id === sequence.current) setError(reason); }
     finally { if (id === sequence.current) setLoading(false); }
   }, [adapter, stage, pageNumber, retry]);
