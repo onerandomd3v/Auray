@@ -24,6 +24,29 @@ test("Fulfilment workspace shows paid order details, safe contact action, counts
     assert.equal(view.getByRole("link", { name: "Open order" }).getAttribute("href"), "/orders/ARY-2026-00001");
     await testing.act(async () => { await testing.fireEvent.click(view.getByRole("tab", { name: /Processing/ })); });
     await testing.waitFor(() => assert.equal(requests.at(-1), "processing"));
+    const requestCount = requests.length;
+    await testing.act(async () => { await testing.fireEvent.click(view.getByRole("tab", { name: /Processing/ })); });
+    assert.equal(requests.length, requestCount, "reselecting the active stage leaves the loaded data intact without a redundant fetch");
+    assert.equal(view.queryByRole("status", { name: "Loading fulfilment orders" }), null);
+  } finally { view.unmount(); }
+});
+
+test("a queue page that becomes empty keeps previous-page navigation available", async () => {
+  const requestedPages: number[] = [];
+  const adapter: FulfilmentQueueAdapter = { async list(_status, page) {
+    requestedPages.push(page);
+    return page === 1 ? { ...queue, total: 21 } : { ...queue, data: [], total: 19 };
+  } };
+  const view = testing.render(<FulfilmentPage adapter={adapter} />, { wrapper: BareShell });
+  try {
+    await testing.waitFor(() => assert.ok(view.getByText("Ada Sample")));
+    await testing.act(async () => { await testing.fireEvent.click(view.getByRole("button", { name: "Next" })); });
+    await testing.waitFor(() => assert.ok(view.getByText("No orders on this page")));
+    const previous = view.getByRole("button", { name: "Previous" });
+    assert.equal((previous as HTMLButtonElement).disabled, false);
+    await testing.act(async () => { await testing.fireEvent.click(previous); });
+    await testing.waitFor(() => assert.equal(requestedPages.at(-1), 1));
+    assert.equal(requestedPages.join(","), "1,2,1");
   } finally { view.unmount(); }
 });
 

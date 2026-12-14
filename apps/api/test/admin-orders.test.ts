@@ -37,16 +37,23 @@ test("fulfilment query parser accepts only lifecycle states and bounded pages", 
 
 test("fulfilment queue uses paid eligibility, stage-consistent counts and deterministic pagination", async () => {
   let sql = ""; let values: unknown[] = [];
-  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 1, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "1", rows: [baseRow] }] }; } } as unknown as Pool;
+  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 1, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "1", data: [{
+    orderReference: baseRow.orderReference, createdAt: "2026-11-19T12:00:00.123456Z", orderStatus: "confirmed", productPaymentStatus: "paid", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: "paid", productTotalKobo: "125000",
+    customer: { name: "Ada Buyer", email: "ada@example.test", whatsapp: "+2348012345678" }, itemCount: 3, locality: "Lagos, Lagos, NG",
+  }] }] }; } } as unknown as Pool;
   const result = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 2, pageSize: 5 });
   assert.deepEqual(values, ["unfulfilled", 5, 5]);
-  assert.match(sql, /productPaymentStatus='paid'/);
-  assert.match(sql, /productPaymentStatus in \('partially_refunded','refund_pending','refunded'\)/);
-  assert.match(sql, /order by createdAt desc, orderReference desc limit \$2 offset \$3/);
+  assert.match(sql, /ps\.status='paid'/);
+  assert.match(sql, /ps\.status in \('paid','partially_refunded','refund_pending','refunded'\)/);
+  assert.match(sql, /order by created_at desc,id desc limit \$2 offset \$3/);
+  assert.match(sql, /jsonb_agg\(payload order by created_at desc,id desc\)/);
+  assert.match(sql, /rr\.status in \('requested','pending','ambiguous','succeeded'\)/);
   assert.equal(result.total, 1);
-  assert.equal(result.data[0]?.itemCount, 1);
+  assert.equal(result.data[0]?.itemCount, 3);
   assert.equal(result.counts.unfulfilled, 1);
-  assert.equal(result.data[0]?.customer.whatsapp, null);
+  assert.equal(result.data[0]?.customer.whatsapp, "+2348012345678");
+  assert.equal(result.data[0]?.createdAt, "2026-11-19T12:00:00.123Z");
+  assert.equal(result.data[0]?.deliveryPaymentStatus, "paid");
 });
 
 test("order list uses bound filters and offsets, and returns a minimized owner summary", async () => {

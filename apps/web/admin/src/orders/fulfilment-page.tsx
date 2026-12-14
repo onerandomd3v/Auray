@@ -41,7 +41,7 @@ export function FulfilmentPage({ adapter: initialAdapter }: { adapter?: Fulfilme
   return <AdminShell>
     <PageHeader eyebrow="Commerce" title="Fulfilment" description="Work through paid orders and review completed delivery history. Delivery fees are arranged and recorded outside the website." />
     <div className="mb-5 flex gap-2 overflow-x-auto border-b border-border" role="tablist" aria-label="Fulfilment stages">
-      {stages.map(({ status, label }) => <button key={status} type="button" role="tab" aria-selected={stage === status} onClick={() => { setStage(status); setPageNumber(1); setData(null); setLoading(true); setError(null); }} className={`min-h-12 shrink-0 border-b-2 px-3 text-small ${stage === status ? "border-text font-semibold" : "border-transparent text-text-muted"}`}>
+      {stages.map(({ status, label }) => <button key={status} type="button" role="tab" aria-selected={stage === status} onClick={() => { if (status === stage) return; setStage(status); setPageNumber(1); setData(null); setLoading(true); setError(null); }} className={`min-h-12 shrink-0 border-b-2 px-3 text-small ${stage === status ? "border-text font-semibold" : "border-transparent text-text-muted"}`}>
         {label}{data && <span className="ml-2 rounded-pill bg-surface-muted px-2 py-0.5 text-caption">{data.counts[status]}</span>}
       </button>)}
     </div>
@@ -50,8 +50,9 @@ export function FulfilmentPage({ adapter: initialAdapter }: { adapter?: Fulfilme
     {loading && adapter && error === null && <LoadingState label="Loading fulfilment orders" />}
     {!loading && !error && total === 0 && <EmptyState title={`No ${stages.find(item => item.status === stage)?.label.toLowerCase()} orders`}>Orders will appear here when their verified payment and fulfilment state match this stage.</EmptyState>}
     {!loading && !error && total > 0 && data?.data.length === 0 && <EmptyState title="No orders on this page">The queue changed while you were viewing it. Return to a previous page to continue.</EmptyState>}
-    {!loading && !error && data && data.data.length > 0 && <>
+    {!loading && !error && data && total > 0 && <>
       <p className="mb-3 text-caption text-text-muted" aria-live="polite">{total} {total === 1 ? "order" : "orders"}</p>
+      {data.data.length > 0 && <>
       <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {data.data.map(order => <li key={order.orderReference} className="rounded-card border border-border bg-surface p-4">
           <div className="flex items-start justify-between gap-3"><div><Link className="break-all font-semibold underline underline-offset-4" href={`/orders/${encodeURIComponent(order.orderReference)}`}>{order.orderReference}</Link><p className="mt-1 text-caption text-text-muted">{formatOrderDate(order.createdAt)}</p></div><span className="rounded-pill bg-surface-muted px-2 py-1 text-caption">{statusLabel(order.fulfilmentStatus)}</span></div>
@@ -60,6 +61,7 @@ export function FulfilmentPage({ adapter: initialAdapter }: { adapter?: Fulfilme
           <div className="mt-2 flex items-center gap-3"><WhatsAppContact order={order} /><Link className="inline-flex min-h-11 items-center text-small underline underline-offset-4" href={`/orders/${encodeURIComponent(order.orderReference)}`}>Open order</Link></div>
         </li>)}
       </ul>
+      </>}
       <Pagination page={pageNumber} busy={loading} canPrevious={pageNumber > 1} canNext={pageNumber * pageSize < total} onPrevious={() => { setLoading(true); setPageNumber(value => Math.max(1, value - 1)); }} onNext={() => { setLoading(true); setPageNumber(value => value + 1); }} label="Fulfilment queue pages" />
     </>}
   </AdminShell>;
