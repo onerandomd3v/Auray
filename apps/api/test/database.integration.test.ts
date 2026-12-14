@@ -113,10 +113,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  const orderContactColumns = await pool.query<{ column_name: string; is_nullable: string }>(
+    "select column_name,is_nullable from information_schema.columns where table_schema='public' and table_name='orders' and column_name=any($1::text[])",
+    [["customer_whatsapp", "customer_order_note"]],
+  );
+  assert.deepEqual(orderContactColumns.rows.sort((left, right) => left.column_name.localeCompare(right.column_name)), [
+    { column_name: "customer_order_note", is_nullable: "YES" },
+    { column_name: "customer_whatsapp", is_nullable: "YES" },
+  ], "new order contact snapshots are nullable for historical records and legacy clients");
   await pool.query("truncate store_settings");
   const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
   const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");
   const mediaOrphanFenceMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0026_product_media_orphan_fences.sql", import.meta.url))).digest("hex");
+  const orderWhatsappNoteMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0027_order_whatsapp_note_snapshot.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
@@ -186,6 +195,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        await migrationClient.query("alter table orders drop constraint if exists orders_customer_whatsapp_e164_check, drop column if exists customer_order_note, drop column if exists customer_whatsapp");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [orderWhatsappNoteMigrationHash]);
         await migrationClient.query("drop table if exists admin_account_security_challenges");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [accountSecurityMigrationHash]);
       await migrationClient.query("drop table if exists product_media_orphans");
