@@ -10,6 +10,7 @@ const valid: BusinessSettingsInput = {
   supportPhone: "+2348012345678",
   whatsappUrl: "https://wa.me/2348012345678",
   businessAddress: "Lagos, Nigeria",
+  lowStockThreshold: 5,
 };
 
 test("business settings reject malformed public contacts before opening a database transaction", async () => {
@@ -24,6 +25,9 @@ test("business settings reject malformed public contacts before opening a databa
     ["empty business name", { businessName: "   " }],
     ["business name control character", { businessName: "Auray\u0000 Atelier" }],
     ["oversized business address", { businessAddress: "x".repeat(501) }],
+    ["threshold below range", { lowStockThreshold: -1 }],
+    ["threshold above range", { lowStockThreshold: 100001 }],
+    ["fractional threshold", { lowStockThreshold: 1.5 }],
   ];
   for (const [name, patch] of cases) {
     await assert.rejects(service.update({ ...valid, ...patch }, actor), (error: unknown) => {
@@ -47,4 +51,12 @@ test("business name limits count Unicode code points", async () => {
     (error as { getStatus?: () => number }).getStatus?.() === 503);
   await assert.rejects(service.update({ ...valid, businessName: "🧵".repeat(201) }, actor), (error: unknown) =>
     (error as { getStatus?: () => number }).getStatus?.() === 422);
+});
+
+test("low-stock threshold accepts the default and bounded integer endpoints", async () => {
+  const service = new BusinessSettingsService(undefined);
+  for (const lowStockThreshold of [0, 5, 100000]) {
+    await assert.rejects(service.update({ ...valid, lowStockThreshold }, actor), (error: unknown) =>
+      (error as { getStatus?: () => number }).getStatus?.() === 503);
+  }
 });

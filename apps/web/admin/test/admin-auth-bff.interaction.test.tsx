@@ -203,6 +203,7 @@ test("business settings BFF forwards owner updates with session and CSRF credent
     supportPhone: "+2348012345678",
     whatsappUrl: "https://wa.me/2348012345678",
     businessAddress: "Lagos, Nigeria",
+    lowStockThreshold: 5,
   };
   let forwardedUrl = "";
   let forwardedHeaders: Headers | undefined;
@@ -237,6 +238,7 @@ test("business settings BFF rejects unsupported owner fields before forwarding",
       supportPhone: null,
       whatsappUrl: null,
       businessAddress: null,
+      lowStockThreshold: 5,
       supportHours: "Weekdays",
     }, `${adminCookieNames.session}=${token()}; ${adminCookieNames.csrf}=${csrf}`, csrf, "PUT"),
     { ...dependencies, fetcher: async () => { calls += 1; return response({ data: null }); } },
@@ -256,6 +258,7 @@ test("business settings BFF preserves only safe conflict and field validation me
     supportPhone: null,
     whatsappUrl: null,
     businessAddress: null,
+    lowStockThreshold: 5,
   };
   for (const currentVersion of [2, null]) {
     const result = await businessSettingsRoute(

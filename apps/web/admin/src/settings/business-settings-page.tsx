@@ -10,9 +10,9 @@ import { PageHeader } from "../components/page-header";
 import { businessSettingsAdapter, settingsErrorMessage, validateBusinessSettings, type BusinessSettings, type BusinessSettingsAdapter } from "./business-settings";
 import { AccountSecuritySettings } from "./account-security-settings";
 
-type Values = { businessName: string; supportEmail: string; supportPhone: string; whatsappUrl: string; businessAddress: string };
+type Values = { businessName: string; supportEmail: string; supportPhone: string; whatsappUrl: string; businessAddress: string; lowStockThreshold: string };
 type ShellComponent = ComponentType<{ children: ReactNode }>;
-const empty: Values = { businessName: "", supportEmail: "", supportPhone: "", whatsappUrl: "", businessAddress: "" };
+const empty: Values = { businessName: "", supportEmail: "", supportPhone: "", whatsappUrl: "", businessAddress: "", lowStockThreshold: "5" };
 
 export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell = AdminShell, loginEmail = "" }: { adapter?: BusinessSettingsAdapter; Shell?: ShellComponent; loginEmail?: string }) {
   const [values, setValues] = useState<Values>(empty);
@@ -94,7 +94,7 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
     const submittedRevision = draftRevisionRef.current;
     setSaving(true); setSaveError(""); setSaveRetryable(false); setSuccess(""); setConflict(false);
     try {
-      const saved = await requestAdapter.save({ expectedVersion: version, businessName: submittedValues.businessName.trim(), supportEmail: blankToNull(submittedValues.supportEmail), supportPhone: blankToNull(submittedValues.supportPhone), whatsappUrl: blankToNull(submittedValues.whatsappUrl), businessAddress: blankToNull(submittedValues.businessAddress) });
+      const saved = await requestAdapter.save({ expectedVersion: version, businessName: submittedValues.businessName.trim(), supportEmail: blankToNull(submittedValues.supportEmail), supportPhone: blankToNull(submittedValues.supportPhone), whatsappUrl: blankToNull(submittedValues.whatsappUrl), businessAddress: blankToNull(submittedValues.businessAddress), lowStockThreshold: Number(submittedValues.lowStockThreshold) });
       if (requestId !== saveRequestRef.current || requestAdapter !== adapterRef.current) return;
       const savedValues = toValues(saved);
       setVersion(saved.version); setInitialized(true);
@@ -135,6 +135,7 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
       <Input id="support-phone" label="Support phone" type="tel" hint="Use international format, for example +2348012345678." maxLength={16} value={values.supportPhone} onChange={(event) => change("supportPhone", event.target.value)} />
       <Input id="whatsapp-url" label="WhatsApp support URL" type="url" hint="Use a wa.me or api.whatsapp.com/send link." maxLength={2048} value={values.whatsappUrl} onChange={(event) => change("whatsappUrl", event.target.value)} />
       <Textarea id="business-address" label="Business address" maxLength={1000} value={values.businessAddress} onChange={(event) => change("businessAddress", event.target.value)} />
+      <Input id="low-stock-threshold" label="Low-stock warning threshold" type="number" min={0} max={100000} step={1} hint="Warn when available stock is 0 or at or below this number. Available stock excludes reserved units." value={values.lowStockThreshold} onChange={(event) => change("lowStockThreshold", event.target.value)} />
       <p className="m-0 text-caption text-text-muted">The support email is a customer contact and does not change the transactional email sender.</p>
       <div><Button type="submit" disabled={saving || loading || conflict}>{saving ? "Saving…" : "Save settings"}</Button></div>
     </form>}
@@ -142,6 +143,6 @@ export function BusinessSettingsPage({ adapter = businessSettingsAdapter, Shell 
   </Shell>;
 }
 
-function toValues(record: BusinessSettings): Values { return { businessName: record.businessName, supportEmail: record.supportEmail ?? "", supportPhone: record.supportPhone ?? "", whatsappUrl: record.whatsappUrl ?? "", businessAddress: record.businessAddress ?? "" }; }
+function toValues(record: BusinessSettings): Values { return { businessName: record.businessName, supportEmail: record.supportEmail ?? "", supportPhone: record.supportPhone ?? "", whatsappUrl: record.whatsappUrl ?? "", businessAddress: record.businessAddress ?? "", lowStockThreshold: String(record.lowStockThreshold ?? 5) }; }
 function blankToNull(value: string) { return value.trim() || null; }
 function valuesEqual(left: Values, right: Values) { return (Object.keys(empty) as Array<keyof Values>).every((key) => left[key] === right[key]); }

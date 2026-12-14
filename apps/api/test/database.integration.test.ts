@@ -14,6 +14,7 @@ import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
+import { queryInventoryAnalytics } from "../src/analytics/queries/inventory-analytics.js";
 import { PolicyService, type PolicyTransaction } from "../src/policies/policy.service.js";
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { PaymentService } from "../src/commerce/payment.service.js";
@@ -187,18 +188,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   );
   assert.equal(whatsappConstraint.rows[0]?.count, "1", "the Drizzle schema and migration retain one nullable E.164 format constraint");
   await pool.query("truncate store_settings");
-  const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
-  const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");
-  const mediaOrphanFenceMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0026_product_media_orphan_fences.sql", import.meta.url))).digest("hex");
-  const orderWhatsappNoteMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0027_order_whatsapp_note_snapshot.sql", import.meta.url))).digest("hex");
-  const customerRecordsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0028_customer_records.sql", import.meta.url))).digest("hex");
+  await pool.query("insert into store_settings(id,business_name) values(1,'Legacy inventory threshold setting')");
+  const inventoryThresholdMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0029_inventory_low_stock_threshold.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
-    await businessSettingsMigrationClient.query("drop table if exists admin_account_security_challenges");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [accountSecurityMigrationHash]);
-    await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
+    await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [inventoryThresholdMigrationHash]);
     await businessSettingsMigrationClient.query("commit");
   } catch (error) {
     await businessSettingsMigrationClient.query("rollback");
@@ -207,8 +203,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     businessSettingsMigrationClient.release();
   }
   await migrate(db, { migrationsFolder });
-  assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 0,
-    "the isolated pre-0023 migration creates no placeholder business settings");
+  assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 1,
+    "forward migrations preserve pre-existing owner settings");
+  assert.equal(Number((await pool.query("select low_stock_threshold from store_settings where id=1")).rows[0]!.low_stock_threshold), 5,
+    "the inventory threshold migration backfills existing settings to the default");
   const deliveryProbe = randomUUID();
   const deliveryProbeRow = (await pool.query<{ id: string }>(
     "insert into email_outbox (idempotency_key,event_type,recipient,payload) values ($1,'guest_order.status','review@example.test','{}') returning id",
@@ -237,6 +235,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const sendByteSenderSnapshotMigrationHash = await hashFor("0021_superb_changeling.sql");
     const productMediaLifecycleMigrationHash = await hashFor("0022_product_media_lifecycle.sql");
     const businessSettingsMigrationHash = await hashFor("0023_business_settings_owner_contract.sql");
+    const orderWhatsappNoteMigrationHash = await hashFor("0027_order_whatsapp_note_snapshot.sql");
+    const mediaOrphanFenceMigrationHash = await hashFor("0026_product_media_orphan_fences.sql");
+    const customerRecordsMigrationHash = await hashFor("0028_customer_records.sql");
+    const inventoryThresholdMigrationHash = await hashFor("0029_inventory_low_stock_threshold.sql");
     const accountSecurityMigrationHash = await hashFor("0024_admin_account_security.sql");
     const productDeletionLifecycleMigrationHash = await hashFor("0025_product_deletion_lifecycle.sql");
     const revertRefundMigrations = async (migrationClient: PoolClient) => {
@@ -277,7 +279,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [productDeletionLifecycleMigrationHash]);
         // Rewind the current head migration before removing older entries so Drizzle
         // can replay the intentionally simulated legacy schema in order.
-        await migrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+        await migrationClient.query("alter table store_settings drop constraint if exists store_settings_business_name_nonempty, drop constraint if exists store_settings_version_positive, drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold, drop column if exists created_at, drop column if exists version, drop column if exists whatsapp_url");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [inventoryThresholdMigrationHash]);
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [businessSettingsMigrationHash]);
         await migrationClient.query("alter table product_media drop constraint if exists product_media_storage_state_check, drop column if exists storage_state");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [productMediaLifecycleMigrationHash]);
@@ -363,6 +366,70 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     policy_drafts, policy_versions, product_categories, product_media, product_variants,
     products, provider_webhook_events, refund_attempts, refund_events, refund_requests,
     stock_reservations, store_settings, variant_stock CASCADE`);
+
+  await context.test("inventory analytics use available stock, eligibility, stable ordering, and complete summary counts", async () => {
+    const client = await pool.connect();
+    const categoryId = randomUUID();
+    const productId = "00000000-0000-4000-8000-000000000010";
+    const variants = [
+      { id: "00000000-0000-4000-8000-000000000001", onHand: 2, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000002", onHand: 5, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000003", onHand: 8, reserved: 3, active: true },
+      { id: "00000000-0000-4000-8000-000000000004", onHand: 9, reserved: 3, active: true },
+      { id: "00000000-0000-4000-8000-000000000005", onHand: 0, reserved: 0, active: false },
+    ];
+    try {
+      await client.query("begin");
+      await client.query("insert into product_categories(id,slug,name) values($1,$2,'Inventory analytics')", [categoryId, `inventory-analytics-${randomUUID()}`]);
+      await client.query("insert into products(id,category_id,slug,name,status,published_at) values($1,$2,$3,'Eligible analytics product','published',now())", [productId, categoryId, `inventory-analytics-${randomUUID()}`]);
+      const excluded = [
+        { id: randomUUID(), slug: `draft-${randomUUID()}`, status: "draft", deletion: "active", archivedAt: null, publishedAt: null },
+        { id: randomUUID(), slug: `archived-${randomUUID()}`, status: "archived", deletion: "active", archivedAt: new Date(), publishedAt: new Date() },
+        { id: randomUUID(), slug: `deleted-${randomUUID()}`, status: "published", deletion: "deleting", archivedAt: null, publishedAt: new Date() },
+      ];
+      for (const product of excluded) {
+        await client.query("insert into products(id,category_id,slug,name,status,deletion_state,archived_at,published_at) values($1,$2,$3,'Excluded analytics product',$4,$5,$6,$7)",
+          [product.id, categoryId, product.slug, product.status, product.deletion, product.archivedAt, product.publishedAt]);
+        const variantId = randomUUID();
+        await client.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Blue',100)", [variantId, product.id, `EXCLUDED-${variantId}`]);
+        await client.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)", [variantId]);
+      }
+      for (const [index, variant] of variants.entries()) {
+        await client.query("insert into product_variants(id,product_id,sku,size,color,price_kobo,is_active) values($1,$2,$3,$4,'Blue',100,$5)",
+          [variant.id, productId, `INVENTORY-${index}`, `Size ${index}`, variant.active]);
+        await client.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,$2,$3)", [variant.id, variant.onHand, variant.reserved]);
+      }
+      const database = drizzle(client);
+      const asOf = new Date("2026-12-15T12:00:00.000Z");
+      const defaults = await queryInventoryAnalytics(database, { limit: 10, asOf });
+      assert.equal(defaults.lowStockThreshold, 5, "an uninitialized settings row resolves to the default threshold");
+      assert.equal(defaults.lowStockCount, 2);
+      await client.query("insert into store_settings(id,business_name,low_stock_threshold) values(1,'Inventory test store',5)");
+      const limited = await queryInventoryAnalytics(database, { limit: 2, asOf });
+      assert.equal(limited.asOf, asOf.toISOString());
+      assert.equal(limited.lowStockThreshold, 5);
+      assert.equal(limited.outOfStockCount, 1);
+      assert.equal(limited.lowStockCount, 2, "both the lower quantity and exact threshold boundary are alerts");
+      assert.deepEqual(limited.alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id], "equal available stock follows stable product and variant IDs");
+      assert.deepEqual(limited.alerts.map((row) => [row.onHand, row.reserved, row.available, row.state]), [
+        [2, 2, 0, "out_of_stock"],
+        [5, 2, 3, "low_stock"],
+      ]);
+      await client.query("update store_settings set low_stock_threshold=3 where id=1");
+      const configured = await queryInventoryAnalytics(database, { limit: 10, asOf });
+      assert.equal(configured.lowStockThreshold, 3);
+      assert.equal(configured.outOfStockCount, 1);
+      assert.equal(configured.lowStockCount, 1);
+      assert.deepEqual(configured.alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id]);
+      assert.equal((await queryInventoryAnalytics(database, { limit: 1, asOf })).lowStockCount, 1,
+        "summary counts do not depend on the bounded result limit");
+      assert.deepEqual((await queryInventoryAnalytics(database, { limit: 10, asOf })).alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id]);
+      await assert.rejects(queryInventoryAnalytics(database, { limit: 11, asOf }), RangeError);
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
 
   await context.test("admin order reads execute against migrated PostgreSQL and derive owner projections", async () => {
     const suffix = randomUUID();
@@ -1199,12 +1266,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "the owner settings route rejects requests without an owner session");
       const noCsrfSettings = await fetch(businessSettingsUrl, {
         method: "PUT", headers: { ...sessionHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null, lowStockThreshold: 5 }),
       });
       assert.equal(noCsrfSettings.status, 403, "owner settings mutations require CSRF");
       const wrongOriginSettings = await fetch(businessSettingsUrl, {
         method: "PUT", headers: { ...sessionHeaders, origin: "https://attacker.example.invalid", "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
-        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null }),
+        body: JSON.stringify({ expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null, lowStockThreshold: 5 }),
       });
       assert.equal(wrongOriginSettings.status, 403, "owner settings mutations reject an untrusted Origin");
       const settingsInput = {
@@ -1214,6 +1281,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         supportPhone: " +2348012345678 ",
         whatsappUrl: " https://wa.me/2348012345678 ",
         businessAddress: " Lagos, Nigeria ",
+        lowStockThreshold: 7,
       };
       const invalidSettings = await fetch(businessSettingsUrl, {
         method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
@@ -1233,8 +1301,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(createdSettings.data.supportPhone, "+2348012345678");
       const ownerSettingsResponse = await fetch(businessSettingsUrl, { headers: sessionHeaders });
       assert.equal(ownerSettingsResponse.status, 200);
-      assert.deepEqual(Object.keys((await ownerSettingsResponse.json() as { data: Record<string, unknown> }).data).sort(),
-        ["businessAddress", "businessName", "createdAt", "supportEmail", "supportPhone", "updatedAt", "version", "whatsappUrl"]);
+      const ownerSettingsPayload = await ownerSettingsResponse.json() as { data: Record<string, unknown> };
+      assert.deepEqual(Object.keys(ownerSettingsPayload.data).sort(),
+        ["businessAddress", "businessName", "createdAt", "lowStockThreshold", "supportEmail", "supportPhone", "updatedAt", "version", "whatsappUrl"]);
+      assert.equal(ownerSettingsPayload.data.lowStockThreshold, 7);
       const concurrentSettings = await Promise.all([1, 2].map((suffix) => fetch(businessSettingsUrl, {
         method: "PUT", headers: { ...sessionHeaders, "x-csrf-token": httpSession.csrfToken, "content-type": "application/json" },
         body: JSON.stringify({ ...settingsInput, expectedVersion: 1, businessName: `Auray Atelier ${suffix}` }),
@@ -1261,6 +1331,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           supportPhone: " ",
           whatsappUrl: "   ",
           businessAddress: " ",
+          lowStockThreshold: 5,
         }),
       });
       assert.equal(clearedSettingsResponse.status, 200, "owner can clear optional contacts: " + await clearedSettingsResponse.clone().text());
@@ -1274,9 +1345,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "select action,details from audit_events where action in ('business_settings.created','business_settings.updated') order by (details->>'version')::int",
       );
       assert.deepEqual(settingsAudit.rows, [
-        { action: "business_settings.created", details: { version: 1, changedFields: ["businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+        { action: "business_settings.created", details: { version: 1, changedFields: ["businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress", "lowStockThreshold"] } },
         { action: "business_settings.updated", details: { version: 2, changedFields: ["businessName"] } },
-        { action: "business_settings.updated", details: { version: 3, changedFields: ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] } },
+        { action: "business_settings.updated", details: { version: 3, changedFields: ["supportEmail", "supportPhone", "whatsappUrl", "businessAddress", "lowStockThreshold"] } },
       ], "audit rows contain exactly the version and changed field names, with no contact values");
       const noCsrfRefund = await fetch(`${httpBase}/admin/refunds`, {
         method: "POST", headers: { ...sessionHeaders, "content-type": "application/json" },

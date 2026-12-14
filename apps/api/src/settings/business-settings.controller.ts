@@ -34,6 +34,9 @@ class UpdateBusinessSettingsDto implements BusinessSettingsInput {
   @Transform(({ value }) => typeof value === "string" ? value.trim() : value)
   @IsString() @Matches(/^[^\p{Cc}]*$/u)
   businessAddress!: string | null;
+
+  @IsInt() @Min(0) @Max(100000)
+  lowStockThreshold!: number;
 }
 
 function settingsBody(expectedType: Type<unknown>): ValidationPipe {
