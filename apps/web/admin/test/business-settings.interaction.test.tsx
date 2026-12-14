@@ -66,8 +66,22 @@ test("validates Unicode lengths, E.164 contacts, and the COD-432 WhatsApp URL fo
 test("validates low-stock threshold as a bounded integer", () => {
   const values = { businessName: "Auray", supportEmail: "", supportPhone: "", whatsappUrl: "", businessAddress: "", lowStockThreshold: "5" };
   assert.equal(validateBusinessSettings(values), "");
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "" }), /whole number from 0 to 100,000/);
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: " \t " }), /whole number from 0 to 100,000/);
+  assert.equal(validateBusinessSettings({ ...values, lowStockThreshold: "0" }), "");
   assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "1.5" }), /whole number from 0 to 100,000/);
   assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "100001" }), /whole number from 0 to 100,000/);
+});
+
+test("clearing the low-stock threshold rejects the save before any settings write", async () => {
+  let writes = 0;
+  const adapter: BusinessSettingsAdapter = { async get() { return record(); }, async save() { writes += 1; return record(); } };
+  render(adapter);
+  const threshold = await testing.screen.findByLabelText("Low-stock warning threshold");
+  testing.fireEvent.change(threshold, { target: { value: "" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
+  assert.match((await testing.screen.findByRole("alert")).textContent ?? "", /whole number from 0 to 100,000/);
+  assert.equal(writes, 0);
 });
 
 test("version conflicts preserve edits until explicit reload of current values", async () => {

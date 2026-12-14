@@ -48,6 +48,7 @@ export function validateBusinessSettings(values: Readonly<Record<keyof Omit<Busi
   const supportPhone = values.supportPhone.trim();
   const whatsappUrl = values.whatsappUrl.trim();
   if (!values.businessName.trim()) return "Enter a business display name.";
+  if (!values.lowStockThreshold.trim()) return "Enter a whole number from 0 to 100,000 for the low-stock warning.";
   const threshold = Number(values.lowStockThreshold);
   if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100000) return "Enter a whole number from 0 to 100,000 for the low-stock warning.";
   if ([values.businessName, values.supportEmail, values.supportPhone, values.whatsappUrl, values.businessAddress].some(hasControlCharacter)) return "Remove control characters from the settings.";
