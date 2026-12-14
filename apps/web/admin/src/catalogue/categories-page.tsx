@@ -164,7 +164,7 @@ export function CategoriesPage({ adapter: providedAdapter, Shell = AdminShell }:
   }
 
   return <Shell>
-    <PageHeader eyebrow="Catalogue" title="Categories" description="Primary categories group subcategories. Products are assigned to subcategories." mobileActionsInline actions={<Button onClick={() => openCreate()} className="max-sm:hidden"><Plus aria-hidden="true" size={16} />New primary category</Button>} />
+    <PageHeader eyebrow="Catalogue" title="Categories" description="Manage categories and subcategories groups." mobileActionsInline actions={<Button onClick={() => openCreate()} className="max-sm:hidden"><Plus aria-hidden="true" size={16} />New primary category</Button>} />
     {adapterError !== null && <Feedback title="Catalogue couldn't be loaded" action={<Button variant="quiet" onClick={retryAdapter}>Try again</Button>}>Your catalogue has not been changed.</Feedback>}
     {notice && <Feedback key={noticeRevision} tone="success" title={noticeTitle}>{notice}</Feedback>}
     {error !== null && <Feedback title="Categories couldn't be loaded" action={<Button variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
