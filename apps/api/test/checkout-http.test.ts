@@ -61,6 +61,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
       name: "Sample Guest",
       email: "guest@example.invalid",
       phone: "+2348000000000",
+      phoneRegion: "NG",
       deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
     },
     acceptedPolicyVersionId: "350e8400-e29b-41d4-a716-446655440004",
@@ -103,6 +104,49 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal(calls.checkout, 1);
   assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
 
+  const invalidPhoneRegion = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "invalid-phone-region" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, phoneRegion: "ZZ" } }),
+  });
+  assert.equal(invalidPhoneRegion.status, 422, "the DTO accepts the optional region context only as an ISO region code");
+  assert.equal(calls.checkout, 1, "invalid region context never reaches checkout");
+
+  const nationalWhatsapp = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "national-whatsapp", "cf-connecting-ip": "203.0.113.12" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, phoneRegion: "GB", whatsapp: "020 7031 3000" } }),
+  });
+  assert.equal(nationalWhatsapp.status, 201, "the request DTO accepts supported national WhatsApp input with explicit region");
+  assert.equal(calls.checkout, 2, "national WhatsApp input reaches the API service after DTO validation");
+
+  const noteAtCodePointLimit = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "note-codepoint-limit" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, orderNote: "😀".repeat(500) } }),
+  });
+  assert.equal(noteAtCodePointLimit.status, 201, "500 Unicode code points pass DTO validation even when they use 1000 UTF-16 code units");
+  assert.equal(calls.checkout, 3);
+
+  const oversizedNote = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "note-over-codepoint-limit" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, orderNote: "😀".repeat(501) } }),
+  });
+  assert.equal(oversizedNote.status, 422, "more than 500 Unicode code points fail request validation");
+  assert.equal(calls.checkout, 3);
+
+  const nulOrderNote = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "nul-order-note" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, orderNote: "call\u0000me" } }),
+  });
+  assert.equal(nulOrderNote.status, 422, "NUL order notes are rejected as request validation errors before checkout");
+  const nulProblem = await nulOrderNote.json() as { code: string; fieldErrors: Array<{ path: string }> };
+  assert.equal(nulProblem.code, "VALIDATION_FAILED");
+  assert.ok(nulProblem.fieldErrors.some((field) => field.path === "customer.orderNote"), "the validation error identifies the order-note field");
+  assert.equal(calls.checkout, 3, "invalid order notes never reach checkout");
+
   checkoutResult = { replay: true, orderReference: "AUR-350E8400E29B41D4A716446655440001" };
   const replay = await fetch(`${base}/checkouts`, {
     method: "POST",
@@ -122,7 +166,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal(untrustedPrice.status, 422);
   assert.equal(untrustedPrice.headers.get("cache-control"), "no-store");
   assert.equal(untrustedPrice.headers.get("referrer-policy"), "no-referrer");
-  assert.equal(calls.checkout, 2, "DTO validation rejects client prices before checkout service access");
+  assert.equal(calls.checkout, 4, "DTO validation rejects client prices before checkout service access");
 
   checkoutRateLimited = true;
   const throttled = await fetch(`${base}/checkouts`, {
@@ -137,7 +181,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   const throttledProblem = await throttled.json() as { status: number; code: string };
   assert.equal(throttledProblem.status, 429);
   assert.equal(throttledProblem.code, "RATE_LIMITED");
-  assert.equal(calls.checkout, 2, "rate-limited requests never invoke the order transaction");
+  assert.equal(calls.checkout, 4, "rate-limited requests never invoke the order transaction");
   assert.equal(rateLimitAddresses.at(-1), "203.0.113.11");
   checkoutRateLimited = false;
 

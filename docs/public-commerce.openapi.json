@@ -1283,6 +1283,23 @@
             "minLength": 5,
             "maxLength": 40
           },
+          "whatsapp": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 40,
+            "pattern": "^[+0-9().\\s-]+$",
+            "description": "Optional for legacy checkout clients. Accepts a national-format number with phoneRegion or an international number; the API validates it and stores a normalized E.164 value."
+          },
+          "phoneRegion": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}$",
+            "description": "Optional ISO region context for validating a national-format phone or WhatsApp value. The storefront asks for this explicitly; it is not inferred from delivery country or stored."
+          },
+          "orderNote": {
+            "type": ["string", "null"],
+            "maxLength": 500,
+            "description": "Optional plain-text order instructions; blank values are stored as null."
+          },
           "deliveryAddress": {
             "$ref": "#/components/schemas/DeliveryAddress"
           }

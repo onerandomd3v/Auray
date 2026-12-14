@@ -5,7 +5,7 @@
 ## Customer journey
 1. Customers browse physical fashion products by category, see product images and size/colour variants, and select variants with accurate per-variant in-stock/out-of-stock availability.
 2. The cart and checkout use authoritative API prices and stock. Customers check out **as guests only** (no accounts or mandatory email/phone OTP).
-3. Required checkout contact details: name, email, phone number and delivery address. Provide an explicit review/confirmation of entered information.
+3. Required checkout contact details: name, email, phone number, WhatsApp number and delivery address. The storefront defaults WhatsApp to the phone number with an option to enter a separate WhatsApp number. An optional plain-text order note is limited to 500 characters. Legacy API clients and historical orders may omit WhatsApp and notes. Provide an explicit review/confirmation of entered information.
 4. Display the active published business policies and require an **unchecked-by-default**, affirmative acceptance before placing an order; record the accepted immutable policy version and timestamp.
 5. **Only product value is paid on the website** via Bachs. Explain clearly before payment that delivery charges are excluded, quoted and collected separately by the owner **outside** the website.
 6. On order creation/payment, provide a unique order reference and a secure read-only receipt/order summary that can be printed or downloaded. Do not treat a publicly known order ID as authorization.

@@ -47,7 +47,8 @@ export type OrderRecord = Readonly<{
   deliveryPaymentStatus: DeliveryPaymentState;
   items: readonly OrderItemSnapshot[];
   productTotalKobo: number;
-  customer: Readonly<{ name: string; email: string; phone: string }>;
+  customer: Readonly<{ name: string; email: string; phone: string; whatsapp?: string | null }>;
+  orderNote?: string | null;
   deliveryAddress: Readonly<{ line1: string; line2: string | null; city: string; state: string; postalCode: string | null; country: string }>;
   acceptedPolicyVersionId: string;
   history: readonly OrderAuditEvent[];
@@ -61,7 +62,7 @@ export type OrderQuery = Readonly<{
   pageSize: number;
 }>;
 
-export type OrderListItem = Readonly<Pick<OrderRecord, "orderReference" | "createdAt" | "orderStatus" | "productPaymentStatus" | "fulfilmentStatus" | "deliveryPaymentStatus" | "productTotalKobo"> & { customer: Readonly<Pick<OrderRecord["customer"], "name" | "email">> }>;
+export type OrderListItem = Readonly<Pick<OrderRecord, "orderReference" | "createdAt" | "orderStatus" | "productPaymentStatus" | "fulfilmentStatus" | "deliveryPaymentStatus" | "productTotalKobo"> & { customer: Readonly<Pick<OrderRecord["customer"], "name" | "email"> & { whatsapp?: string | null }> }>;
 export type OrderPage = Readonly<{ data: readonly OrderListItem[]; total: number }>;
 export type GuestDetailsCorrection = Readonly<{
   customer: Readonly<{ name: string; email: string; phone: string }>;

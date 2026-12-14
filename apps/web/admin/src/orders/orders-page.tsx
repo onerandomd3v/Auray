@@ -17,6 +17,7 @@ import type { OrderListItem, OrderPage, OrderQuery, OrderState, ProductPaymentSt
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
 import { CircleDot, CreditCard, ListFilter, X } from "lucide-react";
+import { WhatsAppContact } from "./whatsapp-contact";
 
 const pageSize = 3;
 type ShellComponent = ComponentType<{ children: ReactNode }>;
@@ -134,7 +135,7 @@ function OrderMobileRow({ order }: { order: OrderListItem }) {
     <span className="min-w-0"><span className="block break-words text-small text-text">{order.customer.name}</span><span className="block break-all text-caption text-text-muted">{order.customer.email}</span></span>
     <span className="text-small text-text">{formatNaira(order.productTotalKobo)}</span>
     <span className="flex min-w-0 flex-wrap gap-1">{getOrderBadges(order).map((badge) => <Badge key={badge.label} tone={badgeTone(badge.value)}>{badge.label}: {statusLabel(badge.value)}</Badge>)}</span>
-    <Link aria-label={`View order ${order.orderReference}`} className="inline-flex min-h-11 items-center justify-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href={`/orders/${encodeURIComponent(order.orderReference)}`}>View order</Link>
+    <span className="flex items-center gap-1"><WhatsAppContact order={order} /><Link aria-label={`View order ${order.orderReference}`} className="inline-flex min-h-11 items-center justify-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href={`/orders/${encodeURIComponent(order.orderReference)}`}>View order</Link></span>
   </li>;
 }
 
@@ -144,6 +145,6 @@ function OrderRow({ order }: { order: OrderListItem }) {
     <td data-label="Customer" className="flex min-w-0 justify-between gap-3 py-1.5 before:eyebrow before:text-text-muted md:table-cell md:px-3 md:py-3 md:before:content-none"><span className="min-w-0 break-words text-right md:text-left">{order.customer.name}<span className="block break-all text-caption text-text-muted">{order.customer.email}</span></span></td>
     <td data-label="Product total" className="flex justify-between gap-3 py-1.5 before:eyebrow before:text-text-muted md:table-cell md:px-3 md:py-3 md:text-right md:before:content-none"><span className="text-right">{formatNaira(order.productTotalKobo)}</span></td>
     <td data-label="Statuses" className="flex flex-wrap justify-between gap-2 py-1.5 before:eyebrow before:text-text-muted md:table-cell md:px-3 md:py-3 md:before:content-none"><div className="flex min-w-0 flex-wrap justify-end gap-1 md:justify-start">{getOrderBadges(order).map((badge) => <Badge key={badge.label} tone={badgeTone(badge.value)}>{badge.label}: {statusLabel(badge.value)}</Badge>)}</div></td>
-    <td data-label="Details" className="flex justify-end py-1.5 text-right md:table-cell md:px-3 md:py-3"><Link className="inline-flex min-h-11 items-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href={`/orders/${encodeURIComponent(order.orderReference)}`}>View order</Link></td>
+    <td data-label="Details" className="flex justify-end py-1.5 text-right md:table-cell md:px-3 md:py-3"><WhatsAppContact order={order} /><Link className="inline-flex min-h-11 items-center px-2 text-caption underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text" href={`/orders/${encodeURIComponent(order.orderReference)}`}>View order</Link></td>
   </tr>;
 }

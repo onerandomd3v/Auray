@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const testRoot = resolve(appRoot, "test");
 const testFiles = readdirSync(testRoot)
-  .filter((file) => file.endsWith(".test.tsx"))
+  .filter((file) => file.endsWith(".test.ts") || file.endsWith(".test.tsx"))
   .sort()
   .map((file) => resolve(testRoot, file));
 

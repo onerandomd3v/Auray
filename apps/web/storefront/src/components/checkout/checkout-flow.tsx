@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { loadBag, type BagResult } from "../../app/(site)/cart/actions";
 import { placeOrderAction, resumePaymentAction } from "../../app/(site)/checkout/actions";
 import type { Policy } from "../../lib/api/types";
-import { EMPTY_DETAILS, validateDetails, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
+import { EMPTY_DETAILS, retryKeyAfterSameWhatsappChange, validateDetails, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
 import type { PlaceOrderResult } from "../../lib/checkout/place-order";
 import { useBag, useHydrated } from "../../lib/cart/store";
 import { Alert } from "../ui/alert";
@@ -83,8 +83,22 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   const bagBlocked = !bagView || bagView.hasUnavailable || bagView.productTotalKobo === null;
 
   const update = (field: DetailsField, value: string) => {
-    setDraft((d) => ({ ...d, [field]: value }));
-    if (errors[field]) setErrors((e) => ({ ...e, [field]: undefined }));
+    setDraft((d) => ({ ...d, [field]: value, ...(field === "phone" && d.sameWhatsappAsPhone ? { whatsapp: value } : {}) }));
+    if (errors[field] || (field === "phone" && draft.sameWhatsappAsPhone && errors.whatsapp)) {
+      setErrors((e) => ({ ...e, [field]: undefined, ...(field === "phone" && draft.sameWhatsappAsPhone ? { whatsapp: undefined } : {}) }));
+    }
+    setKey(null);
+  };
+
+  const changeSameWhatsapp = (same: boolean) => {
+    setKey((currentKey) => retryKeyAfterSameWhatsappChange(currentKey, draft, same));
+    setDraft((d) => ({ ...d, sameWhatsappAsPhone: same, whatsapp: same ? d.phone : d.whatsapp }));
+    setErrors((e) => ({ ...e, whatsapp: undefined, ...(!same ? { phone: undefined } : {}) }));
+  };
+
+  const changePhoneRegion = (phoneRegion: string) => {
+    setDraft((d) => ({ ...d, phoneRegion }));
+    setErrors((e) => ({ ...e, phone: undefined, whatsapp: undefined }));
     setKey(null);
   };
 
@@ -289,7 +303,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         ) : null}
 
         {pendingOrder ? null : step === "details" ? (
-          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSubmit={toReview} />
+          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSameWhatsappChange={changeSameWhatsapp} onPhoneRegionChange={changePhoneRegion} onSubmit={toReview} />
         ) : (
           <ReviewStep
             draft={draft}

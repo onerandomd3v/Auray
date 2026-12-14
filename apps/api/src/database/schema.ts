@@ -241,6 +241,8 @@ export const orders = pgTable(
     customerName: varchar("customer_name", { length: 240 }).notNull(),
     customerEmail: varchar("customer_email", { length: 320 }).notNull(),
     customerPhone: varchar("customer_phone", { length: 40 }).notNull(),
+    customerWhatsapp: varchar("customer_whatsapp", { length: 16 }),
+    customerOrderNote: varchar("customer_order_note", { length: 500 }),
     deliveryAddress: jsonb("delivery_address").$type<Record<string, string>>().notNull(),
     productTotalKobo: amount("product_total_kobo"),
     acceptedPolicyVersionId: uuid("accepted_policy_version_id").notNull().references(() => policyVersions.id, { onDelete: "restrict" }),
@@ -252,6 +254,7 @@ export const orders = pgTable(
   (table) => [
     check("orders_status_check", sql`${table.orderStatus} in ('pending_payment', 'paid', 'on_hold', 'cancelled', 'completed')`),
     check("orders_fulfilment_status_check", sql`${table.fulfilmentStatus} in ('unfulfilled', 'processing', 'dispatched', 'delivered', 'returned')`),
+    check("orders_customer_whatsapp_e164_check", sql`${table.customerWhatsapp} is null or ${table.customerWhatsapp} ~ '^\\+[1-9][0-9]{6,14}$'`),
     check("orders_product_total_nonnegative", sql`${table.productTotalKobo} >= 0`),
     index("orders_created_idx").on(table.createdAt),
     index("orders_status_created_idx").on(table.orderStatus, table.createdAt),

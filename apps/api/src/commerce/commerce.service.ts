@@ -10,6 +10,7 @@ import {
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { sql, type SQL } from "drizzle-orm";
+import { normalizePhoneNumber } from "@auray/phone-number";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
@@ -39,6 +40,9 @@ export interface GuestDetailsInput {
   name: string;
   email: string;
   phone: string;
+  whatsapp?: string;
+  phoneRegion?: string;
+  orderNote?: string | null;
   deliveryAddress: DeliveryAddressInput;
 }
 
@@ -228,11 +232,12 @@ export class CommerceService {
       const orderReference = `AUR-${randomUUID().replaceAll("-", "").toUpperCase()}`;
       const order = first(await this.query<{ id: string; createdAt: Date }>(tx,
         `insert into orders (checkout_attempt_id,order_reference,order_status,fulfilment_status,
-           customer_name,customer_email,customer_phone,delivery_address,product_total_kobo,
+           customer_name,customer_email,customer_phone,customer_whatsapp,customer_order_note,delivery_address,product_total_kobo,
            accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
-         values ($1,$2,'pending_payment','unfulfilled',$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
+         values ($1,$2,'pending_payment','unfulfilled',$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12)
          returning id,created_at as "createdAt"`, [
           inserted.id, orderReference, input.customer.name, input.customer.email, input.customer.phone,
+          input.customer.whatsapp ?? null, input.customer.orderNote ?? null,
           JSON.stringify(input.customer.deliveryAddress), total.toString(), acceptedPolicy.versionId,
           acceptedPolicy.content, acceptedPolicy.acceptedAt,
         ]));
@@ -554,8 +559,17 @@ function normalizeCart(input: readonly CartLineInput[] | undefined): CartLineInp
 function validateGuest(customer: GuestDetailsInput | undefined): void {
   if (!customer || typeof customer.name !== "string" || !customer.name.trim() || customer.name.length > 240 ||
     typeof customer.email !== "string" || customer.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
-    typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40) throw new BadRequestException();
+    typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40 ||
+    (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion) === null) ||
+    (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.includes("\u0000") || Array.from(customer.orderNote).length > 500))) throw new BadRequestException();
+  if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
+  if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion)!;
   normalizeAddress(customer.deliveryAddress);
+}
+
+export function normalizeWhatsappE164(value: string, explicitRegion?: string): string | null {
+  if (typeof value !== "string" || value.length > 40 || !/^[+0-9().\s-]+$/.test(value)) return null;
+  return normalizePhoneNumber(value, explicitRegion);
 }
 
 function normalizeAddress(input: DeliveryAddressInput | undefined): DeliveryAddressInput {

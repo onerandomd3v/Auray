@@ -5,7 +5,7 @@ import { createLiveApi } from "../src/lib/api/http";
 import { createMockApi, MOCK_PAYMENT_PATH, mockVariantId } from "./support/mock-api/api";
 import { mockProducts } from "./support/mock-api/catalogue";
 import type { StorefrontApi } from "../src/lib/api/types";
-import { fieldForPath, validateDetails } from "../src/lib/checkout/details";
+import { fieldForPath, retryKeyAfterSameWhatsappChange, validateDetails, type DetailsDraft } from "../src/lib/checkout/details";
 import { paymentState, pollDelayMs } from "../src/lib/checkout/payment-state";
 import { checkPayment, placeOrder, startPayment, type PlaceOrderInput } from "../src/lib/checkout/place-order";
 import { receiptHref } from "../src/lib/checkout/receipt-link";
@@ -16,7 +16,7 @@ const mock = () => createMockApi({ resolveImage: (key) => `/test-media/${key}.we
 const POLICY_ID = "00000000-0000-4000-8000-0000000000aa";
 const slug = "draped-headwrap-set";
 const line = { variantId: mockVariantId(mockProducts.findIndex((p) => p.slug === slug), 0), productSlug: slug, quantity: 2 };
-const details = (overrides: Record<string, string> = {}) => ({
+const details = (overrides: Record<string, unknown> = {}) => ({
   name: "Ada Obi",
   email: "ada@example.com",
   phone: "0803 123 4567",
@@ -56,6 +56,32 @@ test("guest details are validated, normalised and mapped back from API paths", (
   assert.equal(fieldForPath("customer.email"), "email");
   assert.equal(fieldForPath("policyAccepted"), "policy");
   assert.equal(fieldForPath("items[0].variantId"), null);
+});
+
+test("new checkout WhatsApp defaults to phone, supports alternate E.164 contact and bounds order notes", () => {
+  const same = validateDetails(details({ whatsapp: "", sameWhatsappAsPhone: true, orderNote: "  Please call first  " }));
+  assert.equal(same.details?.whatsapp, "+2348031234567");
+  assert.equal(same.details?.orderNote, "Please call first");
+  const alternate = validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "+1 (202) 555-0100" }));
+  assert.equal(alternate.details?.whatsapp, "+12025550100");
+  assert.match(validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "bad" })).errors.whatsapp ?? "", /valid phone number/);
+  const uk = validateDetails(details({ phoneRegion: "GB", sameWhatsappAsPhone: false, whatsapp: "020 7031 3000" }));
+  assert.equal(uk.details?.whatsapp, "+442070313000", "national formats use an explicit phone region, independent of delivery country");
+  assert.match(validateDetails(details({ phoneRegion: "GB", sameWhatsappAsPhone: false, whatsapp: "0803 123 4567" })).errors.whatsapp ?? "", /country code/);
+  assert.match(validateDetails(details({ phone: "12345", sameWhatsappAsPhone: true })).errors.phone ?? "", /valid phone number/);
+  assert.equal(validateDetails(details({ phone: "12345", sameWhatsappAsPhone: true })).errors.whatsapp, undefined, "same-as-phone errors are attached to the visible phone input");
+  assert.match(validateDetails(details({ orderNote: "x".repeat(501) })).errors.orderNote ?? "", /500 characters/);
+  assert.equal(validateDetails(details({ orderNote: "😀".repeat(500) })).details?.orderNote, "😀".repeat(500), "the note limit counts Unicode code points");
+  assert.match(validateDetails(details({ orderNote: "😀".repeat(501) })).errors.orderNote ?? "", /500 characters/);
+});
+
+test("a retryable failed checkout reuses its key unchanged, then drops it when WhatsApp changes", () => {
+  const draft = { ...details(), sameWhatsappAsPhone: true, whatsapp: "0803 123 4567", phoneRegion: "NG" } as DetailsDraft;
+  const retryKey = "retryable-checkout-key";
+  assert.equal(retryKeyAfterSameWhatsappChange(retryKey, draft, false), retryKey, "unchecking without changing the effective number keeps the retry key");
+  const changed = { ...draft, sameWhatsappAsPhone: false, whatsapp: "+1 (202) 555-0100" };
+  assert.equal(retryKeyAfterSameWhatsappChange(retryKey, changed, false), retryKey, "an unchanged failed request remains safely retryable");
+  assert.equal(retryKeyAfterSameWhatsappChange(retryKey, changed, true), null, "changing back to the phone number after a retryable failure starts a new idempotency attempt");
 });
 
 test("email validation preserves the format rules at and below the length limit", () => {

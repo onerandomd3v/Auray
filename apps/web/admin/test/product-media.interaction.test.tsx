@@ -420,7 +420,7 @@ test("gallery polling does not overlap slow reads and upload completion upserts 
   try {
     renderMedia(adapter);
     await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
-    assert.ok(poll);
+    await testing.waitFor(() => assert.ok(poll));
     await testing.act(async () => { poll?.(); await Promise.resolve(); });
     await testing.act(async () => { poll?.(); await Promise.resolve(); });
     assert.equal(listCalls, 2, "a slow background read is not continually superseded by interval ticks");
@@ -462,6 +462,7 @@ test("a background refresh cannot leave a failed-upload foreground reload stuck"
   try {
     renderMedia(adapter);
     await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
+    await testing.waitFor(() => assert.ok(poll));
     await testing.act(async () => { poll?.(); await Promise.resolve(); });
     testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
     testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "Retry garment" } });

@@ -39,6 +39,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
           <p className="text-small text-text">{draft.name}</p>
           <p className="text-small text-text">{draft.email}</p>
           <p className="text-small text-text">{draft.phone}</p>
+          <p className="text-small text-text">WhatsApp: {draft.whatsapp || draft.phone}</p>
         </div>
         <div className="flex flex-col gap-2">
           <h3 className="text-caption text-text-muted">Deliver to</h3>
@@ -54,6 +55,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
           Edit details
         </button>
       </section>
+      {draft.orderNote.trim() && <section aria-labelledby="review-order-note"><h2 id="review-order-note" className="font-display text-title text-text">Order note</h2><p className="whitespace-pre-wrap break-words text-small text-text">{draft.orderNote}</p></section>}
 
       <section aria-labelledby="policy-title" className="flex flex-col gap-5">
         <div className="flex items-baseline justify-between gap-4">

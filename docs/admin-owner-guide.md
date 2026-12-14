@@ -23,6 +23,7 @@ This guide describes the owner screens available on the current reviewed applica
 
 - Use **Orders** to search/filter the order list and open an order reference for its saved order snapshot.
 - Treat payment and fulfilment as separate statuses. The API owns both; do not infer payment from delivery status or a customer message.
+- New checkout records include a WhatsApp number and may include an order note. Historical orders may not have either field. Use **Contact via WhatsApp** to open a prefilled message for review; you must choose whether to send it in WhatsApp. Auray does not send WhatsApp messages automatically.
 - The current owner order contract does not expose guest contact correction. If the contact information needs correction, use the approved customer support process and do not expect the admin page to change it.
 
 ### Business settings

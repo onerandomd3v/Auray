@@ -15,6 +15,7 @@ import type { GuestDetailsCorrection, OrderRecord } from "./types";
 import type { OrdersAdapter } from "./adapter";
 import { orderApiErrorMessage } from "./errors";
 import { FulfilmentPanel } from "./fulfilment-panel";
+import { WhatsAppContact } from "./whatsapp-contact";
 
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type FormValues = { name: string; email: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; reasonCode: string };
@@ -169,9 +170,10 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
       </section>
 
       <section aria-labelledby="guest-heading" className="mb-8 grid min-w-0 gap-5 border-y border-border py-6 md:grid-cols-2">
-        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={displayedOrder.customer.name} /><Info label="Email" value={displayedOrder.customer.email} /><Info label="Phone" value={displayedOrder.customer.phone} /></dl></div>
+        <div className="min-w-0"><h2 id="guest-heading" className="mb-3 font-display text-title font-normal">Guest details</h2><dl className="grid min-w-0 gap-3 text-small"><Info label="Name" value={displayedOrder.customer.name} /><Info label="Email" value={displayedOrder.customer.email} /><Info label="Phone" value={displayedOrder.customer.phone} /><Info label="WhatsApp" value={displayedOrder.customer.whatsapp || "Not provided"} /></dl>{!summaryRefreshError && <WhatsAppContact order={displayedOrder} detail />}</div>
         <div className="min-w-0"><h2 className="mb-3 font-display text-title font-normal">Delivery address</h2><address className="break-words text-small not-italic">{displayedOrder.deliveryAddress.line1}{displayedOrder.deliveryAddress.line2 && <><br />{displayedOrder.deliveryAddress.line2}</>}<br />{displayedOrder.deliveryAddress.city}, {displayedOrder.deliveryAddress.state}{displayedOrder.deliveryAddress.postalCode && <> {displayedOrder.deliveryAddress.postalCode}</>}<br />{displayedOrder.deliveryAddress.country}</address></div>
       </section>
+      <section aria-labelledby="order-note-heading" className="mb-8"><h2 id="order-note-heading" className="mb-3 font-display text-title font-normal">Order note</h2><p className="whitespace-pre-wrap break-words text-small">{displayedOrder.orderNote || "No order note was provided."}</p></section>
 
       <section aria-labelledby="history-heading" className="mb-8">
         <h2 id="history-heading" className="mb-3 font-display text-title font-normal">Order history</h2>
@@ -202,6 +204,7 @@ export function OrderDetailPage({ reference, adapter: providedAdapter, Shell = A
 }
 
 function Info({ label, value }: { label: string; value: string }) { return <div className="grid min-w-0 gap-0.5"><dt className="text-caption text-text-muted">{label}</dt><dd className="m-0 break-words">{value}</dd></div>; }
+
 
 function emptyValues(): FormValues { return { name: "", email: "", phone: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG", reasonCode: "" }; }
 
