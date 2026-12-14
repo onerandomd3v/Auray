@@ -84,6 +84,8 @@ test("admin BFF allows only the fixed auth, catalogue, orders, settings, and pol
   assert.equal(isAllowedAdminApiPath("/v1/admin/policies/history?beforeVersion=8"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/catalog/products?url=https://attacker.test"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=2&pageSize=10&q=ARY&orderStatus=confirmed&productPaymentStatus=paid"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders/fulfilment-queue?status=processing&page=2&pageSize=20"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/orders/fulfilment-queue?status=on_hold"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/orders?page=0"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/orders?customerPhone=%2B2348012345678"), false);
   assert.equal(isAllowedAdminApiPath("https://attacker.test/v1/admin/auth/session"), false);

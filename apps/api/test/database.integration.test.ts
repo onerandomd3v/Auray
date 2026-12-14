@@ -453,6 +453,129 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     }
   });
 
+  await context.test("fulfilment queue executes its projection, mapping and counts against PostgreSQL", async () => {
+    const suffix = randomUUID();
+    const emptyQueue = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 20 });
+    assert.deepEqual(emptyQueue, {
+      data: [], total: 0,
+      counts: { unfulfilled: 0, processing: 0, dispatched: 0, delivered: 0, returned: 0 },
+    });
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await client.query("insert into admin_users(id,email,password_hash) values(1,$1,'integration-test-password-hash')", [`${suffix}@queue-admin.example.test`]);
+      const policyId = (await client.query<{ id: string }>("insert into policy_versions(version_number,content,content_sha256) values($1,'queue policy',$2) returning id", [Math.floor(Date.now() / 1000), createHash("sha256").update(suffix).digest("hex")])).rows[0]!.id;
+      const categoryId = (await client.query<{ id: string }>("insert into product_categories(slug,name) values($1,'Queue integration') returning id", [`queue-${suffix}`])).rows[0]!.id;
+      const productId = (await client.query<{ id: string }>("insert into products(category_id,slug,name) values($1,$2,'Queue item') returning id", [categoryId, `queue-${suffix}`])).rows[0]!.id;
+      const variantId = (await client.query<{ id: string }>("insert into product_variants(product_id,sku,size,color,price_kobo) values($1,$2,'M','Black',1200) returning id", [productId, `Q-${suffix.slice(0, 12)}`])).rows[0]!.id;
+      const createOrder = async (label: string, orderStatus: string, fulfilmentStatus: string, paymentStatus: string, date: string, whatsapp: string | null = null) => {
+        const checkoutId = (await client.query<{ id: string }>("insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'ordered',$2,1200) returning id", [`queue:${suffix}:${label}`, policyId])).rows[0]!.id;
+        const reference = `FQ-${suffix.slice(0, 8).toUpperCase()}-${label.toUpperCase()}`;
+        const id = (await client.query<{ id: string }>(`insert into orders(checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,customer_phone,customer_whatsapp,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at,created_at)
+          values($1,$2,$3,$4,$5,$6,'+2348012345678',$7,$8::jsonb,1200,$9,'Accepted queue policy',clock_timestamp(),$10::timestamptz) returning id`,
+        [checkoutId, reference, orderStatus, fulfilmentStatus, `Customer ${label}`, `${label}@buyer.example.test`, whatsapp, JSON.stringify({ line1: "Private address", city: "Lagos", state: "Lagos", country: "NG" }), policyId, date])).rows[0]!.id;
+        const attemptId = paymentStatus === "succeeded"
+          ? (await client.query<{ id: string }>(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_amount_paid,provider_currency,provider_amount_unit,conversion_basis,provider_reference,provider_session_id,confirmed_at)
+              values($1,$2,'bachs','succeeded',1200,'12.00','12.00','NGN','decimal_ngn','{}'::jsonb,$3,$4,clock_timestamp()) returning id`, [id, `queue:${suffix}:${label}:attempt`, `ref-${label}`, `session-${label}`])).rows[0]!.id
+          : (await client.query<{ id: string }>(`insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,provider_amount,provider_currency,provider_amount_unit,conversion_basis)
+              values($1,$2,'bachs',$3,1200,'12.00','NGN','decimal_ngn','{}'::jsonb) returning id`, [id, `queue:${suffix}:${label}:attempt`, paymentStatus])).rows[0]!.id;
+        return { id, reference, attemptId };
+      };
+      const older = await createOrder("older", "paid", "unfulfilled", "succeeded", "2026-11-01T00:00:00.000Z", "+2348012345001");
+      await createOrder("middle", "paid", "unfulfilled", "succeeded", "2026-11-02T00:00:00.000Z");
+      const newest = await createOrder("newest", "paid", "unfulfilled", "succeeded", "2026-11-03T00:00:00.000Z", "+2348012345002");
+      const processing = await createOrder("processing", "paid", "unfulfilled", "succeeded", "2026-11-04T00:00:00.000Z");
+      const dispatched = await createOrder("dispatched", "paid", "unfulfilled", "succeeded", "2026-11-05T00:00:00.000Z");
+      const delivered = await createOrder("delivered", "paid", "unfulfilled", "succeeded", "2026-11-06T00:00:00.000Z");
+      const returned = await createOrder("returned", "paid", "unfulfilled", "succeeded", "2026-11-07T00:00:00.000Z");
+      const partial = await createOrder("partial", "paid", "unfulfilled", "succeeded", "2026-11-08T00:00:00.000Z");
+      const refundPending = await createOrder("refund-pending", "paid", "unfulfilled", "succeeded", "2026-11-09T00:00:00.000Z");
+      const unpaid = await createOrder("unpaid", "pending_payment", "unfulfilled", "pending", "2026-11-10T00:00:00.000Z");
+      const failed = await createOrder("failed", "paid", "unfulfilled", "failed", "2026-11-11T00:00:00.000Z");
+      const disputed = await createOrder("disputed", "paid", "unfulfilled", "disputed", "2026-11-12T00:00:00.000Z");
+      const underpaid = await createOrder("underpaid", "paid", "unfulfilled", "underpaid", "2026-11-13T00:00:00.000Z");
+      const paymentHeld = await createOrder("payment-held", "paid", "unfulfilled", "on_hold", "2026-11-14T00:00:00.000Z");
+      const orderHeld = await createOrder("order-held", "on_hold", "unfulfilled", "succeeded", "2026-11-15T00:00:00.000Z");
+      const outboundRefund = await createOrder("outbound-refund", "paid", "unfulfilled", "succeeded", "2026-11-16T00:00:00.000Z");
+
+      await client.query("insert into order_items(order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,unit_price_kobo,quantity,line_total_kobo) values($1,$2,$3,'Queue snapshot','QUEUE-1','M','Black',400,3,1200)", [newest.id, productId, variantId]);
+      await client.query("insert into delivery_payment_events(order_id,status,recorded_by) values($1,'paid',1)", [newest.id]);
+      const transactionClient = {
+        query: async (sql: string, values?: unknown[]) => {
+          if (sql === "begin") return client.query("savepoint fulfilment_queue_guard");
+          if (sql === "commit") return client.query("release savepoint fulfilment_queue_guard");
+          if (sql === "rollback") {
+            await client.query("rollback to savepoint fulfilment_queue_guard");
+            return client.query("release savepoint fulfilment_queue_guard");
+          }
+          return client.query(sql, values);
+        },
+        release: () => undefined,
+      };
+      const testPool = {
+        connect: async () => transactionClient,
+        query: (sql: string, values?: unknown[]) => client.query(sql, values),
+      } as unknown as Pool;
+      const fulfilment = new FulfilmentService(testPool);
+      await fulfilment.transition(processing.reference, "processing", 1);
+      await fulfilment.transition(dispatched.reference, "processing", 1);
+      await fulfilment.transition(dispatched.reference, "dispatched", 1);
+      for (const order of [delivered, returned, partial, refundPending]) {
+        for (const stage of ["processing", "dispatched", "delivered"] as const) await fulfilment.transition(order.reference, stage, 1);
+      }
+      await client.query("insert into refund_requests(payment_attempt_id,idempotency_key,amount_kobo,status,requested_by) values($1,$2,1200,'succeeded',1),($3,$4,300,'succeeded',1),($5,$6,300,'pending',1),($7,$8,300,'requested',1)",
+        [returned.attemptId, `queue:${suffix}:returned-refund`, partial.attemptId, `queue:${suffix}:partial-refund`, refundPending.attemptId, `queue:${suffix}:pending-refund`, outboundRefund.attemptId, `queue:${suffix}:outbound-refund`]);
+      await fulfilment.transition(returned.reference, "returned", 1);
+      for (const order of [unpaid, failed, disputed, underpaid, paymentHeld, orderHeld, outboundRefund]) {
+        await assert.rejects(fulfilment.transition(order.reference, "processing", 1), undefined, `${order.reference} is rejected by the existing fulfilment guards`);
+      }
+
+      let executedSql = "";
+      let executedValues: unknown[] = [];
+      const observedPool = {
+        ...testPool,
+        query: (sql: string, values: unknown[]) => {
+          executedSql = sql;
+          executedValues = values;
+          return client.query(sql, values);
+        },
+      } as unknown as Pool;
+      const service = new AdminOrdersService(observedPool);
+      const returnedPage = await service.fulfilmentQueue({ status: "returned", page: 1, pageSize: 10 });
+      assert.equal(returnedPage.total, 1);
+      assert.equal(returnedPage.data[0]?.productPaymentStatus, "refunded");
+      assert.deepEqual(returnedPage.counts, { unfulfilled: 3, processing: 1, dispatched: 1, delivered: 3, returned: 1 });
+      const first = await service.fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 1 });
+      const second = await service.fulfilmentQueue({ status: "unfulfilled", page: 2, pageSize: 1 });
+      assert.equal(first.total, 3);
+      assert.equal(first.data[0]?.orderReference, newest.reference);
+      assert.equal(second.data[0]?.orderReference, "FQ-" + suffix.slice(0, 8).toUpperCase() + "-MIDDLE");
+      assert.equal(first.data[0]?.createdAt, "2026-11-03T00:00:00.000Z");
+      assert.equal(first.data[0]?.itemCount, 3);
+      assert.equal(first.data[0]?.locality, "Lagos, Lagos, NG");
+      assert.equal(first.data[0]?.deliveryPaymentStatus, "paid");
+      assert.equal(first.data[0]?.customer.whatsapp, "+2348012345002");
+      assert.equal(first.data[0]?.productPaymentStatus, "paid");
+      assert.equal(first.data[0]?.productTotalKobo, 1200);
+      const emptyPage = await service.fulfilmentQueue({ status: "unfulfilled", page: 10, pageSize: 1 });
+      assert.deepEqual(emptyPage.data, []);
+      assert.equal(emptyPage.total, 3);
+      assert.doesNotMatch(JSON.stringify(first.data[0]), /Private address/);
+      const statuses = ["unfulfilled", "processing", "dispatched", "delivered", "returned"] as const;
+      const stages = [];
+      for (const status of statuses) stages.push(await service.fulfilmentQueue({ status, page: 1, pageSize: 20 }));
+      for (const result of stages) assert.ok(result.data.every(order => ![unpaid.reference, failed.reference, disputed.reference, underpaid.reference, paymentHeld.reference, orderHeld.reference, outboundRefund.reference].includes(order.orderReference)));
+      await fulfilment.transition(older.reference, "processing", 1);
+      assert.equal((await service.fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 20 })).total, 2,
+        "the queue count moves with the same state change accepted by the existing fulfilment service");
+      const plan = await client.query(`explain (analyze,buffers,format json) ${executedSql}`, executedValues);
+      assert.ok(Array.isArray(plan.rows[0]?.["QUERY PLAN"]), "PostgreSQL executes the bounded eligibility/count query plan on representative fixture rows");
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );

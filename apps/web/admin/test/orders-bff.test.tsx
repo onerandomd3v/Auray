@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomBytes } from "node:crypto";
 import { adminCookieNames } from "../src/server/admin-bff";
 import { isAllowedAdminApiPath } from "../src/server/admin-bff";
-import { getOrderRoute, listOrdersRoute } from "../src/server/order-routes";
+import { fulfilmentQueueRoute, getOrderRoute, listOrdersRoute } from "../src/server/order-routes";
 
 const token = () => randomBytes(32).toString("base64url");
 const apiKey = token();
@@ -34,6 +34,32 @@ test("orders BFF lists through the authenticated owner session and forwards only
   assert.equal(upstreamHeaders?.has("x-auray-bff-key"), true);
   assert.equal((await result.json() as { data: { total: number } }).data.total, 0);
   assert.equal(result.headers.get("cache-control"), "no-store");
+});
+
+test("fulfilment queue BFF forwards only bounded lifecycle filters through the owner session", async () => {
+  let upstreamUrl: URL | undefined;
+  const result = await fulfilmentQueueRoute(request("/api/admin/orders/fulfilment-queue?status=processing&page=2&pageSize=20"), {
+    env,
+    fetcher: async (input) => { upstreamUrl = new URL(String(input)); return response({ data: { data: [], total: 0, counts: { processing: 0 } } }); },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(upstreamUrl?.pathname, "/v1/admin/orders/fulfilment-queue");
+  assert.equal(upstreamUrl?.searchParams.get("status"), "processing");
+  assert.equal(upstreamUrl?.searchParams.get("pageSize"), "20");
+  assert.equal((await result.json() as { data: { total: number } }).data.total, 0);
+});
+
+test("fulfilment queue BFF omits the query separator when no filters are supplied", async () => {
+  let upstreamUrl = "";
+  const result = await fulfilmentQueueRoute(request("/api/admin/orders/fulfilment-queue"), {
+    env,
+    fetcher: async (input) => {
+      upstreamUrl = String(input);
+      return response({ data: { data: [], total: 0, counts: { unfulfilled: 0 } } });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(upstreamUrl, "https://api.example.test/v1/admin/orders/fulfilment-queue");
 });
 
 test("orders BFF rejects unknown, duplicate, and unsafe references before upstream calls", async () => {

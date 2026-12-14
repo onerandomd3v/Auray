@@ -27,6 +27,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/settings\/business$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/(?:fulfilment(?:\/history)?|delivery-quotes(?:\/[0-9a-f-]{36}\/status)?|delivery-payment-events)$/i,
   /^\/v1\/admin\/orders$/i,
+  /^\/v1\/admin\/orders\/fulfilment-queue$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
@@ -58,6 +59,8 @@ export function isAllowedAdminApiPath(path: string): boolean {
     ? new Set(["limit", "cursor", "q", "categoryId", "status"])
     : pathname === "/v1/admin/policies/history"
       ? new Set(["beforeVersion"])
+      : pathname === "/v1/admin/orders/fulfilment-queue"
+        ? new Set(["status", "page", "pageSize"])
       : pathname === "/v1/admin/orders"
         ? new Set(["page", "pageSize", "q", "orderStatus", "productPaymentStatus"])
       : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
@@ -75,6 +78,12 @@ export function isAllowedAdminApiPath(path: string): boolean {
       (q === null || q.length <= 120 && !q.includes("\0")) &&
       (orderStatus === null || ["pending", "confirmed", "completed", "on_hold", "cancelled"].includes(orderStatus)) &&
       (paymentStatus === null || ["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"].includes(paymentStatus));
+  }
+  if (pathname === "/v1/admin/orders/fulfilment-queue") {
+    const page = params.get("page"); const pageSize = params.get("pageSize"); const status = params.get("status");
+    return (page === null || /^[1-9]\d{0,6}$/.test(page) && Number(page) <= 1_000_000) &&
+      (pageSize === null || /^[1-9]\d{0,2}$/.test(pageSize) && Number(pageSize) <= 100) &&
+      (status === null || ["unfulfilled", "processing", "dispatched", "delivered", "returned"].includes(status));
   }
   if (pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)) {
     const cursor = params.get("cursor");
