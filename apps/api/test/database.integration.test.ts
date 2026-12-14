@@ -23,6 +23,7 @@ import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
 import { OperationsAnalyticsService } from "../src/analytics/queries/operations-analytics.service.js";
 import { CustomersService } from "../src/customers/customers.service.js";
 import { lockCustomerIdentityContacts, normalizeCustomerIdentity } from "../src/customers/customer-identity.js";
+import { financialFactsSql, type FinancialFactRow } from "../src/reporting/financial-facts.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -3576,8 +3577,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const financialFixture = await makeFixture(`customer-financial-${randomUUID().slice(0, 8)}`, [12]);
         const financialIdentity = { name:"Financial Evidence Guest",email:`financial-${randomUUID()}@example.invalid`,phone:"+12025550333",deliveryAddress:customer.deliveryAddress };
         const financeOrders = new Map<string,{reference:string;id:string;paymentId:string;chargeId:string}>();
-        const makeFinancialOrder = async (key:string) => {
-          const created = await commerce.checkout(`customer-financial-${key}-${randomUUID()}`, { ...payload, items:[{variantId:financialFixture.variantIds[0]!,quantity:1}],customer:financialIdentity });
+        const makeFinancialOrder = async (key:string, options: { reconciliation?: "valid" | "missing" | "mismatched"; confirmedAt?: string; separateCustomer?: boolean } = {}) => {
+          const customerIdentity = options.separateCustomer ? {
+            ...financialIdentity,
+            email:`financial-${randomUUID()}@example.invalid`,
+            phone:`+1202${randomUUID().replaceAll("-", "").slice(0, 7)}`,
+          } : financialIdentity;
+          const created = await commerce.checkout(`customer-financial-${key}-${randomUUID()}`, { ...payload, items:[{variantId:financialFixture.variantIds[0]!,quantity:1}],customer:customerIdentity });
           if (created.replay) assert.fail("financial fixture order must be new");
           const reference = String(created.data.orderReference);
           const order = (await pool.query<{id:string}>("select id from orders where order_reference=$1", [reference])).rows[0]!;
@@ -3587,39 +3593,55 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             `update payment_attempts set provider='bachs',status='succeeded',amount_kobo=2500,order_currency='NGN',provider_amount='25.00',
                provider_amount_paid='25.00',provider_currency='NGN',provider_amount_unit='decimal_major',provider_fee_amount='0.00',
                provider_fee_currency='NGN',provider_fee_paid_by='merchant',provider_merchant_bears_cost=true,provider_payment_method='card',
-               provider_is_refundable=true,provider_reference=$2,provider_session_id=$3,confirmed_at=now() where id=$1`,
-            [attempt.id,chargeId,sessionId]);
+               provider_is_refundable=true,provider_reference=$2,provider_session_id=$3,confirmed_at=$4::timestamptz where id=$1`,
+            [attempt.id,chargeId,sessionId,options.confirmedAt ?? new Date().toISOString()]);
           await pool.query("update orders set order_status='paid' where id=$1", [order.id]);
-          await pool.query(
-            `insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details)
-             values($1,'provider_reconciled_success','created','succeeded',$2::jsonb)`,
-            [attempt.id,JSON.stringify({checkoutId:sessionId,chargeId,baseAmount:"25.00",amountPaid:"25.00",feeAmount:"0.00",feeCurrency:"NGN",currency:"NGN",confirmedBy:"test reconciliation"})]);
+          if (options.reconciliation !== "missing") {
+            const details = {checkoutId:sessionId,chargeId,baseAmount:options.reconciliation === "mismatched" ? "24.99" : "25.00",amountPaid:"25.00",feeAmount:"0.00",feeCurrency:"NGN",currency:"NGN",confirmedBy:"test reconciliation"};
+            await pool.query(
+              `insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details)
+               values($1,'provider_reconciled_success','created','succeeded',$2::jsonb)`, [attempt.id,JSON.stringify(details)]);
+          }
           const item = { reference,id:order.id,paymentId:attempt.id,chargeId };
           financeOrders.set(key,item); return item;
         };
-        const addRefund = async (key:string, amountKobo:number, refundedAmount:string, status:"succeeded"|"pending"="succeeded", capture?:{paymentId:string;chargeId:string}) => {
-          const order = financeOrders.get(key)!; const requestId = randomUUID(); const targetCapture = capture ?? order;
+        const addRefund = async (
+          key:string, amountKobo:number, refundedAmount:string,
+          options: { requestStatus?: "succeeded"|"pending"|"ambiguous"|"failed"; attemptStatus?: "succeeded"|"failed"|"ambiguous"; evidence?: "valid"|"missing"|"mismatched"|"duplicate"; confirmedAt?: string; capture?:{paymentId:string;chargeId:string} } = {},
+        ) => {
+          const order = financeOrders.get(key)!; const requestId = randomUUID(); const targetCapture = options.capture ?? order;
           await pool.query(
             `insert into refund_requests(id,payment_attempt_id,idempotency_key,amount_kobo,currency,status,requested_by)
              values($1,$2,$3,$4,'NGN',$5,$6)`,
-            [requestId,targetCapture.paymentId,`finance-refund-${randomUUID()}`,amountKobo,status,adminId]);
-          if (status === "pending") return;
+            [requestId,targetCapture.paymentId,`finance-refund-${randomUUID()}`,amountKobo,options.requestStatus ?? "succeeded",adminId]);
+          if ((options.requestStatus ?? "succeeded") !== "succeeded") return;
           const attemptId = randomUUID(); const refundReference = `finance-ref-${randomUUID()}`; const providerRefundId = `finance-refund-id-${randomUUID()}`;
           const requestedAmount = `${Math.floor(amountKobo/100)}.${String(amountKobo%100).padStart(2,"0")}`;
           await pool.query(
             `insert into refund_attempts(id,refund_request_id,provider,provider_reference,provider_refund_id,provider_charge_id,
                requested_amount,refunded_amount,status,provider_amount,provider_currency,confirmed_at)
-             values($1,$2,'bachs',$3,$4,$5,$6,$7,'succeeded',$6,'NGN',now())`,
-            [attemptId,requestId,refundReference,providerRefundId,targetCapture.chargeId,requestedAmount,refundedAmount]);
+             values($1,$2,'bachs',$3,$4,$5,$6,$7,$8,$6,'NGN',$9::timestamptz)`,
+            [attemptId,requestId,refundReference,providerRefundId,targetCapture.chargeId,requestedAmount,refundedAmount,
+              options.attemptStatus ?? "succeeded",(options.attemptStatus ?? "succeeded") === "succeeded" ? options.confirmedAt ?? new Date().toISOString() : null]);
+          if ((options.attemptStatus ?? "succeeded") !== "succeeded" || options.evidence === "missing") return;
+          const eventDetails = {
+            providerRefundId,chargeId:targetCapture.chargeId,reference:refundReference,requestedAmount,
+            refundedAmount:options.evidence === "mismatched" ? "0.01" : refundedAmount,currency:"NGN",
+          };
           await pool.query(
             `insert into refund_events(refund_request_id,refund_attempt_id,event_type,status,details)
              values($1,$2,'provider.refund_succeeded','succeeded',$3::jsonb)`,
-            [requestId,attemptId,JSON.stringify({providerRefundId,chargeId:targetCapture.chargeId,reference:refundReference,requestedAmount,refundedAmount,currency:"NGN"})]);
+            [requestId,attemptId,JSON.stringify(eventDetails)]);
+          if (options.evidence === "duplicate") {
+            await pool.query(
+              `insert into refund_events(refund_request_id,refund_attempt_id,event_type,status,details)
+               values($1,$2,'provider.refund_succeeded','succeeded',$3::jsonb)`, [requestId,attemptId,JSON.stringify(eventDetails)]);
+          }
         };
-        await makeFinancialOrder("paid");
-        await makeFinancialOrder("partial"); await addRefund("partial",1000,"9.00");
-        await makeFinancialOrder("full"); await addRefund("full",2500,"25.00");
-        await makeFinancialOrder("pending-refund"); await addRefund("pending-refund",500,"0.00","pending");
+        await makeFinancialOrder("paid", {confirmedAt:"2026-11-15T00:00:00.000Z"});
+        await makeFinancialOrder("partial"); await addRefund("partial",1000,"9.00",{confirmedAt:"2026-11-20T00:00:00.000Z"});
+        await makeFinancialOrder("full"); await addRefund("full",2500,"25.00",{confirmedAt:"2026-11-21T00:00:00.000Z"});
+        await makeFinancialOrder("pending-refund"); await addRefund("pending-refund",500,"0.00",{requestStatus:"pending"});
         const disputed = await makeFinancialOrder("disputed");
         await pool.query("update payment_attempts set status='disputed' where id=$1", [disputed.paymentId]);
         await pool.query("update orders set order_status='on_hold' where id=$1", [disputed.id]);
@@ -3644,13 +3666,49 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await pool.query(
           "insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details) values($1,'provider.dispute_opened','created','disputed','{}')",
           [excludedCapture.id]);
-        await addRefund("mixed",500,"5.00","succeeded",{paymentId:excludedCapture.id,chargeId:excludedCapture.chargeId});
+        await addRefund("mixed",500,"5.00",{capture:{paymentId:excludedCapture.id,chargeId:excludedCapture.chargeId}});
+
+        await makeFinancialOrder("duplicate-reconciliation", {separateCustomer:true});
+        const duplicateCapture=financeOrders.get("duplicate-reconciliation")!;
+        const reconciliationDetails={checkoutId:(await pool.query<{sessionId:string}>("select provider_session_id as \"sessionId\" from payment_attempts where id=$1",[duplicateCapture.paymentId])).rows[0]!.sessionId,
+          chargeId:duplicateCapture.chargeId,baseAmount:"25.00",amountPaid:"25.00",feeAmount:"0.00",feeCurrency:"NGN",currency:"NGN",confirmedBy:"duplicate reconciliation fixture"};
+        await pool.query(
+          `insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details)
+           values($1,'provider_reconciled_success','created','succeeded',$2::jsonb)`,[duplicateCapture.paymentId,JSON.stringify(reconciliationDetails)]);
+        await makeFinancialOrder("missing-reconciliation",{reconciliation:"missing",separateCustomer:true});
+        await makeFinancialOrder("mismatched-reconciliation",{reconciliation:"mismatched",separateCustomer:true});
+        await makeFinancialOrder("failed-refund",{separateCustomer:true}); await addRefund("failed-refund",500,"0.00",{requestStatus:"failed"});
+        await makeFinancialOrder("ambiguous-refund",{separateCustomer:true}); await addRefund("ambiguous-refund",500,"0.00",{requestStatus:"ambiguous"});
+        await makeFinancialOrder("failed-refund-attempt",{separateCustomer:true}); await addRefund("failed-refund-attempt",500,"0.00",{attemptStatus:"failed"});
+        await makeFinancialOrder("missing-refund-evidence",{separateCustomer:true}); await addRefund("missing-refund-evidence",500,"5.00",{evidence:"missing"});
+        await makeFinancialOrder("mismatched-refund-evidence",{separateCustomer:true}); await addRefund("mismatched-refund-evidence",500,"5.00",{evidence:"mismatched"});
+        await makeFinancialOrder("duplicate-refund-evidence",{separateCustomer:true}); await addRefund("duplicate-refund-evidence",1000,"9.00",{evidence:"duplicate"});
+
+        const factOrderIds=[...financeOrders.values()].map((order)=>order.id);
+        const financialFacts=await pool.query<FinancialFactRow>(
+          `select * from (${financialFactsSql}) facts where facts."orderId"=any($1::uuid[]) order by facts."factType",facts."orderId",facts."refundAttemptId"`,
+          [factOrderIds],
+        );
+        const captureFacts=financialFacts.rows.filter((fact)=>fact.factType==="capture");
+        const refundFacts=financialFacts.rows.filter((fact)=>fact.factType==="confirmed_refund");
+        assert.equal(captureFacts.length,11,"each eligible payment attempt emits exactly one capture fact, including when reconciliation evidence is duplicated");
+        assert.equal(refundFacts.length,3,"only evidence-backed successful refund attempts emit refund facts, once each");
+        assert.equal(captureFacts.some((fact)=>fact.orderId===financeOrders.get("missing-reconciliation")!.id),false,"a missing reconciliation event excludes the capture");
+        assert.equal(captureFacts.some((fact)=>fact.orderId===financeOrders.get("mismatched-reconciliation")!.id),false,"mismatched reconciliation details exclude the capture");
+        assert.equal(refundFacts.some((fact)=>fact.orderId===financeOrders.get("missing-refund-evidence")!.id),false,"a successful refund attempt without event evidence is excluded");
+        assert.equal(refundFacts.some((fact)=>fact.orderId===financeOrders.get("mismatched-refund-evidence")!.id),false,"mismatched refund event details are excluded");
+        const paidCaptureFact=captureFacts.find((fact)=>fact.orderId===financeOrders.get("paid")!.id)!;
+        assert.equal(paidCaptureFact.capturedPrincipalKobo,"2500");
+        assert.equal(paidCaptureFact.capturedAt?.toISOString(),"2026-11-15T00:00:00.000Z");
+        const fullRefundFact=refundFacts.find((fact)=>fact.orderId===financeOrders.get("full")!.id)!;
+        assert.equal(fullRefundFact.refundedAmountKobo,"2500");
+        assert.equal(fullRefundFact.refundConfirmedAt?.toISOString(),"2026-11-21T00:00:00.000Z");
 
         const financialCustomerId = (await pool.query<{id:string}>("select customer_id as id from orders where id=$1", [financeOrders.get("paid")!.id])).rows[0]!.id;
         const financialDetail = await customers.detail(financialCustomerId,1,50);
-        assert.equal(financialDetail.paidOrderCount,4,"only exact eligible captures count as purchases; disputes, holds, underpayment and mismatched captures are excluded");
+        assert.equal(financialDetail.paidOrderCount,4,"existing customer paid-order classification is unchanged by evidence fixture additions");
         assert.equal(financialDetail.returningCustomer,true,"returning means two or more eligible paid orders, regardless of later refunds");
-        assert.equal(financialDetail.netProductSpendKobo,"6600","only confirmed 9.00 and 25.00 refunds from eligible captures reduce product principal; refunds on disputes are ignored");
+        assert.equal(financialDetail.netProductSpendKobo,"6600","existing customer lifetime net spend remains 6,600 kobo after the shared facts extraction");
         const orderProjection = new AdminOrdersService(pool);
         const customerStates = new Map(financialDetail.orders.map((row) => [String(row.orderReference), { payment:String(row.productPaymentStatus),order:String(row.orderStatus) }]));
         const expectedFinanceStates = new Map([
