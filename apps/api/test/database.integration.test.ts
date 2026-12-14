@@ -1089,8 +1089,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const rotation = await auth.reencryptTotpSeeds();
     assert.equal(rotation.ownerSeedRotated, true);
     env.ADMIN_AUTH_ENCRYPTION_KEYS = JSON.stringify({ rotated: rotatedEncryptionKey });
-    const firstGrantEnrollment = await auth.getRecoveryEnrollment(firstGrantRequest) as { totpSecret: string; requiresPasswordSetup: boolean };
+    const firstGrantEnrollment = await auth.getRecoveryEnrollment(firstGrantRequest) as { totpSecret: string; requiresPasswordSetup: boolean; expiresInSeconds: number };
     assert.ok(firstGrantEnrollment.totpSecret, "a live recovery grant remains usable after old-key retirement");
+    assert.ok(firstGrantEnrollment.expiresInSeconds > 0 && firstGrantEnrollment.expiresInSeconds <= 15 * 60, "enrollment returns only the remaining grant lifetime");
     assert.equal(firstGrantEnrollment.requiresPasswordSetup, false, "code-based authenticator recovery preserves the current password");
     await pool.query("update admin_mfa_recovery_grants set expires_at=clock_timestamp() where token_hash=$1", [createHash("sha256").update(recovery.recoveryGrantToken).digest("hex")]);
     await assert.rejects(auth.getRecoveryEnrollment(firstGrantRequest), /Unauthorized/, "recovery grant expiry is exclusive at the database boundary");

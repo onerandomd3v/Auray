@@ -734,8 +734,9 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     const token = this.recoveryGrantToken(request);
     const csrf = oneHeader(request, "x-csrf-token");
     if (!csrf || !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new ForbiddenException();
-    const result = await this.db().query<{ pending_totp_secret_encrypted: string; email: string; requires_password_setup: boolean }>(
-      `select r.pending_totp_secret_encrypted,r.requires_password_setup,u.email
+    const result = await this.db().query<{ pending_totp_secret_encrypted: string; email: string; requires_password_setup: boolean; expires_in_seconds: number }>(
+      `select r.pending_totp_secret_encrypted,r.requires_password_setup,u.email,
+              ceil(extract(epoch from (r.expires_at-clock_timestamp())))::int as expires_in_seconds
        from admin_mfa_recovery_grants r join admin_users u on u.id=r.admin_user_id
        where r.token_hash=$1 and r.csrf_token_hash=$2 and r.credential_version=u.credential_version
          and u.id=1 and u.disabled_at is null and u.mfa_state='recovery_pending'
@@ -749,6 +750,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
       totpSecret: secret,
       provisioningUri: generateTotpUri(secret, grant.email),
       requiresPasswordSetup: grant.requires_password_setup,
+      expiresInSeconds: grant.expires_in_seconds,
     };
   }
 

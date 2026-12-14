@@ -79,7 +79,7 @@ test("recovery grant resumes after reload without resubmitting the consumed reco
   globalThis.fetch = async (input) => {
     calls.push(String(input));
     if (calls.length === 1) return jsonResponse({ error: { code: "ADMIN_SERVICE_UNAVAILABLE", message: "Service temporarily unavailable." } }, 503);
-    return jsonResponse({ provisioningUri: "otpauth://totp/Auray?secret=example", totpSecret: "EXAMPLESECRET", requiresPasswordSetup: false, expiresInSeconds: 900 });
+    return jsonResponse({ provisioningUri: "otpauth://totp/Auray?secret=EXAMPLESECRET", totpSecret: "EXAMPLESECRET", requiresPasswordSetup: false, expiresInSeconds: 900 });
   };
   try {
     testing.render(<AdminSignIn resumeRecovery />);
@@ -87,6 +87,8 @@ test("recovery grant resumes after reload without resubmitting the consumed reco
     assert.deepEqual(calls, ["/api/admin/auth/mfa/recovery-enrollment"]);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Retry setup" }));
     await testing.screen.findByLabelText(/^Six-digit code from the new authenticator/);
+    await testing.screen.findByRole("img", { name: "Scan to add Auray to your authenticator" });
+    assert.equal(testing.screen.getByLabelText("Manual authenticator setup key").textContent, "EXAMPLESECRET");
     assert.deepEqual(calls, ["/api/admin/auth/mfa/recovery-enrollment", "/api/admin/auth/mfa/recovery-enrollment"]);
     assert.equal(calls.some((path) => path.endsWith("/mfa/recovery")), false);
   } finally {
