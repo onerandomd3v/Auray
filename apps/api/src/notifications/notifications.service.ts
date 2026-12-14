@@ -75,6 +75,18 @@ export class NotificationsService {
           continue;
         }
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
+        if (row.type === "admin_order.paid") {
+          const subject = `New paid order — ${reference}`;
+          const html = renderOwnerPaidOrder(data, reference);
+          const result = await this.sender.sendTransactional({
+            to: row.recipient, from: row.senderEmail, subject, html, idempotencyKey: row.key,
+          });
+          const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
+            claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+            where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
+          if (completed.rowCount) sent++;
+          continue;
+        }
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";
         const orderStatus = typeof data.orderStatus === "string" ? data.orderStatus.replaceAll("_", " ") : undefined;
@@ -148,4 +160,36 @@ function formatNgn(koboText: string): string {
   const whole = new Intl.NumberFormat("en-NG").format(kobo / 100n);
   const fraction = (kobo % 100n).toString().padStart(2, "0");
   return `NGN ${whole}.${fraction}`;
+}
+
+function renderOwnerPaidOrder(data: Record<string, unknown>, reference: string): string {
+  const customerName = typeof data.customerName === "string" ? data.customerName : "Customer";
+  const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
+  const itemCount = typeof data.purchasedItemCount === "number" && Number.isInteger(data.purchasedItemCount)
+    ? data.purchasedItemCount
+    : null;
+  const dateValue = typeof data.orderDate === "string" ? new Date(data.orderDate) : null;
+  const orderDate = dateValue && !Number.isNaN(dateValue.getTime())
+    ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" }).format(dateValue)
+    : null;
+  const detailUrl = adminOrderDetailUrl(reference);
+  return `<p>Product payment has been verified for a new order.</p>` +
+    `<p><strong>Order reference:</strong> ${escapeHtml(reference)}<br>` +
+    `<strong>Customer:</strong> ${escapeHtml(customerName)}<br>` +
+    `${amount ? `<strong>Product total paid:</strong> ${escapeHtml(amount)}<br>` : ""}` +
+    `${itemCount === null ? "" : `<strong>Purchased items:</strong> ${itemCount}<br>`}` +
+    `${orderDate ? `<strong>Order date:</strong> ${escapeHtml(orderDate)}` : ""}</p>` +
+    `${detailUrl ? `<p><a href="${escapeHtml(detailUrl)}">View order in Auray Admin</a></p>` : ""}`;
+}
+
+function adminOrderDetailUrl(reference: string): string | null {
+  try {
+    const origin = process.env.ADMIN_AUTH_ORIGIN;
+    if (!origin) return null;
+    const base = new URL(origin);
+    if (!(["http:", "https:"].includes(base.protocol)) || base.username || base.password) return null;
+    return new URL(`/orders/${encodeURIComponent(reference)}`, base).toString();
+  } catch {
+    return null;
+  }
 }

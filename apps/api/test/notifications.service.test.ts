@@ -30,7 +30,7 @@ test("provider outage releases the lease and schedules exponential retry without
   const queries: Array<{ sql: string; values?: unknown[] }> = [];
   const pool = { query: async (sql: string, values?: unknown[]) => {
     queries.push({ sql, values });
-    if (sql.includes("with candidates")) return { rows: [{ id: "row-2", key: "stable-key", type: "guest_order.paid", recipient: "buyer@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "AUR-2" }, attempt: 3 }] };
+    if (sql.includes("with candidates")) return { rows: [{ id: "row-2", key: "cod477:owner-order-paid:order-2", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "AUR-2" }, attempt: 3 }] };
     return { rows: [], rowCount: 1 };
   } } as unknown as Pool;
   const sender = { sendTransactional: async () => { throw new Error("offline"); } } as unknown as EmailSender;
@@ -133,6 +133,34 @@ test("order status notifications include the current fulfilment stage", async ()
   await new NotificationsService(pool, sender).dispatch(1);
   assert.match(html, /Order status: paid/);
   assert.match(html, /Fulfilment status: dispatched/);
+});
+
+test("owner paid-order email uses the configured admin detail link and verified payment details", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-owner-paid", key: "cod477:owner-order-paid:order-1", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: {
+      orderReference: "ARY-123", customerName: "Amina <script>", productTotalKobo: "12500", purchasedItemCount: 3, orderDate: "2026-12-14T10:30:00.000Z",
+    }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let sentMessage: { to: string; subject: string; html: string; idempotencyKey: string } | undefined;
+  const sender = { sendTransactional: async (message) => { sentMessage = message; return { providerMessageId: "msg-owner-paid" }; } } as EmailSender;
+  try {
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+  }
+  assert.ok(sentMessage);
+  assert.equal(sentMessage.to, "owner@example.test");
+  assert.equal(sentMessage.subject, "New paid order — ARY-123");
+  assert.equal(sentMessage.idempotencyKey, "cod477:owner-order-paid:order-1");
+  assert.match(sentMessage.html, /Product payment has been verified/);
+  assert.match(sentMessage.html, /NGN 125\.00/);
+  assert.match(sentMessage.html, /Purchased items:<\/strong> 3/);
+  assert.match(sentMessage.html, /Amina &lt;script&gt;/);
+  assert.match(sentMessage.html, /https:\/\/admin\.example\.test\/orders\/ARY-123/);
+  assert.doesNotMatch(sentMessage.html, /guestAccessToken|receiptToken|payment credentials/i);
 });
 
 test("account security challenge mail is resolved from an active challenge and keeps the bearer token in the fragment", async () => {

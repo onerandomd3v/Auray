@@ -8,6 +8,7 @@ Provider settings are read by the API process. Local API startup remains possibl
 
 - **Bachs:** `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, `BACHS_ENVIRONMENT` (`sandbox` or `production`).
 - **SendByte:** `SENDBYTE_API_KEY`, `SENDBYTE_WEBHOOK_SECRET`, verified sender `SENDBYTE_FROM`.
+- **Owner paid-order notices:** the recipient is read from the authoritative singleton owner account (`admin_users.id = 1`); `ADMIN_AUTH_ORIGIN` supplies the base URL for its authenticated `/orders/{reference}` detail link. Customer support email is not used as the recipient. No additional environment variable is introduced.
 - **R2:** `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`.
 
 Keep credentials in the server environment. Never copy production credentials into local or test environments.

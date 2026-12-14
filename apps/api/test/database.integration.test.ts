@@ -3147,6 +3147,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.deepEqual(orderNotification.payload, { orderId: persisted.id, orderReference, orderStatus: "pending_payment", fulfilmentStatus: "unfulfilled", productTotalKobo: "7500" });
       assert.equal(JSON.stringify(orderNotification.payload).includes(rawToken), false,
         "transactional notification does not persist the guest bearer token");
+      assert.equal(Number((await pool.query("select count(*)::int as count from email_outbox where idempotency_key=$1", [`cod477:owner-order-paid:${persisted.id}`])).rows[0]!.count), 0,
+        "order creation does not enqueue an owner paid-order notification");
 
       const receipt = await commerce.guestOrder(orderReference, rawToken);
       assert.equal((receipt as { orderStatus: string }).orderStatus, "pending_payment");
@@ -3285,6 +3287,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(paidNotification.count, 1, "a verified paid transition atomically enqueues one paid notification");
         assert.equal(paidNotification.eventType, "guest_order.paid");
         assert.equal(paidNotification.orderStatus, "paid");
+        const ownerPaidNotification = (await pool.query<{ count: number; eventType: string; recipient: string; payload: Record<string, unknown> }>(
+          `select count(*)::int as count,min(event_type) as "eventType",min(recipient) as recipient,
+             (array_agg(payload order by created_at))[1] as payload
+           from email_outbox where idempotency_key=$1`, [`cod477:owner-order-paid:${paidOrderId}`])).rows[0]!;
+        assert.equal(ownerPaidNotification.count, 1, "verified payment atomically enqueues one owner notification");
+        assert.equal(ownerPaidNotification.eventType, "admin_order.paid");
+        assert.equal(ownerPaidNotification.recipient, (await pool.query("select email from admin_users where id=1")).rows[0]!.email,
+          "the owner login email is authoritative and separate from the support address");
+        assert.deepEqual(ownerPaidNotification.payload, {
+          orderId: paidOrderId, orderReference: payableReference, customerName: "Guest Checkout Test",
+          productTotalKobo: "10000", purchasedItemCount: 4,
+          orderDate: (await pool.query("select created_at from orders where id=$1", [paidOrderId])).rows[0]!.created_at.toISOString(),
+        });
+        assert.equal(JSON.stringify(ownerPaidNotification.payload).includes(String(payableOrder.data.guestAccessToken)), false,
+          "owner paid-order notification does not store the private guest receipt token");
         await pool.query("update orders set fulfilment_status='processing' where id=$1", [paidOrderId]);
         const fulfilmentNotification = (await pool.query<{ eventType: string; status: string }>(
           `select event_type as "eventType",payload->>'fulfilmentStatus' as status from email_outbox
