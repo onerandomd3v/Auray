@@ -3,6 +3,8 @@ import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.ser
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
 import { CustomersService } from "./customers.service.js";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 @Controller("admin/customers")
 @UseGuards(AdminBffGuard)
 export class AdminCustomersController {
@@ -16,6 +18,15 @@ export class AdminCustomersController {
     return { data: await this.customers.list(parseListQuery(query)) };
   }
 
+  @Get("correction-targets")
+  @Header("Cache-Control", "no-store")
+  @Header("Referrer-Policy", "no-referrer")
+  async correctionTargets(@Query() query: unknown, @Req() request: AuthRequest) {
+    await this.auth.authenticate(request, false);
+    const parsed = parseCorrectionTargetQuery(query);
+    return { data: await this.customers.correctionTargets(parsed) };
+  }
+
   @Get(":customerId")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
@@ -25,6 +36,16 @@ export class AdminCustomersController {
     if (!query || typeof query !== "object" || Array.isArray(query) || Object.keys(query).some((key) => !["page", "pageSize"].includes(key))) throw new BadRequestException({ code: "ADMIN_CUSTOMER_QUERY_INVALID" });
     return { data: await this.customers.detail(id, page.page, page.pageSize) };
   }
+}
+
+function parseCorrectionTargetQuery(input: unknown) {
+  const page = parsePagination(input, 25);
+  const raw = input as Record<string, unknown>;
+  if (Object.keys(raw).some((key) => !["page", "pageSize", "q", "excludeCustomerId"].includes(key))) throw new BadRequestException({ code: "ADMIN_CUSTOMER_QUERY_INVALID" });
+  const q = raw.q === undefined ? undefined : typeof raw.q === "string" && raw.q.trim().length <= 120 && !raw.q.includes("\0") ? raw.q.trim() : null;
+  const excludeCustomerId = raw.excludeCustomerId === undefined ? undefined : typeof raw.excludeCustomerId === "string" && UUID.test(raw.excludeCustomerId) ? raw.excludeCustomerId : null;
+  if (q === null || excludeCustomerId === null) throw new BadRequestException({ code: "ADMIN_CUSTOMER_QUERY_INVALID" });
+  return { ...page, ...(q ? { q } : {}), ...(excludeCustomerId ? { excludeCustomerId } : {}) };
 }
 
 @Controller("admin/orders")

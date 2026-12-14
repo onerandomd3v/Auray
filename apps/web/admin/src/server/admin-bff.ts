@@ -30,6 +30,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/orders\/fulfilment-queue$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}$/i,
   /^\/v1\/admin\/customers$/i,
+  /^\/v1\/admin\/customers\/correction-targets$/i,
   /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/customer-association\/correction$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
@@ -66,8 +67,8 @@ export function isAllowedAdminApiPath(path: string): boolean {
         ? new Set(["status", "page", "pageSize"])
       : pathname === "/v1/admin/orders"
         ? new Set(["page", "pageSize", "q", "orderStatus", "productPaymentStatus"])
-      : pathname === "/v1/admin/customers" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)
-        ? new Set(["page", "pageSize", ...(pathname === "/v1/admin/customers" ? ["q"] : [])])
+      : pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)
+        ? new Set(["page", "pageSize", ...(pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" ? ["q"] : []), ...(pathname === "/v1/admin/customers/correction-targets" ? ["excludeCustomerId"] : [])])
       : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
         ? new Set(["cursor"])
       : new Set<string>();
@@ -84,11 +85,13 @@ export function isAllowedAdminApiPath(path: string): boolean {
       (orderStatus === null || ["pending", "confirmed", "completed", "on_hold", "cancelled"].includes(orderStatus)) &&
       (paymentStatus === null || ["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"].includes(paymentStatus));
   }
-  if (pathname === "/v1/admin/customers" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)) {
+  if (pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)) {
     const page = params.get("page"); const pageSize = params.get("pageSize"); const q = params.get("q");
+    const excludeCustomerId = params.get("excludeCustomerId");
     return (page === null || /^[1-9]\d{0,6}$/.test(page) && Number(page) <= 1_000_000) &&
       (pageSize === null || /^[1-9]\d{0,2}$/.test(pageSize) && Number(pageSize) <= 100) &&
-      (q === null || pathname === "/v1/admin/customers" && q.length <= 120 && !q.includes("\0"));
+      (q === null || (pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets") && q.length <= 120 && !q.includes("\0")) &&
+      (excludeCustomerId === null || pathname === "/v1/admin/customers/correction-targets" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(excludeCustomerId));
   }
   if (pathname === "/v1/admin/orders/fulfilment-queue") {
     const page = params.get("page"); const pageSize = params.get("pageSize"); const status = params.get("status");

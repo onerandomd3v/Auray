@@ -26,6 +26,14 @@ This guide describes the owner screens available on the current reviewed applica
 - New checkout records include a WhatsApp number and may include an order note. Historical orders may not have either field. Use **Contact via WhatsApp** to open a prefilled message for review; you must choose whether to send it in WhatsApp. Auray does not send WhatsApp messages automatically.
 - The current owner order contract does not expose guest contact correction. If the contact information needs correction, use the approved customer support process and do not expect the admin page to change it.
 
+### Customers
+
+- Use **Customers** to search internal guest-order records by profile name or contact information and review order counts, confirmed-purchase classification, dates, and net product spend. These records are operational groupings and do not verify someone's identity.
+- Net product spend excludes delivery charges and uses confirmed payment/refund evidence. Historical chargeback accounting has documented limitations. Purchase counts and spend come from the owner API, not the orders visible on the current page.
+- Profile email, phone, and WhatsApp are the values saved when that profile was created. An order history row shows that order's own contact snapshots. Use its WhatsApp number for communication about that order. If it is missing, the profile number is not substituted. The profile WhatsApp action is for general contact.
+- Correct an association only after selecting the order, destination (or separate-profile option), and a supported reason. Confirm the operation. It changes the order's associated profile, not order contacts, payment/refund evidence, delivery records, or fulfilment. If the association changed while the page was open, review the refreshed record before deciding whether another correction is needed.
+- If the page says customer records are not ready, reconciliation and the controlled read enablement have not completed. Do not treat this as an empty customer list.
+
 ### Fulfilment
 
 - Use **Fulfilment** to review verified paid orders by awaiting processing, processing, dispatched, delivered and returned stages. Counts and pages come from the owner API; if a payment is disputed, held, underpaid or being refunded, it is not shown as actionable work.

@@ -12,6 +12,7 @@ type ConfirmationDialogProps = {
   confirmLabel: string;
   cancelLabel?: string;
   pending?: boolean;
+  confirmDisabled?: boolean;
   tone?: "primary" | "danger";
   children?: ReactNode;
   onConfirm: () => void;
@@ -25,6 +26,7 @@ export function ConfirmationDialog({
   confirmLabel,
   cancelLabel = "Continue editing",
   pending = false,
+  confirmDisabled = false,
   tone = "primary",
   children,
   onConfirm,
@@ -42,7 +44,7 @@ export function ConfirmationDialog({
         <Button variant="secondary" className="min-h-12 px-5 py-3" disabled={pending} onClick={onCancel}>
           {cancelLabel}
         </Button>
-        <Button variant={tone === "danger" ? "danger" : "primary"} className="min-h-12 px-5 py-3" disabled={pending} aria-busy={pending} onClick={onConfirm}>
+        <Button variant={tone === "danger" ? "danger" : "primary"} className="min-h-12 px-5 py-3" disabled={pending || confirmDisabled} aria-busy={pending} onClick={onConfirm}>
           {pending && <LoaderCircle aria-hidden="true" className="animate-spin" size={16} />}
           {pending ? "Working…" : confirmLabel}
         </Button>

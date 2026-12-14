@@ -26,6 +26,20 @@ Returns the same profile summary and a page of associated order history, newest 
 
 The profile's display contacts and WhatsApp value are copied from the order that first created it. Later checkouts never overwrite profile contacts. History retains each later order's distinct name, email, phone, and WhatsApp snapshots; future contact workflows should use the order-scoped values for the order being handled.
 
+### `GET /v1/admin/customers/correction-targets?page=&pageSize=&q=&excludeCustomerId=`
+
+This owner-authenticated lookup is only for the audited order-association correction picker. It returns minimal profile identifiers and contacts for existing profiles with or without associated orders, with bounded literal contact/name search and deterministic pagination. The optional current-profile exclusion is applied before counting and paging. Results do not include order counts or financial metrics; the existing directory and detail endpoints continue to require associated orders.
+
+### Admin Customers workspace
+
+The owner-only Admin workspace is available at `/customers` and `/customers/:customerId`. The directory searches the profile name, email, phone, and WhatsApp through the same-origin BFF with a 120-character input bound and debounced requests. It displays the API's placed-order count, verified successful paid-order count, returning classification, first/most recent order dates, and lifetime net product spend. The browser does not match customers or aggregate spending from the visible history. Spend is formatted from the API's integer-kobo string without converting the amount to a JavaScript number.
+
+The detail page shows paginated associated order snapshots. Use the order's own WhatsApp snapshot for an order-specific message; a missing order number does not fall back to the stored profile number. The separate profile-level WhatsApp action is explicitly general communication. Both actions open a neutral/manual draft in WhatsApp and never send automatically. A paid-order draft awaiting delivery may acknowledge that Auray received payment. That payment-status acknowledgement is separate from sensitive financial information: drafts exclude payment amounts, provider references, receipt credentials and private payment records. They also exclude addresses and notes.
+
+An owner can correct an order association by moving it to an existing profile or creating a separate profile. The action requires a supported reason, explicit confirmation, and the expected current customer ID. A stale conflict refreshes the detail from the API and is never retried automatically. Correction changes only the order-to-profile link; original order contacts and financial records remain unchanged.
+
+Until reconciliation is complete and `CUSTOMERS_READS_ENABLED=true`, list/detail reads return `CUSTOMERS_READS_NOT_READY`. Admin presents an unavailable state and does not substitute a blank directory, sample data, or zero metrics. This UI does not enable the backend gate.
+
 Timestamps are UTC instants in API responses. Customer reporting and date display use `Africa/Lagos` (UTC+01:00); clients must format instants in that timezone. Persisted timestamps remain UTC.
 
 ### `POST /v1/admin/orders/:orderReference/customer-association/correction`

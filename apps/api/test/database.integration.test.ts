@@ -3460,6 +3460,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         delete process.env.CUSTOMERS_READS_ENABLED;
         await assert.rejects(customers.list({ page: 1, pageSize: 25 }), (error: unknown) => statusCode(error) === 503,
           "customer reads remain disabled before reconciliation");
+        await assert.rejects(customers.correctionTargets({ page: 1, pageSize: 25 }), (error: unknown) => statusCode(error) === 503,
+          "correction-target reads also respect the customer reconciliation gate");
         const current = matchedOrders.rows[0]!;
         const target = conflicted.rows[0]!.customerId;
         const preEnableCorrection = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: target, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
@@ -3505,6 +3507,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const correctedOrderId = (await pool.query<{id:string}>("select id from orders where order_reference=$1", [String(firstCreated.data.orderReference)])).rows[0]!.id;
         assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='customer.association_corrected' and entity_id=$1", [correctedOrderId])).rows[0]!.count), 4,
           "association corrections are audited without contact values");
+
+        await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: separate.customerId, targetCustomerId: matchingProfileId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        const orderlessLookup = await customers.correctionTargets({ page: 1, pageSize: 25, q: sharedEmail, excludeCustomerId: matchingProfileId });
+        const orderlessTarget = orderlessLookup.data.find((row) => row.id === separate.customerId);
+        assert.ok(orderlessTarget, "profiles with no associated orders remain correction targets");
+        assert.equal(orderlessLookup.total, 1, "the current profile is excluded before target pagination totals are calculated");
+        assert.deepEqual(Object.keys(orderlessTarget!).sort(), ["displayName", "email", "id", "phone", "whatsappNumber"].sort(),
+          "correction target responses include only the identity and contact data required by the picker");
+        assert.equal("netProductSpendKobo" in orderlessTarget!, false);
+        const reassociated = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: separate.customerId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        assert.equal(reassociated.customerId, separate.customerId, "an existing orderless profile can receive an order again through the audited correction flow");
+        const targetPageOne = await customers.correctionTargets({ page: 1, pageSize: 1, q: "customer", excludeCustomerId: matchingProfileId });
+        const targetPageTwo = await customers.correctionTargets({ page: 2, pageSize: 1, q: "customer", excludeCustomerId: matchingProfileId });
+        assert.ok(targetPageOne.total > 1, "synthetic profiles exercise multiple correction-target pages");
+        assert.equal(targetPageOne.data.length, 1);
+        assert.equal(targetPageTwo.data.length, 1);
+        assert.notEqual(targetPageOne.data[0]!.id, targetPageTwo.data[0]!.id, "stable pagination returns distinct correction targets");
 
         const lockFixture = await makeFixture(`customer-lock-${randomUUID().slice(0, 8)}`, [3]);
         const lockIdentity = { name: "Customer Lock Guest", email: `customer-lock-${randomUUID()}@example.invalid`, phone: "+12025550190", deliveryAddress: customer.deliveryAddress };
