@@ -780,6 +780,14 @@ export class PaymentService {
           payment.merchantBearsCost ?? null, payment.paymentMethod ?? null, payment.refundable ?? null]);
       await this.inventory.consumeInTransaction(tx as InventoryTransaction, attempt.id);
       await this.query(tx, "update orders set order_status='paid',updated_at=clock_timestamp() where id=$1", [attempt.orderId]);
+      await this.query(tx, `insert into email_outbox (idempotency_key,event_type,recipient,payload)
+        select 'cod477:owner-order-paid:' || o.id,'admin_order.paid',owner.email,
+          jsonb_build_object('orderId',o.id,'orderReference',o.order_reference,'customerName',o.customer_name,
+            'productTotalKobo',o.product_total_kobo::text,
+            'purchasedItemCount',coalesce((select sum(oi.quantity)::integer from order_items oi where oi.order_id=o.id),0),
+            'orderDate',o.created_at)
+        from orders o join admin_users owner on owner.id=1 where o.id=$1
+        on conflict (idempotency_key) do nothing`, [attempt.orderId]);
       await this.writePaymentEvent(tx, attempt.id, current.status, "succeeded", "provider_reconciled_success", {
         checkoutId: attempt.sessionId, chargeId: payment.paymentId, baseAmount: decimalNgn(parseMoney(attempt.amount)),
         amountPaid: payment.amountPaid, feeAmount: payment.feeAmount, feeCurrency: payment.feeCurrency,

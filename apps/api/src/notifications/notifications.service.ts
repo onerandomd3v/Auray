@@ -76,15 +76,44 @@ export class NotificationsService {
         }
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         if (row.type === "admin_order.paid") {
-          const subject = `New paid order — ${reference}`;
-          const html = renderOwnerPaidOrder(data, reference);
-          const result = await this.sender.sendTransactional({
-            to: row.recipient, from: row.senderEmail, subject, html, idempotencyKey: row.key,
-          });
-          const completed = await pool.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$2,
-            claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
-            where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
-          if (completed.rowCount) sent++;
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            // Serialize dispatch with owner email changes. The lock stays held through provider acceptance,
+            // so a message can only be accepted before the address becomes superseded.
+            const owner = await client.query<{ email: string }>("select email from admin_users where id=1 for share");
+            const currentOutbox = await client.query<{ id: string }>(
+              "select id from email_outbox where id=$1 and status='processing' and attempt_count=$2 for update", [row.id, row.attempt]);
+            if (!currentOutbox.rows[0]) {
+              await client.query("commit");
+              continue;
+            }
+            if (!owner.rows[0] || owner.rows[0].email !== row.recipient) {
+              await client.query(`update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp()
+                where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt]);
+              await client.query("commit");
+              continue;
+            }
+            const detailUrl = adminOrderDetailUrl(reference);
+            if (!detailUrl) throw new ProviderError("SendByte", "configuration", false, "admin_origin_invalid");
+            const result = await this.sender.sendTransactional({
+              to: row.recipient,
+              from: row.senderEmail,
+              subject: `New paid order — ${reference}`,
+              html: renderOwnerPaidOrder(data, reference, detailUrl),
+              idempotencyKey: row.key,
+            });
+            const completed = await client.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$3,
+              claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+              where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt, result.providerMessageId]);
+            await client.query("commit");
+            if (completed.rowCount) sent++;
+          } catch (error) {
+            await client.query("rollback");
+            throw error;
+          } finally {
+            client.release();
+          }
           continue;
         }
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
@@ -162,7 +191,7 @@ function formatNgn(koboText: string): string {
   return `NGN ${whole}.${fraction}`;
 }
 
-function renderOwnerPaidOrder(data: Record<string, unknown>, reference: string): string {
+function renderOwnerPaidOrder(data: Record<string, unknown>, reference: string, detailUrl: string): string {
   const customerName = typeof data.customerName === "string" ? data.customerName : "Customer";
   const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
   const itemCount = typeof data.purchasedItemCount === "number" && Number.isInteger(data.purchasedItemCount)
@@ -172,14 +201,13 @@ function renderOwnerPaidOrder(data: Record<string, unknown>, reference: string):
   const orderDate = dateValue && !Number.isNaN(dateValue.getTime())
     ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" }).format(dateValue)
     : null;
-  const detailUrl = adminOrderDetailUrl(reference);
   return `<p>Product payment has been verified for a new order.</p>` +
     `<p><strong>Order reference:</strong> ${escapeHtml(reference)}<br>` +
     `<strong>Customer:</strong> ${escapeHtml(customerName)}<br>` +
     `${amount ? `<strong>Product total paid:</strong> ${escapeHtml(amount)}<br>` : ""}` +
     `${itemCount === null ? "" : `<strong>Purchased items:</strong> ${itemCount}<br>`}` +
     `${orderDate ? `<strong>Order date:</strong> ${escapeHtml(orderDate)}` : ""}</p>` +
-    `${detailUrl ? `<p><a href="${escapeHtml(detailUrl)}">View order in Auray Admin</a></p>` : ""}`;
+    `<p><a href="${escapeHtml(detailUrl)}">View order in Auray Admin</a></p>`;
 }
 
 function adminOrderDetailUrl(reference: string): string | null {
@@ -187,7 +215,8 @@ function adminOrderDetailUrl(reference: string): string | null {
     const origin = process.env.ADMIN_AUTH_ORIGIN;
     if (!origin) return null;
     const base = new URL(origin);
-    if (!(["http:", "https:"].includes(base.protocol)) || base.username || base.password) return null;
+    const secureProductionOrigin = process.env.NODE_ENV !== "production" || base.protocol === "https:";
+    if (!(base.protocol === "http:" || base.protocol === "https:") || !secureProductionOrigin || base.origin !== origin || base.username || base.password) return null;
     return new URL(`/orders/${encodeURIComponent(reference)}`, base).toString();
   } catch {
     return null;

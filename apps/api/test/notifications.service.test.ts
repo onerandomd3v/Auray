@@ -138,13 +138,22 @@ test("order status notifications include the current fulfilment stage", async ()
 test("owner paid-order email uses the configured admin detail link and verified payment details", async () => {
   const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
   process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
-  const pool = { query: async (sql: string) => sql.includes("with candidates")
+  let transactionOpen = false;
+  const client = { query: async (sql: string) => {
+    if (sql === "begin") { transactionOpen = true; return { rows: [] }; }
+    if (sql === "commit" || sql === "rollback") { transactionOpen = false; return { rows: [] }; }
+    if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-owner-paid" }] };
+    return { rows: [], rowCount: 1 };
+  }, release: () => {} };
+  const pool = { connect: async () => client, query: async (sql: string) => sql.includes("with candidates")
     ? { rows: [{ id: "row-owner-paid", key: "cod477:owner-order-paid:order-1", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: {
       orderReference: "ARY-123", customerName: "Amina <script>", productTotalKobo: "12500", purchasedItemCount: 3, orderDate: "2026-12-14T10:30:00.000Z",
     }, attempt: 1 }] }
     : { rows: [], rowCount: 1 } } as unknown as Pool;
   let sentMessage: { to: string; subject: string; html: string; idempotencyKey: string } | undefined;
-  const sender = { sendTransactional: async (message) => { sentMessage = message; return { providerMessageId: "msg-owner-paid" }; } } as EmailSender;
+  let sentWhileOwnerLocked = false;
+  const sender = { sendTransactional: async (message) => { sentWhileOwnerLocked = transactionOpen; sentMessage = message; return { providerMessageId: "msg-owner-paid" }; } } as EmailSender;
   try {
     assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
   } finally {
@@ -155,12 +164,69 @@ test("owner paid-order email uses the configured admin detail link and verified 
   assert.equal(sentMessage.to, "owner@example.test");
   assert.equal(sentMessage.subject, "New paid order — ARY-123");
   assert.equal(sentMessage.idempotencyKey, "cod477:owner-order-paid:order-1");
+  assert.equal(sentWhileOwnerLocked, true, "owner email changes serialize against an in-flight notification send");
   assert.match(sentMessage.html, /Product payment has been verified/);
   assert.match(sentMessage.html, /NGN 125\.00/);
   assert.match(sentMessage.html, /Purchased items:<\/strong> 3/);
   assert.match(sentMessage.html, /Amina &lt;script&gt;/);
   assert.match(sentMessage.html, /https:\/\/admin\.example\.test\/orders\/ARY-123/);
   assert.doesNotMatch(sentMessage.html, /guestAccessToken|receiptToken|payment credentials/i);
+});
+
+test("owner paid-order notification is cancelled after the login email changes", async () => {
+  const queries: string[] = [];
+  let outboxStatus = "processing";
+  const client = { query: async (sql: string) => {
+    queries.push(sql);
+    if (sql === "begin" || sql === "commit" || sql === "rollback") return { rows: [] };
+    if (sql.includes("select email from admin_users")) return { rows: [{ email: "new-owner@example.test" }] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-stale-owner" }] };
+    if (sql.includes("set status='cancelled'")) { outboxStatus = "cancelled"; return { rows: [], rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  }, release: () => {} };
+  const pool = { connect: async () => client, query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-stale-owner", key: "cod477:owner-order-paid:order-stale", type: "admin_order.paid", recipient: "old-owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-2" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let sends = 0;
+  const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "must-not-send" }; } } as unknown as EmailSender;
+  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(outboxStatus, "cancelled");
+  assert.equal(sends, 0);
+  assert.ok(queries.includes("select email from admin_users where id=1 for share"));
+});
+
+test("missing or invalid admin origin fails the owner notice visibly without sending a broken link", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  const originalNodeEnv = process.env.NODE_ENV;
+  try {
+    for (const invalidOrigin of [undefined, "https://admin.example.test/path", "http://admin.example.test"]) {
+      if (invalidOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+      else process.env.ADMIN_AUTH_ORIGIN = invalidOrigin;
+      process.env.NODE_ENV = "production";
+    let failureCode: string | undefined;
+    const client = { query: async (sql: string) => {
+      if (sql === "begin" || sql === "commit" || sql === "rollback") return { rows: [] };
+      if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+      if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-invalid-origin" }] };
+      return { rows: [], rowCount: 1 };
+    }, release: () => {} };
+    const pool = { connect: async () => client, query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes("with candidates")) return { rows: [{ id: "row-invalid-origin", key: "cod477:invalid-origin", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-3" }, attempt: 1 }] };
+      if (sql.includes("set status='failed'")) failureCode = values?.[1] as string;
+      return { rows: [], rowCount: 1 };
+    } } as unknown as Pool;
+    let sends = 0;
+    const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "must-not-send" }; } } as unknown as EmailSender;
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 0, failed: 1, requeued: 0 });
+    assert.equal(failureCode, "admin_origin_invalid");
+      assert.equal(sends, 0);
+    }
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
 });
 
 test("account security challenge mail is resolved from an active challenge and keeps the bearer token in the fragment", async () => {

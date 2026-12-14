@@ -1483,9 +1483,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const currentEmailChallenge = (await pool.query<{ id: string }>("select id from admin_account_security_challenges where purpose='email_verification' and revoked_at is null order by created_at desc limit 1")).rows[0]!;
       const currentEmail = await auth.resolveAccountSecurityEmail(currentEmailChallenge.id);
       const currentVerifyToken = /#token=([A-Za-z0-9_-]{43})/.exec(currentEmail!.html)![1]!;
+      await pool.query(`insert into email_outbox(idempotency_key,event_type,recipient,payload,status)
+        values ('cod477:email-change-pending-test','admin_order.paid','schema-test@example.invalid','{"customerName":"Guest fixture"}','pending'),
+               ('cod477:email-change-processing-test','admin_order.paid','schema-test@example.invalid','{"customerName":"Guest fixture"}','processing')`);
       const verifyRace = await Promise.allSettled([auth.verifyEmailChange(currentVerifyToken, postRequest()), auth.verifyEmailChange(currentVerifyToken, postRequest())]);
       assert.equal(verifyRace.filter((entry) => entry.status === "fulfilled").length, 1, "concurrent email verification can be consumed only once");
       assert.equal((await pool.query("select email from admin_users where id=1")).rows[0]!.email, "newer-owner@example.invalid");
+      assert.deepEqual((await pool.query<{ idempotency_key: string; status: string }>(
+        "select idempotency_key,status from email_outbox where idempotency_key like 'cod477:email-change-%' order by idempotency_key")).rows,
+        [{ idempotency_key: "cod477:email-change-pending-test", status: "cancelled" }, { idempotency_key: "cod477:email-change-processing-test", status: "cancelled" }],
+        "verified owner email changes cancel queued paid-order notices addressed to the superseded email");
       await assert.rejects(auth.authenticate({ method: "GET", headers: { authorization: `Bearer ${changedPasswordSession.sessionToken}` } }, false), /Unauthorized/,
         "verified email change revokes the current session and forces sign-in again");
       const securityEvents = (await pool.query<{ event_type: string }>("select event_type from email_outbox where event_type like 'admin.account_security.%'")).rows.map((row) => row.event_type);
