@@ -157,6 +157,21 @@ test("checkout error summary excludes cleared and undefined field errors", async
   assert.equal(testing.screen.queryByRole("alert"), null);
 });
 
+test("checkout order-note errors are announced beside the textarea and the counter shows over-limit state", async () => {
+  const { DetailsForm } = await import("../src/components/checkout/details-form");
+  const { EMPTY_DETAILS } = await import("../src/lib/checkout/details");
+  const orderNoteError = "Use 500 characters or fewer.";
+  const draft = { ...EMPTY_DETAILS, orderNote: "😀".repeat(501) };
+  testing.render(<DetailsForm draft={draft} errors={{ orderNote: orderNoteError }} showSummary onChange={() => {}} onSameWhatsappChange={() => {}} onPhoneRegionChange={() => {}} onSubmit={() => false} disabled={false} />);
+
+  const textarea = testing.screen.getByRole("textbox", { name: /Order note/ }) as HTMLTextAreaElement;
+  assert.equal(textarea.getAttribute("aria-invalid"), "true");
+  assert.equal(textarea.getAttribute("aria-describedby"), "checkout-orderNote-error checkout-orderNote-count");
+  assert.equal(document.getElementById("checkout-orderNote-error")?.textContent, orderNoteError);
+  const counter = testing.screen.getByText("501/500 characters");
+  assert.match(counter.className, /text-danger/);
+});
+
 test("checkout submission disables the WhatsApp checkbox and order note field", async () => {
   const { DetailsForm } = await import("../src/components/checkout/details-form");
   const { EMPTY_DETAILS } = await import("../src/lib/checkout/details");
