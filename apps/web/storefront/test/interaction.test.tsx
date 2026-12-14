@@ -118,6 +118,9 @@ test("checkout: errors are summarised and focused, the review shows the details 
   type(/Full name/, "Ada Obi");
   type(/^Email/, "ada@example.com");
   type(/Phone number/, "0803 123 4567");
+  const sameWhatsApp = testing.screen.getByRole("checkbox", { name: "Same as my phone number" }) as HTMLInputElement;
+  assert.equal(sameWhatsApp.checked, true, "WhatsApp follows the phone by default");
+  testing.fireEvent.change(document.getElementById("checkout-orderNote")!, { target: { value: "Please call first.\nLeave the parcel with reception." } });
   type(/Street address/, "12 Admiralty Way");
   type(/Town or city/, "Lekki");
   type(/State or region/, "Lagos");
@@ -126,6 +129,16 @@ test("checkout: errors are summarised and focused, the review shows the details 
 
   assert.equal(document.activeElement?.textContent, "Review and pay", "focus moves to the step heading");
   assert.ok(testing.screen.getByText("ada@example.com"));
+  assert.ok(testing.screen.getByText("WhatsApp: 0803 123 4567"), "same-as-phone review shows the synchronized phone value");
+  assert.ok(testing.screen.getByText((_, element) => element?.textContent === "Please call first.\nLeave the parcel with reception."), "the plain-text note remains multiline in review");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Edit details" }));
+  await settle();
+  assert.equal((testing.screen.getByRole("textbox", { name: "Optional" }) as HTMLTextAreaElement).value, "Please call first.\nLeave the parcel with reception.", "review navigation preserves the note");
+  testing.fireEvent.click(testing.screen.getByRole("checkbox", { name: "Same as my phone number" }));
+  type(/WhatsApp number/, "+1 (202) 555-0100");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
+  await settle();
+  assert.ok(testing.screen.getByText("WhatsApp: +1 (202) 555-0100"), "an alternate WhatsApp number is retained on review");
   const box = testing.screen.getByRole("checkbox", { name: /I have read and accept the Business Policies/ }) as HTMLInputElement;
   assert.equal(box.checked, false, "acceptance is never pre-ticked");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Place order and pay/ }));
