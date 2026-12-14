@@ -51,7 +51,7 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   else if (digits.length < 5 || /[^\d\s+()-]/.test(draft.phone)) errors.phone = "Enter a valid phone number, for example 0803 123 4567.";
   const whatsappDigits = draft.whatsapp.replace(/\D/g, "");
   if (!draft.whatsapp) errors.whatsapp = "Enter a WhatsApp number or use your phone number.";
-  else if (whatsappDigits.length < 8 || whatsappDigits.length > 15 || /[^\d\s+()-]/.test(draft.whatsapp)) errors.whatsapp = "Enter a valid WhatsApp number with its country code.";
+  else if (whatsappDigits.length < 8 || whatsappDigits.length > 15 || /[^\d\s+()-]/.test(draft.whatsapp) || !normalizeWhatsapp(draft.whatsapp, draft.country)) errors.whatsapp = "Enter a valid WhatsApp number with its country code.";
   if (!draft.line1) errors.line1 = "Enter your street address.";
   if (!draft.city) errors.city = "Enter your town or city.";
   if (!draft.state) errors.state = "Enter your state or region.";
@@ -67,7 +67,7 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
       name: draft.name,
       email: draft.email,
       phone: draft.phone,
-      whatsapp: normalizeWhatsapp(draft.whatsapp),
+      whatsapp: normalizeWhatsapp(draft.whatsapp, draft.country)!,
       orderNote: draft.orderNote.trim() || null,
       deliveryAddress: {
         line1: draft.line1,
@@ -82,11 +82,18 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   };
 }
 
-function normalizeWhatsapp(value: string): string {
+function normalizeWhatsapp(value: string, nationalRegion: string): string | null {
   const compact = value.replace(/[\s()-]/g, "");
-  if (compact.startsWith("+")) return compact;
-  if (/^0\d{7,14}$/.test(compact)) return `+234${compact.slice(1)}`;
-  return `+${compact}`;
+  let normalized = compact;
+  if (normalized.startsWith("00")) normalized = `+${normalized.slice(2)}`;
+  else if (normalized.startsWith("0")) {
+    if (nationalRegion !== "NG") return null;
+    normalized = `+234${normalized.slice(1)}`;
+  } else if (!normalized.startsWith("+")) {
+    if (!normalized.startsWith("234")) return null;
+    normalized = `+${normalized}`;
+  }
+  return /^\+[1-9]\d{7,14}$/.test(normalized) ? normalized : null;
 }
 
 /** Maps an API field-error path (for example `customer.deliveryAddress.line1`) to a form field. */

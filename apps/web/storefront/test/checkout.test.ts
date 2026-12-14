@@ -65,6 +65,7 @@ test("new checkout WhatsApp defaults to phone, supports alternate E.164 contact 
   const alternate = validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "+1 (202) 555-0100" }));
   assert.equal(alternate.details?.whatsapp, "+12025550100");
   assert.match(validateDetails(details({ sameWhatsappAsPhone: false, whatsapp: "bad" })).errors.whatsapp ?? "", /valid WhatsApp/);
+  assert.match(validateDetails(details({ country: "GB", sameWhatsappAsPhone: false, whatsapp: "020 1234 5678" })).errors.whatsapp ?? "", /country code/);
   assert.match(validateDetails(details({ orderNote: "x".repeat(501) })).errors.orderNote ?? "", /500 characters/);
 });
 

@@ -558,19 +558,24 @@ function validateGuest(customer: GuestDetailsInput | undefined): void {
   if (!customer || typeof customer.name !== "string" || !customer.name.trim() || customer.name.length > 240 ||
     typeof customer.email !== "string" || customer.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
     typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40 ||
-    (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp) === null) ||
+    (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp, customer.deliveryAddress?.country) === null) ||
     (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.length > 500))) throw new BadRequestException();
   if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
-  if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp)!;
+  if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.deliveryAddress.country)!;
   normalizeAddress(customer.deliveryAddress);
 }
 
-export function normalizeWhatsappE164(value: string): string | null {
+export function normalizeWhatsappE164(value: string, nationalRegion?: string): string | null {
   if (typeof value !== "string" || value.length > 40 || !/^[+0-9().\s-]+$/.test(value)) return null;
   let compact = value.replace(/[().\s-]/g, "");
   if (compact.startsWith("00")) compact = `+${compact.slice(2)}`;
-  else if (compact.startsWith("0")) compact = `+234${compact.slice(1)}`;
-  else if (!compact.startsWith("+")) compact = `+${compact}`;
+  else if (compact.startsWith("0")) {
+    if (nationalRegion !== "NG") return null;
+    compact = `+234${compact.slice(1)}`;
+  } else if (!compact.startsWith("+")) {
+    if (!compact.startsWith("234")) return null;
+    compact = `+${compact}`;
+  }
   return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : null;
 }
 

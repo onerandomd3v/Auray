@@ -5,7 +5,9 @@ import { normalizeWhatsappE164 } from "../src/commerce/commerce.service.js";
 test("WhatsApp numbers normalize supported international and Nigerian local forms to E.164", () => {
   assert.equal(normalizeWhatsappE164("+1 (202) 555-0100"), "+12025550100");
   assert.equal(normalizeWhatsappE164("0012025550100"), "+12025550100");
-  assert.equal(normalizeWhatsappE164("0803 123 4567"), "+2348031234567");
+  assert.equal(normalizeWhatsappE164("0803 123 4567", "NG"), "+2348031234567");
+  assert.equal(normalizeWhatsappE164("234 803 123 4567"), "+2348031234567");
+  assert.equal(normalizeWhatsappE164("020 1234 5678", "GB"), null, "national formats are not guessed for unsupported regions");
 });
 
 test("WhatsApp normalization rejects malformed and out-of-range numbers", () => {
