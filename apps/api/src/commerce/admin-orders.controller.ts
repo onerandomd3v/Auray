@@ -1,7 +1,7 @@
 import { BadRequestException, Controller, Get, Inject, Param, Post, Query, Req, ServiceUnavailableException, UseGuards } from "@nestjs/common";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
-import { AdminOrdersService } from "./admin-orders.service.js";
+import { AdminOrdersService, fulfilmentQueueStates } from "./admin-orders.service.js";
 
 const orderStates = ["pending", "confirmed", "completed", "on_hold", "cancelled"];
 const paymentStates = ["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"];
@@ -20,6 +20,12 @@ export class AdminOrdersController {
     return { data: await this.orders.list(parseQuery(query)) };
   }
 
+  @Get("fulfilment-queue")
+  async fulfilmentQueue(@Query() query: unknown, @Req() request: AuthRequest) {
+    await this.auth.authenticate(request, false);
+    return { data: await this.orders.fulfilmentQueue(parseFulfilmentQuery(query)) };
+  }
+
   @Get(":orderReference")
   async detail(@Param("orderReference") reference: string, @Req() request: AuthRequest) {
     await this.auth.authenticate(request, false);
@@ -33,6 +39,15 @@ export class AdminOrdersController {
     // fail-closed even for authenticated owners until both policies are approved and implemented.
     throw new ServiceUnavailableException({ code: "GUEST_ORDER_RECOVERY_DISABLED" });
   }
+}
+
+export function parseFulfilmentQuery(input: unknown) {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) throw new BadRequestException({ code: "ADMIN_ORDER_QUERY_INVALID" });
+  const raw = input as Record<string, unknown>;
+  if (Object.keys(raw).some((key) => !["status", "page", "pageSize"].includes(key))) throw new BadRequestException({ code: "ADMIN_ORDER_QUERY_INVALID" });
+  const status = raw.status === undefined ? "unfulfilled" : raw.status;
+  if (typeof status !== "string" || !(fulfilmentQueueStates as readonly string[]).includes(status)) throw new BadRequestException({ code: "ADMIN_ORDER_QUERY_INVALID" });
+  return { status: status as typeof fulfilmentQueueStates[number], page: readInteger(raw.page, 1, 1_000_000, 1), pageSize: readInteger(raw.pageSize, 1, 100, 20) };
 }
 
 export function parseQuery(input: unknown) {
