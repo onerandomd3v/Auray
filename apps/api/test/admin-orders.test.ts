@@ -27,6 +27,28 @@ test("order query parser enforces pagination, bounded search and known filters",
     assert.throws(() => parseQuery(query), (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 400);
 });
 
+test("fulfilment query parser accepts only lifecycle states and bounded pages", async () => {
+  const { parseFulfilmentQuery } = await import("../src/commerce/admin-orders.controller.js");
+  assert.deepEqual(parseFulfilmentQuery({ status: "processing", page: "2", pageSize: "20" }), { status: "processing", page: 2, pageSize: 20 });
+  assert.deepEqual(parseFulfilmentQuery({}), { status: "unfulfilled", page: 1, pageSize: 20 });
+  for (const query of [{ status: "on_hold" }, { pageSize: "101" }, { extra: "yes" }])
+    assert.throws(() => parseFulfilmentQuery(query), (error: unknown) => (error as { getStatus?: () => number }).getStatus?.() === 400);
+});
+
+test("fulfilment queue uses paid eligibility, stage-consistent counts and deterministic pagination", async () => {
+  let sql = ""; let values: unknown[] = [];
+  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 1, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "1", rows: [baseRow] }] }; } } as unknown as Pool;
+  const result = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 2, pageSize: 5 });
+  assert.deepEqual(values, ["unfulfilled", 5, 5]);
+  assert.match(sql, /productPaymentStatus='paid'/);
+  assert.match(sql, /productPaymentStatus in \('partially_refunded','refund_pending','refunded'\)/);
+  assert.match(sql, /order by createdAt desc, orderReference desc limit \$2 offset \$3/);
+  assert.equal(result.total, 1);
+  assert.equal(result.data[0]?.itemCount, 1);
+  assert.equal(result.counts.unfulfilled, 1);
+  assert.equal(result.data[0]?.customer.whatsapp, null);
+});
+
 test("order list uses bound filters and offsets, and returns a minimized owner summary", async () => {
   const calls: Array<{ text: string; values: unknown[] }> = [];
   const pool = { async query(text: string, values: unknown[]) {
@@ -79,7 +101,7 @@ const methods: string[] = [];
   providers: [
     AdminBffGuard,
     { provide: AdminAuthService, useValue: { async authenticate(request: unknown, csrf = true) { methods.push(`auth:${csrf}`); if ((request as { headers: { authorization?: string } }).headers.authorization !== "Bearer valid-session") throw new UnauthorizedException(); return { adminId: 1 }; } } },
-    { provide: AdminOrdersService, useValue: { async list(query: unknown) { methods.push(`list:${JSON.stringify(query)}`); return { data: [], total: 0 }; }, async get(reference: string) { methods.push(`get:${reference}`); return { orderReference: reference }; } } },
+    { provide: AdminOrdersService, useValue: { async list(query: unknown) { methods.push(`list:${JSON.stringify(query)}`); return { data: [], total: 0 }; }, async fulfilmentQueue(query: unknown) { methods.push(`queue:${JSON.stringify(query)}`); return { data: [], total: 0, counts: {} }; }, async get(reference: string) { methods.push(`get:${reference}`); return { orderReference: reference }; } } },
   ],
 })
 class AdminOrdersHttpTestModule {}
@@ -112,4 +134,9 @@ test("authenticated owner order list and detail reject missing owner sessions an
   assert.ok(methods.includes("auth:false"));
   assert.ok(methods.includes("auth:true"), "recovery route requires owner mutation authorization and CSRF");
   assert.ok(methods.includes('list:{"page":2,"pageSize":5,"orderStatus":"confirmed"}'));
+  const queue = await fetch(`${base}/admin/orders/fulfilment-queue?status=processing&page=2`, { headers: { ...bffHeaders, authorization: "Bearer valid-session" } });
+  assert.equal(queue.status, 200);
+  assert.ok(methods.includes('queue:{"status":"processing","page":2,"pageSize":20}'));
+  const badQueue = await fetch(`${base}/admin/orders/fulfilment-queue?status=on_hold`, { headers: { ...bffHeaders, authorization: "Bearer valid-session" } });
+  assert.equal(badQueue.status, 400);
 });

@@ -26,6 +26,12 @@ This guide describes the owner screens available on the current reviewed applica
 - New checkout records include a WhatsApp number and may include an order note. Historical orders may not have either field. Use **Contact via WhatsApp** to open a prefilled message for review; you must choose whether to send it in WhatsApp. Auray does not send WhatsApp messages automatically.
 - The current owner order contract does not expose guest contact correction. If the contact information needs correction, use the approved customer support process and do not expect the admin page to change it.
 
+### Fulfilment
+
+- Use **Fulfilment** to review verified paid orders by awaiting processing, processing, dispatched, delivered and returned stages. Counts and pages come from the owner API; if a payment is disputed, held, underpaid or being refunded, it is not shown as actionable work.
+- Open an order reference to create or update delivery quotes, record off-site delivery payment observations, and advance fulfilment through the existing controls. Delivery charges are agreed and collected outside the website.
+- WhatsApp links open a status-aware draft for manual review. No message is sent automatically; completed, returned and otherwise ineligible orders do not receive a delivery-arrangement draft.
+
 ### Business settings
 
 - Use **Settings** to edit the customer-facing business name, support email, support phone, WhatsApp URL and address.

@@ -4,6 +4,7 @@ import type { Pool } from "pg";
 
 const orderStates = new Set(["pending", "confirmed", "completed", "on_hold", "cancelled"]);
 const paymentStates = new Set(["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
+export const fulfilmentQueueStates = ["unfulfilled", "processing", "dispatched", "delivered", "returned"] as const;
 const referencePattern = /^[A-Za-z0-9-]{1,40}$/;
 const listSql = `
 with payment_state as (
@@ -102,6 +103,32 @@ export class AdminOrdersService {
     return { ...toOrderRecord(row), history: history.rows.map((entry) => entry.action === "orders.guest_created"
       ? { id: entry.id, at: entry.at.toISOString(), kind: "order_created", summary: "Order created" }
       : { id: entry.id, at: entry.at.toISOString(), kind: "payment_updated", summary: `Product payment status changed to ${safePaymentStatus(entry.nextStatus)}` }) };
+  }
+
+  async fulfilmentQueue(query: Readonly<{ status: typeof fulfilmentQueueStates[number]; page: number; pageSize: number }>) {
+    if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" });
+    const result = await this.pool.query<{ counts: Record<string, number>; total: string; rows: OrderRow[] }>(`
+      with projected as (${listSql}), eligible as (
+        select p.* from projected p
+        where p.orderStatus='confirmed'
+          and ((p.productPaymentStatus='paid' and p.fulfilmentStatus in ('unfulfilled','processing','dispatched','delivered','returned'))
+            or (p.productPaymentStatus in ('partially_refunded','refund_pending','refunded') and p.fulfilmentStatus in ('delivered','returned')))
+      ), counts as (
+        select jsonb_object_agg(fulfilmentStatus, total)::jsonb as by_status
+        from (select fulfilmentStatus, count(*)::int as total from eligible group by fulfilmentStatus) grouped
+      ), selected as (
+        select * from eligible where fulfilmentStatus=$1 order by createdAt desc, orderReference desc limit $2 offset $3
+      )
+      select coalesce((select by_status from counts),'{}'::jsonb) as counts,
+        (select count(*)::text from eligible where fulfilmentStatus=$1) as total,
+        coalesce((select jsonb_agg(to_jsonb(selected)) from selected),'[]'::jsonb) as rows`,
+      [query.status, query.pageSize, (query.page - 1) * query.pageSize]);
+    const value = result.rows[0];
+    const data = (value?.rows ?? []).map((row) => {
+      const order = toOrderRecord(row);
+      return { ...toOrderSummary(row), itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0), locality: [order.deliveryAddress.city, order.deliveryAddress.state, order.deliveryAddress.country].filter(Boolean).join(", ") };
+    });
+    return { data, total: Number(value?.total ?? 0), counts: Object.fromEntries(fulfilmentQueueStates.map((state) => [state, Number(value?.counts?.[state] ?? 0)])) };
   }
 }
 
