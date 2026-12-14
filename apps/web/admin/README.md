@@ -4,7 +4,7 @@ Independent Next.js owner dashboard (port 3001), backed by the NestJS owner API 
 
 ## Routes
 
-- `/` — Business Overview Dashboard; analytics sections load independently through same-origin `/api/admin/analytics/**` routes.
+- `/` — current catalogue home. The approved Business Overview Dashboard will replace it in a follow-on implementation.
 - `/products` — product list with search, category and status filters, cursor pagination, and supported status actions.
 - `/products/new` — create a draft product.
 - `/products/[id]` — edit product details and configure variants.
@@ -35,7 +35,7 @@ The policy UI uses expected draft revisions, expected active-version IDs, explic
 
 Order lists and details use the authenticated same-origin BFF routes `/api/admin/orders` and `/api/admin/orders/[reference]`, backed by the NestJS owner API. Guest contact correction is unavailable because no authorized mutation contract is exposed. Business settings use `/api/admin/settings/business`, described in [`docs/business-settings-api.md`](../../../docs/business-settings-api.md). Fulfilment and delivery quote/payment observations use `/api/admin/orders/[reference]/{fulfilment,delivery-quotes,delivery-payment-events}`. Payment entries are manual observations for off-site delivery payments and do not verify gateway transactions; historical quote payment records remain attached to the original quote, with no correction or replay UI. Production deployment and owner UAT require separate verification.
 
-The Business Overview Dashboard's approved metric definitions, reporting periods, endpoint contracts, independent section error behavior and implementation boundaries are in [`docs/admin-analytics.md`](../../../docs/admin-analytics.md). Its current operations, inventory and recent-order snapshots are not controlled by the selected financial period. Customer analytics can be unavailable while `CUSTOMERS_READS_ENABLED` is disabled; this does not make other dashboard sections unavailable.
+The planned Business Overview Dashboard's approved metric definitions, reporting periods, proposed endpoint contracts, independent section error behavior and implementation boundaries are in [`docs/admin-analytics.md`](../../../docs/admin-analytics.md). COD-481 documents the contract only: analytics BFF/API routes and dashboard sections are not implemented yet. The `/api/admin/analytics/*` paths describe data endpoints for dashboard sections, not separate browser pages.
 
 Refund screens use the secured owner API and BFF routes. Dated Bachs sandbox evidence exists for simulated refund behavior; production merchant permissions and refund reconciliation remain separate verification requirements. The Playwright suite intercepts same-origin admin routes with deterministic synthetic responses; it does not verify production API access, PostgreSQL behavior, deployment, or owner acceptance.
 

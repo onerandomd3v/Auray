@@ -4,7 +4,7 @@
 
 ## Scope and architecture
 
-The dashboard is the Admin root route (`/`). The request path remains:
+The approved target is one Business Overview Dashboard at the existing Admin root route (`/`), replacing the current catalogue home when the dashboard work ships. It is not a separate `/analytics` page. The `/api/admin/analytics/*` paths below are authenticated data endpoints consumed by dashboard sections, not browser pages. COD-481 defines their contract only; it does not implement them. The request path remains:
 
 ```text
 Admin React section -> same-origin Next.js route handler -> authenticated Admin BFF -> NestJS AnalyticsModule -> PostgreSQL
@@ -39,7 +39,7 @@ All date filters use the fixed reporting timezone `Africa/Lagos`. Interpret loca
 
 Supported presets are `today`, `this_week`, `this_month`, `last_7_days`, and `last_30_days`. Today/week/month run from the local start boundary through the request's `asOf` instant. The week starts Monday. Rolling periods include today: their local start is midnight Lagos time six or 29 days before today, through `asOf`. Custom filters use `from` and `to` as inclusive `YYYY-MM-DD` local dates; convert `to` to the next Lagos midnight for the exclusive UTC bound. Require ordered dates and at most 366 inclusive calendar dates.
 
-Each comparison is the immediately preceding interval with the same elapsed duration as the selected interval. For an incomplete calendar preset, shift the local start/end by one calendar week or month while preserving elapsed local time; if the prior month lacks the selected day, clamp to its final day (for example, a 31st maps to the prior month's last date). Rolling/custom ranges compare to the immediately preceding equal-duration UTC interval. Return explicit comparison bounds and whether the selected interval is complete. A previous value of zero makes percentage change `null` with reason `zero_baseline`; do not emit infinity or a made-up 0%. Percent change for negative net revenue uses the ordinary signed formula `(current - previous) / abs(previous) * 100`, so direction remains interpretable across negative values; the UI must retain the signed percentage and revenue values.
+Equal elapsed duration is the primary comparison invariant: the comparison interval must have the exact elapsed duration of the selected interval. For incomplete calendar presets, preserve calendar alignment by anchoring the comparison end to the corresponding local day and time in the prior calendar period (same weekday for a week; same day for a month). If that day does not exist, clamp the comparison end to the final day of that prior period. Then calculate the comparison start by subtracting the selected interval's exact elapsed duration from that anchored end. Do not independently shift/clamp both bounds, because that can shorten the comparison interval. A clamped month comparison can begin in the month before the prior month; this is intentional to preserve the duration invariant and must be visible in returned bounds. These calendar-aligned comparisons need not be adjacent to the selected interval. For example, at noon Lagos time on March 20, month-to-date is `[Mar 1 00:00, Mar 20 12:00)` (19 days 12 hours); the aligned prior-month comparison is `[Feb 1 00:00, Feb 20 12:00)`, also 19 days 12 hours. At noon on March 31, month-to-date is `[Mar 1 00:00, Mar 31 12:00)` (30 days 12 hours); February has no March 31, so the comparison end clamps to Feb 28 12:00 and the exact-duration comparison starts Jan 29 00:00, yielding `[Jan 29 00:00, Feb 28 12:00)` (30 days 12 hours). The latter includes Jan 29–31; reporting only `[Feb 1, Feb 28)` would violate equal elapsed duration. Rolling and custom ranges instead compare with the immediately preceding equal-duration UTC interval. `today` and `this_week` use the corresponding prior local day/week and the same duration. Return explicit comparison bounds and whether the selected interval is complete. A previous value of zero makes percentage change `null` with reason `zero_baseline`; do not emit infinity or a made-up 0%. Percent change for negative net revenue uses the ordinary signed formula `(current - previous) / abs(previous) * 100`, so direction remains interpretable across negative values; the UI must retain the signed percentage and revenue values.
 
 Trend buckets use local calendar dates/weeks/months and are zero-filled for the whole requested interval. Daily grain is used for periods up to 62 calendar days, weekly for 63–180 days, and monthly for 181–366 days; an explicit supported grain can be requested for the trends route. Bucket labels represent local period starts. Gross sales, confirmed refunds, net revenue, and paid orders use their respective confirmation timestamps and are never silently grouped by order creation time.
 
@@ -64,7 +64,7 @@ The paths below are proposed `/v1/admin/analytics` API contracts and same-origin
 | `GET /inventory` | `limit` 1–10 (default 10) | `asOf`, effective global `lowStockThreshold`, `outOfStockCount`, `lowStockCount`, and alert rows ordered by available quantity ascending, then stable product/variant IDs. Includes snapshot labels, SKU, on-hand, reserved, available, and alert state. |
 | `GET /recent-orders` | `limit` 1–10 (default 10) | `asOf` and the privacy-minimized current recent-order rows described above; no period metadata because the list is not period-filtered. |
 
-The period metadata object is `{ key, timezone, from, to, complete }` with UTC ISO instants and exclusive `to`. It includes `comparison: { from, to }` for period-scoped responses. `from`/`to` query values are strict calendar dates; clients cannot choose arbitrary timezones or instants.
+The period metadata object is `{ key, timezone, from, to, complete }` with UTC ISO instants and exclusive `to`. `complete` is true only when the selected range covers closed local calendar periods; a preset that ends at the current `asOf` is incomplete. It includes `comparison: { from, to }` for period-scoped responses. `from`/`to` query values are strict calendar dates; clients cannot choose arbitrary timezones or instants. Supply either `period` or both `from` and `to`, never both forms. The comparison policy above applies to every period-scoped endpoint.
 
 Period metrics use a consistent object shape: `{ value, previous, changePercent, changeReason }`. Monetary `value` and `previous` are integer kobo strings or `null` only where the metric definition has no denominator (AOV); `changePercent` is a JSON number or `null`; `changeReason` is `zero_baseline` when null due to comparison denominator. Counts follow the same envelope with integer values. AOV uses the same envelope for current and comparison intervals, and includes `grossSalesKobo` and `paidOrderCount` for the current interval; its value is null only when the corresponding paid-order denominator is zero. The review indicator is an as-of-now distinct order count under `operations`, not a date-filtered financial KPI. Customer cohorts use `{ state: "available", ...metrics }` or `{ state: "unavailable", reason: "CUSTOMER_READS_DISABLED" }`. Empty datasets return zero/empty buckets and lists with `state: "available"`.
 
@@ -78,11 +78,11 @@ Example abbreviated overview:
       "key": "last_30_days",
       "timezone": "Africa/Lagos",
       "from": "2026-11-14T23:00:00.000Z",
-      "to": "2026-12-14T11:00:00.000Z",
+      "to": "2026-12-14T12:00:00.000Z",
       "complete": false
     },
     "comparison": {
-      "from": "2026-10-15T23:00:00.000Z",
+      "from": "2026-10-16T10:00:00.000Z",
       "to": "2026-11-14T23:00:00.000Z"
     },
     "metrics": {
@@ -118,9 +118,9 @@ Keep one owner per shared file during parallel follow-on work. In particular, do
 
 Recommended sequencing: COD-481 contract first; COD-482 shared financial extraction; COD-483 period/financial foundation and module shell; COD-484 operations/recent orders, COD-485 product/customer analytics, and COD-486 inventory/threshold can implement in parallel after agreeing to the named query/service seams. The Admin UI consumes those stable contracts. Resolve shared-file ownership before parallel starts and integrate each workstream through additive query/service files. Measure query plans with local synthetic PostgreSQL data before proposing indexes or infrastructure. Do not add Redis, queues, warehouses, materialized views, historical stock ledgers, item-level refunds, plugin/MCP integration, or AI behavior.
 
-## Dashboard presentation contract
+## Planned dashboard presentation contract
 
-Preserve the existing Admin shell, brand tokens, typography, and navigation. Root dashboard presents: period filter; net revenue, paid orders, purchasing customers, gross AOV; gross sales, confirmed refunds, and payment-review count; revenue and paid-order trends; current fulfilment workload; gross product rankings by purchased units and gross sales; low/out-of-stock variants; recent orders; and Add product/operational shortcuts. Period filters affect financial, customer, product, and trend sections. They do not affect current inventory, operational workload, or recent orders. Currency is formatted from exact kobo strings only at display time. Trends use accessible native React/SVG or CSS and provide a text/table equivalent; no chart dependency is introduced by this contract.
+When implemented, preserve the existing Admin shell, brand tokens, typography, and navigation. The single root dashboard presents: period filter; net revenue, paid orders, purchasing customers, gross AOV; gross sales, confirmed refunds, and payment-review count; revenue and paid-order trends; current fulfilment workload; gross product rankings by purchased units and gross sales; low/out-of-stock variants; recent orders; and Add product/operational shortcuts. Period filters affect financial, customer, product, and trend sections. They do not affect current inventory, operational workload, or recent orders. Currency is formatted from exact kobo strings only at display time. Trends use accessible native React/SVG or CSS and provide a text/table equivalent; no chart dependency is introduced by this contract. This target UI is not implemented by COD-481.
 
 ## Evidence and limits
 
