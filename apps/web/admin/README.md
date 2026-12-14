@@ -4,7 +4,7 @@ Independent Next.js owner dashboard (port 3001), backed by the NestJS owner API 
 
 ## Routes
 
-- `/` — catalogue dashboard entry point.
+- `/` — Business Overview Dashboard; analytics sections load independently through same-origin `/api/admin/analytics/**` routes.
 - `/products` — product list with search, category and status filters, cursor pagination, and supported status actions.
 - `/products/new` — create a draft product.
 - `/products/[id]` — edit product details and configure variants.
@@ -34,6 +34,8 @@ Product media uses the authenticated same-origin BFF and owner-authorized API ro
 The policy UI uses expected draft revisions, expected active-version IDs, explicit publication confirmation, immutable history and 50-version cursor pages. It uses the authenticated fixed-route BFF. The preview renders only a small Markdown subset as React text and elements; supplied HTML is never executed.
 
 Order lists and details use the authenticated same-origin BFF routes `/api/admin/orders` and `/api/admin/orders/[reference]`, backed by the NestJS owner API. Guest contact correction is unavailable because no authorized mutation contract is exposed. Business settings use `/api/admin/settings/business`, described in [`docs/business-settings-api.md`](../../../docs/business-settings-api.md). Fulfilment and delivery quote/payment observations use `/api/admin/orders/[reference]/{fulfilment,delivery-quotes,delivery-payment-events}`. Payment entries are manual observations for off-site delivery payments and do not verify gateway transactions; historical quote payment records remain attached to the original quote, with no correction or replay UI. Production deployment and owner UAT require separate verification.
+
+The Business Overview Dashboard's approved metric definitions, reporting periods, endpoint contracts, independent section error behavior and implementation boundaries are in [`docs/admin-analytics.md`](../../../docs/admin-analytics.md). Its current operations, inventory and recent-order snapshots are not controlled by the selected financial period. Customer analytics can be unavailable while `CUSTOMERS_READS_ENABLED` is disabled; this does not make other dashboard sections unavailable.
 
 Refund screens use the secured owner API and BFF routes. Dated Bachs sandbox evidence exists for simulated refund behavior; production merchant permissions and refund reconciliation remain separate verification requirements. The Playwright suite intercepts same-origin admin routes with deterministic synthetic responses; it does not verify production API access, PostgreSQL behavior, deployment, or owner acceptance.
 

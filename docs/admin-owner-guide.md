@@ -11,6 +11,14 @@ This guide describes the owner screens available on the current reviewed applica
 
 ## Daily work
 
+### Business Overview Dashboard
+
+- Open **Dashboard** to review period-based product revenue, paid orders, purchasing customers, gross average order value, and sales trends. Revenue uses confirmed Bachs payment evidence and subtracts only confirmed refunds; delivery charges are outside these product metrics.
+- Use the date filter to change financial and customer reporting periods. The dashboard reports dates in Africa/Lagos time. Gross sales, confirmed refunds, and payment-review orders are shown separately so a refund or payment issue is not mistaken for a delivery charge or settled profit.
+- Fulfilment workload, inventory alerts, and recent orders show the current operational state; changing the date filter does not change those snapshots. Inventory alerts compare available stock (on hand less reserved) with the configured low-stock threshold.
+- Customer metrics can show **Unavailable** when the customer read feature is disabled. This is different from a count of zero and does not prevent the other dashboard sections from loading.
+- Product rankings show purchased units and gross sales from saved order-item snapshots. They do not estimate item-level refunds or returned quantities.
+
 ### Catalogue and stock
 
 - Use **Products** to search, filter, create drafts and update supported product details or visibility.

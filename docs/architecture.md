@@ -47,6 +47,8 @@ Payment, order, inventory reservation and fulfilment are separate state machines
 
 The browser talks only to the Admin BFF. The BFF stores opaque API sessions in host-only HttpOnly cookies, checks Origin and CSRF on mutations, and calls fixed API routes with server-only credentials. The API enforces owner authorization again. In production, the configured Caddy/admin-proxy path signs trusted client identity; PostgreSQL and the API remain private. Deployment verification of the external network path and secrets remains a release requirement; see [security](security.md), [admin authentication](admin-authentication.md), and [operations](operations.md).
 
+The owner Business Overview Dashboard uses the same Admin BFF and NestJS owner authorization boundary. Its approved metrics, periods, API contracts, customer gate behavior, privacy limits and implementation file ownership are documented in [Admin analytics contract](admin-analytics.md). Analytics is an API module within the existing modular monolith; it does not add a service or direct database access from Admin.
+
 ## Verification boundary
 
 The repository contains implemented catalogue, authentication, checkout, inventory, payments, refunds, policy, notifications, settings and fulfilment paths, with unit, HTTP, PostgreSQL integration and UI tests. Those tests provide code-level evidence, not proof of production DNS, firewall, provider configuration, live email, real R2 delivery, owner acceptance or backup recovery on the client environment. Track outstanding work in Linear and retain dated evidence in `docs/verification/`; do not treat historical reports as current deployment status.
