@@ -26,6 +26,12 @@ export function whatsappContactHref(order: ContactOrder): string | null {
   return `https://wa.me/${number.slice(1)}?text=${encodeURIComponent(message)}`;
 }
 
+export function profileWhatsappContactHref(number: string | null): string | null {
+  if (!number || !/^\+[1-9]\d{6,14}$/.test(number)) return null;
+  const message = "Hello, Auray would like to get in touch with you. Please reply when convenient.";
+  return `https://wa.me/${number.slice(1)}?text=${encodeURIComponent(message)}`;
+}
+
 export function WhatsAppContact({ order, detail = false }: { order: ContactOrder; detail?: boolean }) {
   const href = whatsappContactHref(order);
   if (!href) return null;

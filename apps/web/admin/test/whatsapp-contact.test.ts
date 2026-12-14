@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { whatsappContactHref } from "../src/orders/whatsapp-contact";
+import { profileWhatsappContactHref, whatsappContactHref } from "../src/orders/whatsapp-contact";
 
 const order = { orderReference: "AUR-ORDER-1", orderStatus: "confirmed", fulfilmentStatus: "processing", customer: { name: "Ada Obi", whatsapp: "+2348012345678" } };
 
@@ -48,4 +48,15 @@ test("missing or invalid WhatsApp numbers have no contact link", () => {
 test("accepts valid seven-digit international numbers", () => {
   const href = whatsappContactHref({ ...order, productPaymentStatus: "paid", customer: { name: "Ada", whatsapp: "+6903101" } });
   assert.equal(new URL(href!).pathname, "/6903101");
+});
+
+test("general profile WhatsApp contact uses only a neutral message and the supplied profile number", () => {
+  const href = profileWhatsappContactHref("+2348012345678");
+  assert.ok(href);
+  const url = new URL(href);
+  assert.equal(url.pathname, "/2348012345678");
+  assert.match(url.searchParams.get("text") ?? "", /get in touch/);
+  assert.doesNotMatch(url.searchParams.get("text") ?? "", /order|payment|address|receipt|note|spend/i);
+  assert.equal(profileWhatsappContactHref(null), null);
+  assert.equal(profileWhatsappContactHref("08012345678"), null);
 });

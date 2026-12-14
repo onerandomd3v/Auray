@@ -29,6 +29,17 @@ test("customer listing preserves bounded query parameters and rejects unknown fi
   assert.equal(result.status, 200);
   assert.match(called, /\/v1\/admin\/customers\?page=2&pageSize=20&q=ada$/);
   assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.equal((await listCustomersRoute(ownerRequest(`https://admin.test/api/admin/customers?q=${"x".repeat(121)}`), deps)).status, 400, "overlong search is rejected by the BFF");
+  assert.equal((await listCustomersRoute(ownerRequest("https://admin.test/api/admin/customers?page=1&page=2"), deps)).status, 400, "duplicate query values are rejected");
+});
+
+test("customer detail accepts valid UUIDs and forwards only its bounded history page", async () => {
+  let called = "";
+  const deps = { env: productionEnv, fetcher: async (input: URL | RequestInfo) => { called = String(input); return new Response(JSON.stringify({ data: {} })); } };
+  const result = await getCustomerRoute(ownerRequest("https://admin.test/api/admin/customers"), id, deps);
+  assert.equal(result.status, 200);
+  assert.match(called, new RegExp(`/v1/admin/customers/${id}$`));
+  assert.equal(result.headers.get("cache-control"), "no-store");
 });
 
 test("customer detail and association correction reject malformed requests before forwarding", async () => {
@@ -39,5 +50,35 @@ test("customer detail and association correction reject malformed requests befor
   const invalid = await correctCustomerAssociationRoute(ownerRequest("https://admin.test/api", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), reference, deps);
   assert.equal(invalid.status, 400);
   assert.equal(calls, 0);
+});
+
+test("customer reads require the owner session and association corrections require CSRF", async () => {
+  let calls = 0;
+  const deps = { env: productionEnv, fetcher: async () => { calls += 1; return new Response(JSON.stringify({ data: {} })); } };
+  const unauthenticated = await listCustomersRoute(new Request("https://admin.test/api/admin/customers"), deps);
+  assert.equal(unauthenticated.status, 401);
+
+  const noCsrf = new Request("https://admin.test/api/admin/orders/ARY-1/customer-association/correction", {
+    method: "POST", headers: { cookie: `${adminCookieNames.session}=${session}`, origin: "https://admin.test", "content-type": "application/json" },
+    body: JSON.stringify({ expectedCustomerId: id, targetCustomerId: "00000000-0000-4000-8000-000000000002", reasonCode: "INCORRECT_ASSOCIATION" }),
+  });
+  assert.equal((await correctCustomerAssociationRoute(noCsrf, "ARY-1", deps)).status, 403);
+  assert.equal(calls, 0);
+});
+
+test("association correction forwards expected state and preserves stale conflict response", async () => {
+  let sent: unknown;
+  const deps = { env: productionEnv, fetcher: async (_input: URL | RequestInfo, init?: RequestInit) => {
+    sent = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ code: "CUSTOMER_ASSOCIATION_STALE" }), { status: 409 });
+  } };
+  const request = ownerRequest("https://admin.test/api/admin/orders/ARY-1/customer-association/correction", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expectedCustomerId: id, targetCustomerId: "00000000-0000-4000-8000-000000000002", reasonCode: "OPERATOR_REVIEW" }),
+  });
+  const response = await correctCustomerAssociationRoute(request, "ARY-1", deps);
+  assert.equal(response.status, 409);
+  assert.deepEqual(sent, { expectedCustomerId: id, targetCustomerId: "00000000-0000-4000-8000-000000000002", reasonCode: "OPERATOR_REVIEW" });
+  assert.equal(response.headers.get("cache-control"), "no-store");
 });
 
