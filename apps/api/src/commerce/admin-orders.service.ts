@@ -5,9 +5,11 @@ import type { Pool } from "pg";
 
 const orderStates = new Set(["pending", "confirmed", "completed", "on_hold", "cancelled"]);
 const paymentStates = new Set(["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
+// Kept as an alias for the fulfilment queue added in the parallel COD-472/473 PR.
+const paymentStateSubquery = adminOrderPaymentStateSql;
 const referencePattern = /^[A-Za-z0-9-]{1,40}$/;
 const listSql = `
-with payment_state as (${adminOrderPaymentStateSql}), latest_delivery as (
+with payment_state as (${paymentStateSubquery}), latest_delivery as (
   select distinct on (q.order_id) q.order_id, q.id
   from delivery_quotes q
   where q.status in ('quoted','accepted')
@@ -62,7 +64,7 @@ export class AdminOrdersService {
       values.push(query.productPaymentStatus); filters.push(`coalesce(ps.status,'pending')=$${values.length}`);
     }
     const where = filters.length ? `where ${filters.join(" and ")}` : "";
-    const count = await this.pool.query<{ total: string }>(`select count(*)::text as total from orders o left join (${adminOrderPaymentStateSql}) ps on ps.order_id=o.id ${where}`, [...values]);
+    const count = await this.pool.query<{ total: string }>(`select count(*)::text as total from orders o left join (${paymentStateSubquery}) ps on ps.order_id=o.id ${where}`, [...values]);
     const total = Number(count.rows[0]?.total ?? 0);
     values.push(query.pageSize, (query.page - 1) * query.pageSize);
     const rows = await this.pool.query<OrderRow>(`${listSql} ${where} order by o.created_at desc,o.id desc limit $${values.length - 1} offset $${values.length}`, values);

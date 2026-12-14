@@ -42,6 +42,7 @@ async function main(): Promise<void> {
             [lastOrderId, options.limit],
           );
           if (!candidatesResult.rows.length) { await client.query("rollback"); completedBatch = true; batchSize = 0; break; }
+          const candidateById = new Map(candidatesResult.rows.map((order) => [order.id, order]));
           const candidateIds = candidatesResult.rows.map((order) => order.id);
           await lockCustomerIdentityContacts((statement, values = []) => client.query(statement, values), candidatesResult.rows.map((order: OrderRow) => normalizeCustomerIdentity({ name: order.name, email: order.email, phone: order.phone })));
           const ordersResult = await client.query<OrderRow>(
@@ -50,6 +51,10 @@ async function main(): Promise<void> {
                from orders where id=any($1::uuid[]) and customer_id is null order by id asc for update`,
             [candidateIds],
           );
+          const stableOrders = ordersResult.rows.filter((order) => {
+            const candidate = candidateById.get(order.id);
+            return candidate !== undefined && order.name === candidate.name && order.email === candidate.email && order.phone === candidate.phone;
+          });
           const matchingQuery: CustomerQuery = async (statement, values = []) => {
             const result = await client.query(statement, values);
             if (options.dryRun && statement.includes("from customers where normalized_email")) {
@@ -58,7 +63,7 @@ async function main(): Promise<void> {
             }
             return result;
           };
-          for (const order of ordersResult.rows) {
+          for (const order of stableOrders) {
             const match = await lockAndMatchCustomer(matchingQuery, { name: order.name, email: order.email, phone: order.phone });
             batchCounts[match.reason] += 1;
             if (!options.dryRun) {
@@ -78,7 +83,7 @@ async function main(): Promise<void> {
           if (options.dryRun) await client.query("rollback"); else await client.query("commit");
           if (options.dryRun) simulated = simulatedAttempt;
           for (const reason of REASONS) counts[reason] += batchCounts[reason];
-          processed += ordersResult.rows.length;
+          processed += stableOrders.length;
           lastOrderId = candidatesResult.rows.at(-1)!.id;
           batches += 1;
           completedBatch = true;

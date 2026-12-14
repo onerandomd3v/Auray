@@ -77,6 +77,18 @@ async function waitForAdvisoryLockWaiters(pool: Pool, expected: number, timeoutM
   assert.fail(`timed out waiting for ${expected} PostgreSQL advisory-lock waiters`);
 }
 
+async function waitForBackfillRowLockWaiter(pool: Pool, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ count:string }>(
+      `select count(*)::text as count from pg_stat_activity where application_name='auray-customer-backfill'
+         and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock' and query ilike '%for update%'`);
+    if (Number(rows[0]?.count ?? 0) >= 1) return;
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
+  }
+  assert.fail("timed out waiting for the customer backfill to lock and reload candidate orders");
+}
+
 function runApiScript(name: string, env: NodeJS.ProcessEnv, timeout = 15_000, args: string[] = []) {
   return spawnSync(process.execPath, [
     "--import",
@@ -3572,6 +3584,62 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           "select customer_id as \"customerId\" from orders where id=$1 or order_reference=$2", [partialId,String(concurrentCheckout.data.orderReference)]);
         assert.equal(new Set(concurrentOrderLinks.rows.map((row) => row.customerId)).size, 2,
           "the full checkout cannot be incorrectly associated with a non-matchable partial profile");
+
+        const staleId = "00000000-0000-4000-8000-000000000040";
+        const staleAttemptId = randomUUID();
+        const staleReference = `AUR-BACKFILL-RACE-${randomUUID().slice(0, 8).toUpperCase()}`;
+        const staleEmail = `backfill-race-old-${randomUUID()}@example.invalid`;
+        const correctedEmail = `backfill-race-new-${randomUUID()}@example.invalid`;
+        await pool.query("insert into checkout_attempts(id,idempotency_key,status,policy_version_id,product_total_kobo) values($1,$2,'ordered',$3,2500)",
+          [staleAttemptId, `backfill-race-${randomUUID()}`, currentPolicy.versionId]);
+        await pool.query(
+          `insert into orders(id,checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,customer_phone,
+               delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+           values($1,$2,$3,'pending_payment','unfulfilled','Racing Legacy Guest',$4,'+12025550230',$5::jsonb,2500,$6,$7,now())`,
+          [staleId, staleAttemptId, staleReference, staleEmail, JSON.stringify(legacyAddress), currentPolicy.versionId, currentPolicy.content]);
+        const correctionBarrier = await pool.connect();
+        let correctionPending: Promise<{ changedFields:string[] }> | undefined;
+        let staleBackfillPending: Promise<{ status:number|null;stdout:string;stderr:string }> | undefined;
+        let barrierHeld = false;
+        try {
+          await correctionBarrier.query("begin");
+          await correctionBarrier.query("select id from orders where id=$1 for update", [staleId]);
+          barrierHeld = true;
+          correctionPending = commerce.correctGuestOrderDetails(staleReference,
+            { email: correctedEmail, phone: "+12025550231" }, "BACKFILL_RACE_CORRECTION", "synthetic-backfill-race-case");
+          await waitForLockWaiters(pool, 1, "from orders where order_reference=$1 for update");
+          staleBackfillPending = runApiScriptAsync("backfill-customers.ts", backfillEnv, 15_000,
+            ["--limit=1", `--after-id=${partialId}`]);
+          await waitForBackfillRowLockWaiter(pool);
+        } finally {
+          if (barrierHeld) await correctionBarrier.query("commit");
+          correctionBarrier.release();
+        }
+        assert.ok(correctionPending && staleBackfillPending);
+        const [raceCorrection, staleBackfill] = await Promise.all([correctionPending, staleBackfillPending]);
+        assert.deepEqual(raceCorrection.changedFields.sort(), ["email", "phone"]);
+        assert.equal(staleBackfill.status, 0, `stale-snapshot backfill completes without taking new identity locks: ${staleBackfill.stderr}`);
+        const staleReport = JSON.parse(staleBackfill.stdout.trim()) as { processed:number; batches:number; lastOrderId:string; remainingUnlinkedOrders:number };
+        assert.equal(staleReport.processed, 0, "the stale candidate snapshot is skipped rather than matched under an unexpected identity lock");
+        assert.equal(staleReport.batches, 1);
+        assert.equal(staleReport.lastOrderId, staleId, "the UUID checkpoint advances past the examined candidate");
+        assert.ok(staleReport.remainingUnlinkedOrders >= 1, "the skipped order remains visible to final reconciliation");
+        assert.equal((await pool.query<{ customerId:string|null }>("select customer_id as \"customerId\" from orders where id=$1", [staleId])).rows[0]!.customerId, null);
+        assert.equal(Number((await pool.query("select count(*)::int as count from customers where normalized_email=$1", [correctedEmail])).rows[0]!.count), 0,
+          "the stale batch does not create a profile from the newly corrected contact");
+
+        const catchUp = runApiScript("backfill-customers.ts", backfillEnv, 15_000,
+          ["--limit=1", `--after-id=${partialId}`]);
+        assert.equal(catchUp.status, 0, `uncursored catch-up reprocesses the stale candidate: ${catchUp.stderr}`);
+        const catchUpReport = JSON.parse(catchUp.stdout.trim()) as { processed:number; lastOrderId:string };
+        assert.equal(catchUpReport.processed, 1);
+        assert.equal(catchUpReport.lastOrderId, staleId);
+        const caughtUpOrder = (await pool.query<{ customerId:string; normalizedEmail:string }>(
+          `select o.customer_id as "customerId",c.normalized_email as "normalizedEmail"
+             from orders o join customers c on c.id=o.customer_id where o.id=$1`, [staleId])).rows[0];
+        assert.ok(caughtUpOrder);
+        assert.equal(caughtUpOrder?.normalizedEmail, correctedEmail.toLowerCase(),
+          "the reconciliation sweep links the order using its current contact snapshot");
       });
 
       await t.test("payment initiation reserves once and inquiry consumes only the exactly verified charge", async (t) => {
