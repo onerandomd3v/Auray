@@ -1,6 +1,6 @@
 # Auray Admin owner guide
 
-This guide describes the owner screens available on the current reviewed application build. It does not replace deployment instructions or prove that a production deployment is ready. Ask the Auray technical contact for the approved admin URL and initial sign-in setup. Never send a password, MFA code, recovery code, or browser cookie over chat or email.
+This guide describes owner screens available on the current reviewed application build. A section explicitly marked **Planned** is approved future behavior and is not available on the current build. This guide does not replace deployment instructions or prove that a production deployment is ready. Ask the Auray technical contact for the approved admin URL and initial sign-in setup. Never send a password, MFA code, recovery code, or browser cookie over chat or email.
 
 ## Sign in safely
 
@@ -10,6 +10,12 @@ This guide describes the owner screens available on the current reviewed applica
 4. Use **Sign out** when finished, especially on a shared device. Do not use a public or shared computer for owner work.
 
 ## Daily work
+
+### Planned: Business Overview Dashboard
+
+The approved Business Overview Dashboard will replace the catalogue home at `/` when its implementation ships. It is one dashboard with financial analytics, customer metrics, product performance, inventory alerts, operational workload, recent orders, and quick actions; there will be no separate `/analytics` page. COD-481 records the analytics contracts only. The dashboard and its `/api/admin/analytics/*` data endpoints are not available on the current build, so there is no dashboard action to perform yet.
+
+When implemented, the dashboard will use confirmed Bachs payment evidence and subtract only confirmed refunds; delivery charges will remain outside product metrics. Its date filter will use Africa/Lagos reporting dates for financial and customer periods, while fulfilment workload, inventory alerts, and recent orders show current state. Customer metrics may show **Unavailable** if the customer read feature is disabled. Product rankings will show purchased units and gross sales from saved order-item snapshots without estimating item-level refunds or returned quantities. Full approved rules and proposed data contracts are in [Admin analytics contract](admin-analytics.md).
 
 ### Catalogue and stock
 
