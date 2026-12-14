@@ -75,6 +75,55 @@ export class NotificationsService {
           continue;
         }
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
+        if (row.type === "admin_order.paid") {
+          const client = await pool.connect();
+          let ownerAddressLockAcquisitionStarted = false;
+          let ownerAddressLockHeld = false;
+          try {
+            // This session lock is shared with verifyEmailChange. Keep it across provider I/O, but
+            // avoid holding a transaction or row lock while waiting on SendByte.
+            ownerAddressLockAcquisitionStarted = true;
+            await client.query("select pg_advisory_lock(477,1)");
+            ownerAddressLockHeld = true;
+            ownerAddressLockAcquisitionStarted = false;
+            const owner = await client.query<{ email: string }>("select email from admin_users where id=1");
+            const currentOutbox = await client.query<{ id: string }>(
+              "select id from email_outbox where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+            if (!currentOutbox.rows[0]) continue;
+            if (!owner.rows[0] || owner.rows[0].email !== row.recipient) {
+              await client.query(`update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp()
+                where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt]);
+              continue;
+            }
+            const detailUrl = adminOrderDetailUrl(reference);
+            if (!detailUrl) throw new ProviderError("SendByte", "configuration", false, "admin_origin_invalid");
+            const result = await this.sender.sendTransactional({
+              to: row.recipient,
+              from: row.senderEmail,
+              subject: `New paid order — ${reference}`,
+              html: renderOwnerPaidOrder(data, reference, detailUrl),
+              idempotencyKey: row.key,
+            });
+            const completed = await client.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$3,
+              claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+              where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt, result.providerMessageId]);
+            if (completed.rowCount) sent++;
+          } finally {
+            let discardConnection = ownerAddressLockAcquisitionStarted;
+            try {
+              if (ownerAddressLockHeld) {
+                const unlocked = await client.query<{ pg_advisory_unlock: boolean }>("select pg_advisory_unlock(477,1)");
+                ownerAddressLockHeld = false;
+                if (unlocked.rows[0]?.pg_advisory_unlock !== true) discardConnection = true;
+              }
+            } catch {
+              discardConnection = true;
+            } finally {
+              client.release(discardConnection);
+            }
+          }
+          continue;
+        }
         const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
         const label = row.type === "guest_order.paid" ? "Payment confirmed" : row.type === "guest_order.status" ? "Order update" : "Order received";
         const orderStatus = typeof data.orderStatus === "string" ? data.orderStatus.replaceAll("_", " ") : undefined;
@@ -148,4 +197,36 @@ function formatNgn(koboText: string): string {
   const whole = new Intl.NumberFormat("en-NG").format(kobo / 100n);
   const fraction = (kobo % 100n).toString().padStart(2, "0");
   return `NGN ${whole}.${fraction}`;
+}
+
+function renderOwnerPaidOrder(data: Record<string, unknown>, reference: string, detailUrl: string): string {
+  const customerName = typeof data.customerName === "string" ? data.customerName : "Customer";
+  const amount = typeof data.productTotalKobo === "string" ? formatNgn(data.productTotalKobo) : "";
+  const itemCount = typeof data.purchasedItemCount === "number" && Number.isInteger(data.purchasedItemCount)
+    ? data.purchasedItemCount
+    : null;
+  const dateValue = typeof data.orderDate === "string" ? new Date(data.orderDate) : null;
+  const orderDate = dateValue && !Number.isNaN(dateValue.getTime())
+    ? new Intl.DateTimeFormat("en-NG", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Lagos" }).format(dateValue)
+    : null;
+  return `<p>Product payment has been verified for a new order.</p>` +
+    `<p><strong>Order reference:</strong> ${escapeHtml(reference)}<br>` +
+    `<strong>Customer:</strong> ${escapeHtml(customerName)}<br>` +
+    `${amount ? `<strong>Product total paid:</strong> ${escapeHtml(amount)}<br>` : ""}` +
+    `${itemCount === null ? "" : `<strong>Purchased items:</strong> ${itemCount}<br>`}` +
+    `${orderDate ? `<strong>Order date:</strong> ${escapeHtml(orderDate)}` : ""}</p>` +
+    `<p><a href="${escapeHtml(detailUrl)}">View order in Auray Admin</a></p>`;
+}
+
+function adminOrderDetailUrl(reference: string): string | null {
+  try {
+    const origin = process.env.ADMIN_AUTH_ORIGIN;
+    if (!origin) return null;
+    const base = new URL(origin);
+    const secureProductionOrigin = process.env.NODE_ENV !== "production" || base.protocol === "https:";
+    if (!(base.protocol === "http:" || base.protocol === "https:") || !secureProductionOrigin || base.origin !== origin || base.username || base.password) return null;
+    return new URL(`/orders/${encodeURIComponent(reference)}`, base).toString();
+  } catch {
+    return null;
+  }
 }

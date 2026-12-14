@@ -1,9 +1,18 @@
 import { SendByte, SendByteError, verifyWebhookSignature } from "@sendbyte/node";
 import { ProviderError, type EmailDeliveryEvent, type EmailMessage, type EmailSender, type EmailSendResult } from "./contracts.js";
 
+const SENDBYTE_REQUEST_TIMEOUT_MS = 30_000;
+const SENDBYTE_MAX_ATTEMPTS = 3;
+
 export class SendByteEmailSender implements EmailSender {
   private readonly client: SendByte | undefined;
-  constructor(apiKey?: string, private readonly webhookSecret?: string, client?: SendByte) { if (apiKey) this.client = client ?? new SendByte(apiKey); }
+  constructor(apiKey?: string, private readonly webhookSecret?: string, client?: SendByte) {
+    if (apiKey) this.client = client ?? new SendByte(apiKey, {
+      timeoutMs: SENDBYTE_REQUEST_TIMEOUT_MS,
+      maxAttempts: SENDBYTE_MAX_ATTEMPTS,
+      fetch: withBoundedResponseBody(fetch, SENDBYTE_REQUEST_TIMEOUT_MS),
+    });
+  }
 
   async sendTransactional(message: EmailMessage): Promise<EmailSendResult> {
     if (!this.client) throw new ProviderError("SendByte", "configuration", false);
@@ -39,5 +48,54 @@ export class SendByteEmailSender implements EmailSender {
     return { eventId: text(deliveryId) ?? text(root?.id) ?? "", providerMessageId: text(data?.email_id) ?? text(data?.message_id) ?? "", status, retryable, ...(createdAt && Number.isFinite(createdAt.getTime()) ? { createdAt } : {}) };
   }
 }
+
+/** Keep SendByte's request deadline active until the response body has been consumed. */
+export function withBoundedResponseBody(fetchImpl: typeof fetch, timeoutMs: number): typeof fetch {
+  return async (input, init) => {
+    const upstreamSignal = init?.signal;
+    const controller = new AbortController();
+    const forwardAbort = () => controller.abort(upstreamSignal?.reason);
+    if (upstreamSignal?.aborted) forwardAbort();
+    else upstreamSignal?.addEventListener("abort", forwardAbort, { once: true });
+    let rejectDeadline!: (error: DOMException) => void;
+    const deadline = new Promise<never>((_resolve, reject) => { rejectDeadline = reject; });
+    const timeout = new DOMException("SendByte request timed out", "TimeoutError");
+    const deadlineTimer = setTimeout(() => { controller.abort(timeout); rejectDeadline(timeout); }, timeoutMs);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await Promise.race([fetchImpl(input, { ...init, signal: controller.signal }), deadline]);
+      if (!response.body) return response;
+      const bodyReader = response.body.getReader();
+      reader = bodyReader;
+      const readBody = async (): Promise<ArrayBuffer> => {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        while (true) {
+          const chunk = await bodyReader.read();
+          if (chunk.done) break;
+          chunks.push(chunk.value);
+          size += chunk.value.byteLength;
+        }
+        const body = new ArrayBuffer(size);
+        const bodyView = new Uint8Array(body);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bodyView.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return body;
+      };
+      const body = await Promise.race([readBody(), deadline]);
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    } catch (error) {
+      if (reader) void reader.cancel(error).catch(() => undefined);
+      throw error;
+    } finally {
+      clearTimeout(deadlineTimer);
+      upstreamSignal?.removeEventListener("abort", forwardAbort);
+    }
+  };
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
 function text(value: unknown): string | undefined { return typeof value === "string" && value.length ? value : undefined; }

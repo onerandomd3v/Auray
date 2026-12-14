@@ -28,13 +28,29 @@ test("outbox worker sends with the persistent idempotency key and marks the prov
 
 test("provider outage releases the lease and schedules exponential retry without throwing", async () => {
   const queries: Array<{ sql: string; values?: unknown[] }> = [];
+  let ownerAddressLockHeld = false;
+  const client = { query: async (sql: string) => {
+    if (sql.includes("pg_advisory_lock")) { ownerAddressLockHeld = true; return { rows: [] }; }
+    if (sql.includes("pg_advisory_unlock")) { ownerAddressLockHeld = false; return { rows: [{ pg_advisory_unlock: true }] }; }
+    if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-2" }] };
+    return { rows: [], rowCount: 1 };
+  }, release: () => {} };
   const pool = { query: async (sql: string, values?: unknown[]) => {
     queries.push({ sql, values });
-    if (sql.includes("with candidates")) return { rows: [{ id: "row-2", key: "stable-key", type: "guest_order.paid", recipient: "buyer@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "AUR-2" }, attempt: 3 }] };
+    if (sql.includes("with candidates")) return { rows: [{ id: "row-2", key: "cod477:owner-order-paid:order-2", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "AUR-2" }, attempt: 3 }] };
     return { rows: [], rowCount: 1 };
-  } } as unknown as Pool;
-  const sender = { sendTransactional: async () => { throw new Error("offline"); } } as unknown as EmailSender;
-  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  }, connect: async () => client } as unknown as Pool;
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  const sender = { sendTransactional: async () => { assert.equal(ownerAddressLockHeld, true); throw new Error("offline"); } } as unknown as EmailSender;
+  try {
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+  }
+  assert.equal(ownerAddressLockHeld, false, "provider failure releases the session lock");
   assert.match(queries.at(-1)!.sql, /status='pending'/);
   assert.match(queries.at(-1)!.sql, /attempt_count=\$4/);
   assert.deepEqual(queries.at(-1)!.values, ["row-2", 60, "provider_unavailable", 3]);
@@ -133,6 +149,156 @@ test("order status notifications include the current fulfilment stage", async ()
   await new NotificationsService(pool, sender).dispatch(1);
   assert.match(html, /Order status: paid/);
   assert.match(html, /Fulfilment status: dispatched/);
+});
+
+test("owner paid-order email uses the configured admin detail link and verified payment details", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  let ownerAddressLockHeld = false;
+  const transactionCommands: string[] = [];
+  const client = { query: async (sql: string) => {
+    if (["begin", "commit", "rollback"].includes(sql)) transactionCommands.push(sql);
+    if (sql.includes("pg_advisory_lock")) { ownerAddressLockHeld = true; return { rows: [] }; }
+    if (sql.includes("pg_advisory_unlock")) { ownerAddressLockHeld = false; return { rows: [{ pg_advisory_unlock: true }] }; }
+    if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-owner-paid" }] };
+    return { rows: [], rowCount: 1 };
+  }, release: () => {} };
+  const pool = { connect: async () => client, query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-owner-paid", key: "cod477:owner-order-paid:order-1", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: {
+      orderReference: "ARY-123", customerName: "Amina <script>", productTotalKobo: "12500", purchasedItemCount: 3, orderDate: "2026-12-14T10:30:00.000Z",
+    }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let sentMessage: { to: string; subject: string; html: string; idempotencyKey: string } | undefined;
+  let sentWhileOwnerLocked = false;
+  const sender = { sendTransactional: async (message) => { sentWhileOwnerLocked = ownerAddressLockHeld; sentMessage = message; return { providerMessageId: "msg-owner-paid" }; } } as EmailSender;
+  try {
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+  }
+  assert.ok(sentMessage);
+  assert.equal(sentMessage.to, "owner@example.test");
+  assert.equal(sentMessage.subject, "New paid order — ARY-123");
+  assert.equal(sentMessage.idempotencyKey, "cod477:owner-order-paid:order-1");
+  assert.equal(sentWhileOwnerLocked, true, "owner email changes serialize against an in-flight notification send");
+  assert.equal(ownerAddressLockHeld, false, "the session advisory lock is released after dispatch");
+  assert.deepEqual(transactionCommands, [], "SendByte delivery does not hold a database transaction open");
+  assert.match(sentMessage.html, /Product payment has been verified/);
+  assert.match(sentMessage.html, /NGN 125\.00/);
+  assert.match(sentMessage.html, /Purchased items:<\/strong> 3/);
+  assert.match(sentMessage.html, /Amina &lt;script&gt;/);
+  assert.match(sentMessage.html, /https:\/\/admin\.example\.test\/orders\/ARY-123/);
+  assert.doesNotMatch(sentMessage.html, /guestAccessToken|receiptToken|payment credentials/i);
+});
+
+test("owner lock acquisition failure discards the uncertain database connection", async () => {
+  let releaseArgument: unknown;
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes("pg_advisory_lock")) throw new Error("connection lost while acquiring owner lock");
+      return { rows: [], rowCount: 1 };
+    },
+    release: (error?: unknown) => { releaseArgument = error; },
+  };
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-lock-acquire", key: "lock-acquire-key", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-4" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 }, connect: async () => client } as unknown as Pool;
+  const sender = { sendTransactional: async () => { assert.fail("must not send without an acquired owner lock"); } } as unknown as EmailSender;
+  const result = await new NotificationsService(pool, sender).dispatch(1);
+  assert.deepEqual(result, { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  assert.equal(releaseArgument, true, "pg-pool receives its destroy flag when lock acquisition is uncertain");
+});
+
+test("owner unlock failure discards the connection after recording provider acceptance", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  let releaseArgument: unknown;
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes("pg_advisory_lock")) return { rows: [] };
+      if (sql.includes("pg_advisory_unlock")) throw new Error("connection lost while releasing owner lock");
+      if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+      if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-lock-release" }] };
+      if (sql.includes("set status='sent'")) return { rows: [], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release: (error?: unknown) => { releaseArgument = error; },
+  };
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-lock-release", key: "lock-release-key", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-5" }, attempt: 1 }] }
+    : { rows: [], rowCount: 0 }, connect: async () => client } as unknown as Pool;
+  let sends = 0;
+  const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "accepted-before-unlock-error" }; } } as EmailSender;
+  try {
+    const result = await new NotificationsService(pool, sender).dispatch(1);
+    assert.deepEqual(result, { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+  }
+  assert.equal(sends, 1, "the message was accepted before cleanup failed");
+  assert.equal(releaseArgument, true, "pg-pool receives its destroy flag when lock release is uncertain");
+});
+
+test("owner paid-order notification is cancelled after the login email changes", async () => {
+  const queries: string[] = [];
+  let outboxStatus = "processing";
+  const client = { query: async (sql: string) => {
+    queries.push(sql);
+    if (sql.includes("pg_advisory_unlock")) return { rows: [{ pg_advisory_unlock: true }] };
+    if (sql.includes("pg_advisory_lock")) return { rows: [] };
+    if (sql.includes("select email from admin_users")) return { rows: [{ email: "new-owner@example.test" }] };
+    if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-stale-owner" }] };
+    if (sql.includes("set status='cancelled'")) { outboxStatus = "cancelled"; return { rows: [], rowCount: 1 }; }
+    return { rows: [], rowCount: 1 };
+  }, release: () => {} };
+  const pool = { connect: async () => client, query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-stale-owner", key: "cod477:owner-order-paid:order-stale", type: "admin_order.paid", recipient: "old-owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-2" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let sends = 0;
+  const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "must-not-send" }; } } as unknown as EmailSender;
+  assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 0, failed: 0, requeued: 0 });
+  assert.equal(outboxStatus, "cancelled");
+  assert.equal(sends, 0);
+  assert.ok(queries.includes("select pg_advisory_lock(477,1)"));
+  assert.ok(queries.includes("select pg_advisory_unlock(477,1)"));
+});
+
+test("missing or invalid admin origin fails the owner notice visibly without sending a broken link", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  const originalNodeEnv = process.env.NODE_ENV;
+  try {
+    for (const invalidOrigin of [undefined, "https://admin.example.test/path", "http://admin.example.test"]) {
+      if (invalidOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+      else process.env.ADMIN_AUTH_ORIGIN = invalidOrigin;
+      process.env.NODE_ENV = "production";
+    let failureCode: string | undefined;
+    const client = { query: async (sql: string) => {
+      if (sql.includes("pg_advisory_unlock")) return { rows: [{ pg_advisory_unlock: true }] };
+      if (sql.includes("pg_advisory_lock")) return { rows: [] };
+      if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+      if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-invalid-origin" }] };
+      return { rows: [], rowCount: 1 };
+    }, release: () => {} };
+    const pool = { connect: async () => client, query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes("with candidates")) return { rows: [{ id: "row-invalid-origin", key: "cod477:invalid-origin", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-3" }, attempt: 1 }] };
+      if (sql.includes("set status='failed'")) failureCode = values?.[1] as string;
+      return { rows: [], rowCount: 1 };
+    } } as unknown as Pool;
+    let sends = 0;
+    const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "must-not-send" }; } } as unknown as EmailSender;
+    assert.deepEqual(await new NotificationsService(pool, sender).dispatch(1), { sent: 0, retried: 0, failed: 1, requeued: 0 });
+    assert.equal(failureCode, "admin_origin_invalid");
+      assert.equal(sends, 0);
+    }
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+  }
 });
 
 test("account security challenge mail is resolved from an active challenge and keeps the bearer token in the fragment", async () => {

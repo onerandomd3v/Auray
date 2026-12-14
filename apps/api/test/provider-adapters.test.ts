@@ -6,7 +6,7 @@ import { SendByteError } from "@sendbyte/node";
 import { BachsPaymentGateway, koboToNgnDecimal } from "../src/providers/bachs.adapter.js";
 import { ProviderError } from "../src/providers/contracts.js";
 import { R2ObjectStorage } from "../src/providers/r2.adapter.js";
-import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
+import { SendByteEmailSender, withBoundedResponseBody } from "../src/providers/sendbyte.adapter.js";
 
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
@@ -277,6 +277,20 @@ test("SendByte uses stable idempotency key, verifies signed webhooks and classif
     const transportError = new SendByteEmailSender("sk_test_test", undefined, { emails: { send: async () => { throw new SendByteError("request_failed", "offline", status); } } } as never);
     await assert.rejects(() => transportError.sendTransactional(message), (e: unknown) => e instanceof ProviderError && e.retryable && e.kind === "retryable");
   }
+});
+
+test("SendByte response body stays inside the request deadline", async () => {
+  const boundedFetch = withBoundedResponseBody(async () => new Response("accepted", { status: 202 }), 100);
+  const response = await boundedFetch("https://api.sendbyte.africa/v1/emails");
+  assert.equal(response.status, 202);
+  assert.equal(await response.text(), "accepted");
+
+  let bodyCancelled = false;
+  const stalledBodyFetch = withBoundedResponseBody(async () => new Response(new ReadableStream<Uint8Array>({
+    cancel: () => { bodyCancelled = true; },
+  }), { status: 202 }), 5);
+  await assert.rejects(stalledBodyFetch("https://api.sendbyte.africa/v1/emails"), /SendByte request timed out/);
+  assert.equal(bodyCancelled, true, "timed-out response streams are cancelled");
 });
 
 test("R2 uploads, retrieves and deletes using restricted keys and safe errors", async () => {
