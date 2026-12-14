@@ -12,9 +12,10 @@ import { AdminNamespaceGuard } from "./admin-auth/admin-namespace.guard.js";
 import { NotificationsController } from "./notifications/notifications.controller.js";
 import { NotificationsService } from "./notifications/notifications.service.js";
 import { SettingsModule } from "./settings/settings.module.js";
+import { CustomersModule } from "./customers/customers.module.js";
 
 @Module({
-  imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule, SettingsModule],
+  imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule, SettingsModule, CustomersModule],
   controllers: [AppController, NotificationsController],
   providers: [NotificationsService, { provide: APP_GUARD, useClass: AdminNamespaceGuard }],
 })

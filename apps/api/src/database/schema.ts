@@ -238,6 +238,7 @@ export const orders = pgTable(
     orderReference: varchar("order_reference", { length: 40 }).notNull().unique(),
     orderStatus: varchar("order_status", { length: 24 }).notNull().default("pending_payment"),
     fulfilmentStatus: varchar("fulfilment_status", { length: 24 }).notNull().default("unfulfilled"),
+    customerId: uuid("customer_id").references((): AnyPgColumn => customers.id, { onDelete: "restrict" }),
     customerName: varchar("customer_name", { length: 240 }).notNull(),
     customerEmail: varchar("customer_email", { length: 320 }).notNull(),
     customerPhone: varchar("customer_phone", { length: 40 }).notNull(),
@@ -257,8 +258,35 @@ export const orders = pgTable(
     check("orders_customer_whatsapp_e164_check", sql`${table.customerWhatsapp} is null or ${table.customerWhatsapp} ~ '^\\+[1-9][0-9]{6,14}$'`),
     check("orders_product_total_nonnegative", sql`${table.productTotalKobo} >= 0`),
     index("orders_created_idx").on(table.createdAt),
+    index("orders_customer_created_idx").on(table.customerId, table.createdAt, table.id),
     index("orders_status_created_idx").on(table.orderStatus, table.createdAt),
     index("orders_policy_version_idx").on(table.acceptedPolicyVersionId),
+  ],
+);
+
+export const customers = pgTable(
+  "customers",
+  {
+    id: id(),
+    displayName: varchar("display_name", { length: 240 }).notNull(),
+    email: varchar("email", { length: 320 }).notNull(),
+    phone: varchar("phone", { length: 40 }).notNull(),
+    whatsappNumber: varchar("whatsapp_number", { length: 16 }),
+    normalizedName: text("normalized_name"),
+    normalizedEmail: text("normalized_email"),
+    normalizedPhone: varchar("normalized_phone", { length: 16 }),
+    normalizerVersion: integer("normalizer_version").notNull(),
+    sourceOrderId: uuid("source_order_id").references((): AnyPgColumn => orders.id, { onDelete: "restrict" }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    check("customers_normalizer_version_positive", sql`${table.normalizerVersion} > 0`),
+    check("customers_whatsapp_e164_check", sql`${table.whatsappNumber} is null or ${table.whatsappNumber} ~ '^\\+[1-9][0-9]{6,14}$'`),
+    uniqueIndex("customers_source_order_uq").on(table.sourceOrderId).where(sql`${table.sourceOrderId} is not null`),
+    index("customers_normalized_email_idx").on(table.normalizedEmail),
+    index("customers_normalized_phone_idx").on(table.normalizedPhone),
+    index("customers_normalized_name_idx").on(table.normalizedName),
   ],
 );
 
@@ -816,6 +844,7 @@ export const schema = {
   auditEvents,
   checkoutAttempts,
   checkoutRateLimits,
+  customers,
   deliveryPaymentEvents,
   deliveryQuotes,
   emailDeliveryEvents,

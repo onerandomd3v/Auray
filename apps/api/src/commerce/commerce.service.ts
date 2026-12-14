@@ -14,6 +14,7 @@ import { normalizePhoneNumber } from "@auray/phone-number";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
+import { createCustomerForOrder, lockAndMatchCustomer } from "../customers/customer-identity.js";
 
 const MAX_CART_LINES = 50;
 const MONEY_MAX = BigInt(Number.MAX_SAFE_INTEGER);
@@ -229,6 +230,11 @@ export class CommerceService {
         `update checkout_attempts set status='priced',policy_version_id=$2,product_total_kobo=$3
          where id=$1`, [inserted.id, acceptedPolicy.versionId, total.toString()]);
 
+      const customerMatch = await lockAndMatchCustomer(async (text, values = []) => ({ rows: await this.query(tx, text, values) }), {
+        name: input.customer.name, email: input.customer.email, phone: input.customer.phone,
+        ...(input.customer.phoneRegion ? { phoneRegion: input.customer.phoneRegion } : {}),
+      });
+
       const orderReference = `AUR-${randomUUID().replaceAll("-", "").toUpperCase()}`;
       const order = first(await this.query<{ id: string; createdAt: Date }>(tx,
         `insert into orders (checkout_attempt_id,order_reference,order_status,fulfilment_status,
@@ -242,6 +248,18 @@ export class CommerceService {
           acceptedPolicy.content, acceptedPolicy.acceptedAt,
         ]));
       if (!order) throw new InternalServerErrorException();
+
+      const customerId = customerMatch.customerId ?? await createCustomerForOrder(
+        async (text, values = []) => ({ rows: await this.query(tx, text, values) }),
+        { id: order.id, name: input.customer.name, email: input.customer.email, phone: input.customer.phone, whatsapp: input.customer.whatsapp ?? null },
+        customerMatch.identity,
+      );
+      await this.query(tx, "update orders set customer_id=$2 where id=$1", [order.id, customerId]);
+      await this.writeAudit(tx, null, "customer.order_associated", "order", order.id, {
+        customerId,
+        matchingRuleVersion: customerMatch.identity.version,
+        matchReason: customerMatch.customerId ? "exact_single_match" : customerMatch.reason,
+      });
 
       for (const line of itemSnapshots) {
         await this.query(tx,

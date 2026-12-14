@@ -31,6 +31,8 @@ pnpm --filter @auray/api db:generate -- --name describe_change
 pnpm --filter @auray/api db:migrate
 ```
 
+Customer backfill is a separate bounded operator task and is never run by API startup or a migration. Rehearse it on isolated synthetic PostgreSQL data with `pnpm --filter @auray/api customers:backfill --dry-run --limit=25`; see [customer management rollout](customer-management.md). Customer list/detail reads remain disabled unless `CUSTOMERS_READS_ENABLED=true` is set after reconciliation.
+
 `db:migrate` applies checked-in forward migrations to `DATABASE_MIGRATION_URL` when set, otherwise to `DATABASE_URL`; it does not create the PostgreSQL server or database. Use the direct PostgreSQL endpoint for providers whose pooler does not support migration operations. Before a production migration, take and verify a backup. Recovery uses a separate restore database and the deployment procedure in [operations](operations.md) and [`infra/backup/README.md`](../infra/backup/README.md); do not use destructive reverse SQL against live commerce records.
 
 ## Owner and Admin setup
