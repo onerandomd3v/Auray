@@ -49,7 +49,7 @@ type Props = {
  * and a linked error summary appears above the form after a failed submit.
  */
 export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSameWhatsappChange, onPhoneRegionChange, onSubmit }: Props) {
-  const errorFields = (Object.keys(errors) as Array<DetailsField | "policy">).filter((f): f is DetailsField => f !== "policy");
+  const errorFields = (Object.keys(errors) as Array<DetailsField | "policy">).filter((f): f is DetailsField => f !== "policy" && Boolean(errors[f]?.trim()));
   const visibleErrorFields = [...new Set(errorFields.map((f) => f === "whatsapp" && draft.sameWhatsappAsPhone ? "phone" : f))];
   const field = (name: DetailsField, extra: Record<string, unknown> = {}) => ({
     id: `checkout-${name}`,
@@ -102,7 +102,7 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
         <p className="-mt-4 text-caption text-text-muted">Auray may contact you on WhatsApp about your order and delivery.</p>
       </fieldset>
 
-      <fieldset className="flex flex-col gap-3"><legend className="sr-only">Order note</legend><label htmlFor="checkout-orderNote" className="font-display text-title text-text">Order note <span className="font-sans text-caption text-text-muted">(optional)</span></label><textarea id="checkout-orderNote" disabled={disabled} maxLength={500} value={draft.orderNote} onChange={(event) => onChange("orderNote", event.target.value)} placeholder="Any special instructions regarding your order or delivery?" className="min-h-28 border border-border bg-surface-raised p-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text disabled:cursor-not-allowed disabled:bg-surface-sunken" aria-describedby="checkout-orderNote-count"/><p id="checkout-orderNote-count" className="text-caption text-text-muted">{draft.orderNote.length}/500 characters</p></fieldset>
+      <fieldset className="flex flex-col gap-3"><legend className="sr-only">Order note</legend><label htmlFor="checkout-orderNote" className="font-display text-title text-text">Order note <span className="font-sans text-caption text-text-muted">(optional)</span></label><textarea id="checkout-orderNote" disabled={disabled} value={draft.orderNote} onChange={(event) => onChange("orderNote", event.target.value)} placeholder="Any special instructions regarding your order or delivery?" className="min-h-28 border border-border bg-surface-raised p-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text disabled:cursor-not-allowed disabled:bg-surface-sunken" aria-describedby="checkout-orderNote-count"/><p id="checkout-orderNote-count" className="text-caption text-text-muted">{Array.from(draft.orderNote).length}/500 characters</p></fieldset>
 
       <fieldset className="flex flex-col gap-6">
         <legend className="mb-6 font-display text-title text-text">Delivery address</legend>

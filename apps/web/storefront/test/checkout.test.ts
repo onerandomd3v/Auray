@@ -71,6 +71,8 @@ test("new checkout WhatsApp defaults to phone, supports alternate E.164 contact 
   assert.match(validateDetails(details({ phone: "12345", sameWhatsappAsPhone: true })).errors.phone ?? "", /valid phone number/);
   assert.equal(validateDetails(details({ phone: "12345", sameWhatsappAsPhone: true })).errors.whatsapp, undefined, "same-as-phone errors are attached to the visible phone input");
   assert.match(validateDetails(details({ orderNote: "x".repeat(501) })).errors.orderNote ?? "", /500 characters/);
+  assert.equal(validateDetails(details({ orderNote: "😀".repeat(500) })).details?.orderNote, "😀".repeat(500), "the note limit counts Unicode code points");
+  assert.match(validateDetails(details({ orderNote: "😀".repeat(501) })).errors.orderNote ?? "", /500 characters/);
 });
 
 test("a retryable failed checkout reuses its key unchanged, then drops it when WhatsApp changes", () => {

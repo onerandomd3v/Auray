@@ -2359,7 +2359,7 @@
         },
         "orders_customer_whatsapp_e164_check": {
           "name": "orders_customer_whatsapp_e164_check",
-          "value": "\"orders\".\"customer_whatsapp\" is null or \"orders\".\"customer_whatsapp\" ~ '^\\+[1-9][0-9]{7,14}$'"
+          "value": "\"orders\".\"customer_whatsapp\" is null or \"orders\".\"customer_whatsapp\" ~ '^\\+[1-9][0-9]{6,14}$'"
         },
         "orders_product_total_nonnegative": {
           "name": "orders_product_total_nonnegative",

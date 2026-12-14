@@ -192,6 +192,17 @@ test("checkout accepts no client-controlled money, inventory, payment, or provid
   assert.match(operation("/guest/orders\/{orderReference}\/payment", "post").description, /does not advertise unverified international methods/);
 });
 
+test("checkout WhatsApp schema accepts supported national input with an explicit phone region", () => {
+  const details = spec.components.schemas.GuestDetails;
+  const whatsapp = details.properties.whatsapp;
+  const phoneRegion = details.properties.phoneRegion;
+  assertSchema("0803 123 4567", whatsapp, "GuestDetails.whatsapp");
+  assertSchema("NG", phoneRegion, "GuestDetails.phoneRegion");
+  assert.equal(whatsapp.minLength, 5);
+  assert.equal(whatsapp.maxLength, 40);
+  assert.match(whatsapp.description, /stores a normalized E\.164 value/);
+});
+
 test("checkout token is one-time; idempotent replay contains only order reference and recovery", () => {
   const checkout = operation("/checkouts", "post");
   assert.ok(checkout.parameters.some((parameter) => parameter.$ref === "#/components/parameters/IdempotencyKey"));

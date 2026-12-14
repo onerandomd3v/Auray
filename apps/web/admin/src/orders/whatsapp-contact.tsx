@@ -10,7 +10,7 @@ type ContactOrder = Readonly<{
 
 export function whatsappContactHref(order: ContactOrder): string | null {
   const number = order.customer.whatsapp;
-  if (!number || !/^\+[1-9]\d{7,14}$/.test(number)) return null;
+  if (!number || !/^\+[1-9]\d{6,14}$/.test(number)) return null;
   const firstName = order.customer.name.trim().split(/\s+/)[0] || "there";
   const paymentPending = order.orderStatus === "pending" && order.productPaymentStatus === "pending";
   const paidAndEligible = order.orderStatus === "confirmed" && order.productPaymentStatus === "paid";

@@ -1285,8 +1285,10 @@
           },
           "whatsapp": {
             "type": "string",
-            "pattern": "^\\+[1-9][0-9]{7,14}$",
-            "description": "Optional for legacy checkout clients. New storefront checkouts provide a normalized E.164 WhatsApp number."
+            "minLength": 5,
+            "maxLength": 40,
+            "pattern": "^[+0-9().\\s-]+$",
+            "description": "Optional for legacy checkout clients. Accepts a national-format number with phoneRegion or an international number; the API validates it and stores a normalized E.164 value."
           },
           "phoneRegion": {
             "type": "string",

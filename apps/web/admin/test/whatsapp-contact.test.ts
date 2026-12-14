@@ -44,3 +44,8 @@ test("missing or invalid WhatsApp numbers have no contact link", () => {
   assert.equal(whatsappContactHref({ ...order, productPaymentStatus: "paid", customer: { name: "Ada", whatsapp: null } }), null);
   assert.equal(whatsappContactHref({ ...order, customer: { ...order.customer, whatsapp: "08012345678" }, productPaymentStatus: "paid" }), null);
 });
+
+test("accepts valid seven-digit international numbers", () => {
+  const href = whatsappContactHref({ ...order, productPaymentStatus: "paid", customer: { name: "Ada", whatsapp: "+6903101" } });
+  assert.equal(new URL(href!).pathname, "/6903101");
+});

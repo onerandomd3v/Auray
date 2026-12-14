@@ -9,12 +9,22 @@ exports.normalizePhoneNumber = function normalizePhoneNumber(value, defaultCount
   if (!compact || /[^+\d]/.test(compact) || (compact.match(/\+/g)?.length ?? 0) > 1 || (compact.includes("+") && !compact.startsWith("+"))) return null;
   if (defaultCountry && !COUNTRY_CODES.has(defaultCountry)) return null;
   const legacyNigeriaInternational = !defaultCountry && /^234\d{10}$/.test(compact);
-  const international = compact.startsWith("00") ? `+${compact.slice(2)}` : legacyNigeriaInternational ? `+${compact}` : compact;
-  if (!international.startsWith("+") && (!defaultCountry || !COUNTRY_CODES.has(defaultCountry))) return null;
+  // Give region-aware parsing the original international dialling prefix first:
+  // `00` is a dial-out prefix in the selected region, not part of a global number.
+  const international = legacyNigeriaInternational ? `+${compact}` : compact;
+  if (!international.startsWith("+") && !defaultCountry && !international.startsWith("00")) return null;
   try {
-    const parsed = international.startsWith("+")
+    let parsed = international.startsWith("+")
       ? parsePhoneNumberFromString(international)
-      : parsePhoneNumberFromString(international, defaultCountry);
+      : defaultCountry
+        ? parsePhoneNumberFromString(international, defaultCountry)
+        : international.startsWith("00")
+          ? parsePhoneNumberFromString("+" + international.slice(2))
+          : undefined;
+    // Some previously supported callers send 00 as their international prefix
+    // even where the selected region uses a longer prefix (for example NG uses 009).
+    if (!parsed?.isValid() && defaultCountry && international.startsWith("00"))
+      parsed = parsePhoneNumberFromString("+" + international.slice(2));
     return parsed?.isValid() ? parsed.number : null;
   } catch {
     return null;

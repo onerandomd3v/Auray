@@ -150,6 +150,13 @@ test("checkout: errors are summarised and focused, the review shows the details 
   assert.match(testing.screen.getByText(/Please read and accept the Business Policies to continue/).textContent ?? "", /accept/);
 });
 
+test("checkout error summary excludes cleared and undefined field errors", async () => {
+  const { DetailsForm } = await import("../src/components/checkout/details-form");
+  const { EMPTY_DETAILS } = await import("../src/lib/checkout/details");
+  testing.render(<DetailsForm draft={EMPTY_DETAILS} errors={{ name: undefined, email: "  " }} showSummary onChange={() => {}} onSameWhatsappChange={() => {}} onPhoneRegionChange={() => {}} onSubmit={() => true} disabled={false} />);
+  assert.equal(testing.screen.queryByRole("alert"), null);
+});
+
 test("checkout submission disables the WhatsApp checkbox and order note field", async () => {
   const { DetailsForm } = await import("../src/components/checkout/details-form");
   const { EMPTY_DETAILS } = await import("../src/lib/checkout/details");

@@ -43,7 +43,7 @@ test("fulfilment transition confirms, submits expected version, and reloads auth
   try {
     testing.render(<FulfilmentPanel order={order()} />);
     await testing.screen.findByText("Unfulfilled");
-    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Mark processing" }));
     assert.match(testing.screen.getByRole("dialog").textContent ?? "", /Order AUR-ABC123 will move to Processing/);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
     await testing.screen.findByText("The owner record was updated.");
@@ -267,6 +267,36 @@ test("successful fulfilment mutation refreshes the parent order status badges", 
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
     await testing.waitFor(() => assert.match(testing.screen.getByRole("region", { name: "Order states" }).textContent ?? "", /FulfilmentProcessing/));
     assert.ok(detailReads >= 2, "the order detail adapter is re-read after the fulfilment write");
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("status-aware WhatsApp contact is hidden when a successful fulfilment write cannot refresh the order summary", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let status: OrderRecord["fulfilmentStatus"] = "unfulfilled";
+  let detailReads = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    if (url.endsWith(`/api/admin/orders/${reference}`)) {
+      detailReads += 1;
+      if (detailReads > 1) return new Response("{}", { status: 500 });
+      return response(order({ customer: { name: "Ada", email: "ada@example.test", phone: "+2348012345000", whatsapp: "+2348012345000" } }));
+    }
+    if (method === "PATCH") { status = "processing"; return response({ ...initialFulfilment, fulfilmentStatus: status }); }
+    if (url.endsWith("/fulfilment")) return response({ ...initialFulfilment, fulfilmentStatus: status });
+    if (url.endsWith("/delivery-quotes")) return response([]);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<OrderDetailPage reference={reference} Shell={BareShell} />);
+    await testing.screen.findByRole("link", { name: "Contact via WhatsApp" });
+    testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Mark processing" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Confirm" }));
+    await testing.waitFor(() => assert.equal(testing.screen.getAllByText(/order summary could not be refreshed/i).length, 2));
+    assert.equal(testing.screen.queryByRole("link", { name: "Contact via WhatsApp" }), null,
+      "stale payment and fulfilment badges cannot select a status-aware WhatsApp message");
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 

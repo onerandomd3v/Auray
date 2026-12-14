@@ -3095,12 +3095,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
       const invalidKeys = ["invalid-guest", "invalid-whatsapp", "invalid-note", "missing-acceptance", "false-acceptance", "invalid-policy", "stale-policy"]
         .map((prefix) => `${prefix}-${randomUUID()}`);
+      const nulOrderNoteKey = `invalid-note-nul-${randomUUID()}`;
+      const unicodeOrderNoteKey = `invalid-note-unicode-${randomUUID()}`;
       await assert.rejects(commerce.checkout(invalidKeys[0]!, { ...payload, customer: { ...customer, email: "not-an-email" } }),
         (error: unknown) => statusCode(error) === 400, "invalid guest contact data is rejected");
       await assert.rejects(commerce.checkout(invalidKeys[1]!, { ...payload, customer: { ...customer, whatsapp: "+0123456789" } }),
         (error: unknown) => statusCode(error) === 400, "invalid WhatsApp numbers are rejected");
       await assert.rejects(commerce.checkout(invalidKeys[2]!, { ...payload, customer: { ...customer, orderNote: "x".repeat(501) } }),
         (error: unknown) => statusCode(error) === 400, "order notes over 500 characters are rejected");
+      await assert.rejects(commerce.checkout(nulOrderNoteKey, { ...payload, customer: { ...customer, orderNote: "call\u0000me" } }),
+        (error: unknown) => statusCode(error) === 400, "NUL order notes are rejected before PostgreSQL insertion");
+      await assert.rejects(commerce.checkout(unicodeOrderNoteKey, { ...payload, customer: { ...customer, orderNote: "😀".repeat(501) } }),
+        (error: unknown) => statusCode(error) === 400, "order-note length is capped by Unicode code points");
       await assert.rejects(commerce.checkout(invalidKeys[3]!, { ...payload, policyAccepted: undefined }),
         (error: unknown) => statusCode(error) === 422, "missing affirmative policy acceptance is rejected");
       await assert.rejects(commerce.checkout(invalidKeys[4]!, { ...payload, policyAccepted: false }),
@@ -3109,7 +3115,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         (error: unknown) => statusCode(error) === 422, "malformed policy version IDs are rejected");
       await assert.rejects(commerce.checkout(invalidKeys[6]!, { ...payload, acceptedPolicyVersionId: randomUUID() }),
         (error: unknown) => statusCode(error) === 409, "stale policy versions are rejected");
-      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=any($1::varchar[])", [invalidKeys])).rows[0]!.count), 0,
+      assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=any($1::varchar[])", [[...invalidKeys, nulOrderNoteKey, unicodeOrderNoteKey]])).rows[0]!.count), 0,
         "invalid guest or policy inputs leave no durable idempotency claim");
 
       const missingVariantKey = `missing-variant-${randomUUID()}`;
@@ -3150,6 +3156,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
       assert.ok(persisted.acceptedPolicyAt instanceof Date);
       assert.equal(persisted.whatsapp, "+2348031234567", "checkout normalizes WhatsApp into E.164 inside the transaction");
+      await pool.query("update orders set customer_whatsapp=$2 where id=$1", [persisted.id, "+6903101"]);
+      assert.equal((await pool.query("select customer_whatsapp from orders where id=$1", [persisted.id])).rows[0]?.customer_whatsapp, "+6903101",
+        "the migrated PostgreSQL constraint permits the shared parser's valid seven-digit E.164 result");
+      await pool.query("update orders set customer_whatsapp=$2 where id=$1", [persisted.id, "+2348031234567"]);
       assert.equal(persisted.orderNote, "Please call first", "checkout trims and persists the optional plain-text note");
       const storedToken = (await pool.query<{ tokenHash: string; lifetime: string }>(
         `select token_hash as "tokenHash",extract(epoch from expires_at-issued_at)::text as lifetime

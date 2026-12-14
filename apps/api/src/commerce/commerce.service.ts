@@ -561,7 +561,7 @@ function validateGuest(customer: GuestDetailsInput | undefined): void {
     typeof customer.email !== "string" || customer.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
     typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40 ||
     (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion) === null) ||
-    (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.length > 500))) throw new BadRequestException();
+    (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.includes("\u0000") || Array.from(customer.orderNote).length > 500))) throw new BadRequestException();
   if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
   if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion)!;
   normalizeAddress(customer.deliveryAddress);

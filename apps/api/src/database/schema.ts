@@ -254,7 +254,7 @@ export const orders = pgTable(
   (table) => [
     check("orders_status_check", sql`${table.orderStatus} in ('pending_payment', 'paid', 'on_hold', 'cancelled', 'completed')`),
     check("orders_fulfilment_status_check", sql`${table.fulfilmentStatus} in ('unfulfilled', 'processing', 'dispatched', 'delivered', 'returned')`),
-    check("orders_customer_whatsapp_e164_check", sql`${table.customerWhatsapp} is null or ${table.customerWhatsapp} ~ '^\\+[1-9][0-9]{7,14}$'`),
+    check("orders_customer_whatsapp_e164_check", sql`${table.customerWhatsapp} is null or ${table.customerWhatsapp} ~ '^\\+[1-9][0-9]{6,14}$'`),
     check("orders_product_total_nonnegative", sql`${table.productTotalKobo} >= 0`),
     index("orders_created_idx").on(table.createdAt),
     index("orders_status_created_idx").on(table.orderStatus, table.createdAt),

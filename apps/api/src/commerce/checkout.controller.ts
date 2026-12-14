@@ -33,6 +33,9 @@ import {
   MaxLength,
   Min,
   MinLength,
+  Validate,
+  ValidatorConstraint,
+  type ValidatorConstraintInterface,
   ValidateNested,
 } from "class-validator";
 import { getPhoneRegions } from "@auray/phone-number";
@@ -40,6 +43,13 @@ import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { CommerceService, type CheckoutInput, type CartLineInput, type GuestDetailsInput } from "./commerce.service.js";
 
 const phoneRegionCodes = getPhoneRegions().map(({ country }) => country);
+
+@ValidatorConstraint({ name: "validOrderNote", async: false })
+class ValidOrderNoteConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return typeof value === "string" && !value.includes("\u0000") && Array.from(value).length <= 500;
+  }
+}
 
 class CartLineDto implements CartLineInput {
   @IsUUID("all") variantId!: string;
@@ -66,7 +76,7 @@ class GuestDetailsDto implements GuestDetailsInput {
   @IsString() @MinLength(5) @MaxLength(40) phone!: string;
   @IsOptional() @IsString() @MinLength(5) @MaxLength(40) @Matches(/^[+0-9().\s-]+$/) whatsapp?: string;
   @IsOptional() @IsString() @IsIn(phoneRegionCodes) phoneRegion?: string;
-  @IsOptional() @IsString() @MaxLength(500) orderNote?: string | null;
+  @IsOptional() @IsString() @Validate(ValidOrderNoteConstraint) orderNote?: string | null;
   @ValidateNested() @TransformType(() => DeliveryAddressDto) deliveryAddress!: DeliveryAddressDto;
 }
 

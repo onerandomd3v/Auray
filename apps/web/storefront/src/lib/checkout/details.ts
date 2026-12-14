@@ -66,7 +66,8 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   if (!COUNTRY.test(draft.country)) errors.country = "Choose a country.";
 
   for (const [field, max] of Object.entries(DETAILS_LIMITS) as Array<[DetailsField, number]>) {
-    if (draft[field].length > max && !errors[field]) errors[field] = `Use ${max} characters or fewer.`;
+    const length = field === "orderNote" ? Array.from(draft[field]).length : draft[field].length;
+    if (length > max && !errors[field]) errors[field] = `Use ${max} characters or fewer.`;
   }
 
   if (Object.keys(errors).length) return { details: null, errors };
