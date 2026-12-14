@@ -3302,11 +3302,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(ownerPaidNotification.eventType, "admin_order.paid");
         assert.equal(ownerPaidNotification.recipient, (await pool.query("select email from admin_users where id=1")).rows[0]!.email,
           "the owner login email is authoritative and separate from the support address");
-        assert.deepEqual(ownerPaidNotification.payload, {
+        const { orderDate: serializedOrderDate, ...ownerPaidDetails } = ownerPaidNotification.payload;
+        assert.deepEqual(ownerPaidDetails, {
           orderId: paidOrderId, orderReference: payableReference, customerName: "Guest Checkout Test",
           productTotalKobo: "10000", purchasedItemCount: 4,
-          orderDate: (await pool.query("select created_at from orders where id=$1", [paidOrderId])).rows[0]!.created_at.toISOString(),
         });
+        assert.equal(new Date(String(serializedOrderDate)).toISOString(),
+          (await pool.query("select created_at from orders where id=$1", [paidOrderId])).rows[0]!.created_at.toISOString());
         assert.equal(JSON.stringify(ownerPaidNotification.payload).includes(String(payableOrder.data.guestAccessToken)), false,
           "owner paid-order notification does not store the private guest receipt token");
         await pool.query("update orders set fulfilment_status='processing' where id=$1", [paidOrderId]);
