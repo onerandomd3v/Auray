@@ -22,9 +22,10 @@ export interface CustomerQueryResult<T = Record<string, unknown>> { rows: T[] }
 export type CustomerQuery = (statement: string, values?: unknown[]) => Promise<CustomerQueryResult>;
 
 export async function lockCustomerIdentityContacts(query: CustomerQuery, identities: NormalizedCustomerIdentity[]): Promise<void> {
-  const lockKeys = identities.flatMap((identity) => identity.name && identity.email && identity.phone
-    ? [`${CUSTOMER_LOCK_NAMESPACE}email:${identity.email}`, `${CUSTOMER_LOCK_NAMESPACE}phone:${identity.phone}`]
-    : []);
+  const lockKeys = identities.flatMap((identity) => [
+    ...(identity.email ? [`${CUSTOMER_LOCK_NAMESPACE}email:${identity.email}`] : []),
+    ...(identity.phone ? [`${CUSTOMER_LOCK_NAMESPACE}phone:${identity.phone}`] : []),
+  ]);
   if (!lockKeys.length) return;
   await query(
     `select pg_advisory_xact_lock(lock_key) from (
@@ -65,11 +66,13 @@ export interface CustomerMatchDecision {
 /** Shared checkout/backfill matcher. Caller must be inside its order transaction. */
 export async function lockAndMatchCustomer(query: CustomerQuery, input: CustomerIdentityInput): Promise<CustomerMatchDecision> {
   const identity = normalizeCustomerIdentity(input);
+  // Partial profiles still participate in candidate matching through either available contact.
+  // Serialize their creation before deciding that the identity cannot be exactly matched.
+  await lockCustomerIdentityContacts(query, [identity]);
   if (!identity.name || !identity.email || !identity.phone) {
     return { customerId: null, reason: "non_matchable", identity, candidateCount: 0 };
   }
 
-  await lockCustomerIdentityContacts(query, [identity]);
   const result = await query(
     `select id, normalized_name as "normalizedName", normalized_email as "normalizedEmail", normalized_phone as "normalizedPhone", normalizer_version as "normalizerVersion"
        from customers where normalized_email=$1 or normalized_phone=$2`,

@@ -9,41 +9,52 @@ loadApiLocalEnv();
 
 type OrderRow = { id:string; name:string; email:string; phone:string; whatsapp:string|null; customerId:string|null; createdAt:Date };
 const REASONS = ["exact_single_match", "no_match", "contact_conflict", "multiple_candidates", "non_matchable"] as const;
+const MAX_DRY_RUN_ORDERS = 10_000;
 
 async function main(): Promise<void> {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
   const options = parseArguments(process.argv.slice(2));
+  if (options.dryRun && options.limit * options.batches > MAX_DRY_RUN_ORDERS) {
+    throw new Error(`Dry-run is limited to ${MAX_DRY_RUN_ORDERS} simulated orders per invocation.`);
+  }
   const startedAt = new Date().toISOString();
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2_000, max: 2 });
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 2_000, max: 2, application_name: "auray-customer-backfill" });
   const counts = Object.fromEntries(REASONS.map((reason) => [reason, 0])) as Record<(typeof REASONS)[number], number>;
   let batches = 0;
   let processed = 0;
   let lastOrderId: string | null = options.afterId ?? null;
+  let simulated: Array<{ id:string; normalizedName:string|null; normalizedEmail:string|null; normalizedPhone:string|null; normalizerVersion:number }> = [];
   try {
     while (batches < options.batches) {
       let completedBatch = false;
       let batchSize = 0;
       for (let attempt = 0; attempt < 3 && !completedBatch; attempt += 1) {
         const client = await pool.connect();
+        const simulatedAttempt = options.dryRun ? [...simulated] : simulated;
         const batchCounts = Object.fromEntries(REASONS.map((reason) => [reason, 0])) as Record<(typeof REASONS)[number], number>;
-        let batchLastId: string | null = lastOrderId;
         try {
           await client.query("begin");
-          const ordersResult: { rows: OrderRow[] } = await client.query<OrderRow>(
+          const candidatesResult: { rows: OrderRow[] } = await client.query<OrderRow>(
             `select id,customer_id as "customerId",customer_name as name,customer_email as email,customer_phone as phone,
                     customer_whatsapp as whatsapp,created_at as "createdAt"
                from orders where customer_id is null and ($1::uuid is null or id>$1::uuid)
-              order by id asc limit $2 ${options.dryRun ? "" : "for update skip locked"}`,
+              order by id asc limit $2`,
             [lastOrderId, options.limit],
           );
-          if (!ordersResult.rows.length) { await client.query("rollback"); completedBatch = true; batchSize = 0; break; }
-          await lockCustomerIdentityContacts((statement, values = []) => client.query(statement, values), ordersResult.rows.map((order: OrderRow) => normalizeCustomerIdentity({ name: order.name, email: order.email, phone: order.phone })));
-          const simulated: Array<{ id:string; normalizedName:string|null; normalizedEmail:string|null; normalizedPhone:string|null; normalizerVersion:number }> = [];
+          if (!candidatesResult.rows.length) { await client.query("rollback"); completedBatch = true; batchSize = 0; break; }
+          const candidateIds = candidatesResult.rows.map((order) => order.id);
+          await lockCustomerIdentityContacts((statement, values = []) => client.query(statement, values), candidatesResult.rows.map((order: OrderRow) => normalizeCustomerIdentity({ name: order.name, email: order.email, phone: order.phone })));
+          const ordersResult = await client.query<OrderRow>(
+            `select id,customer_id as "customerId",customer_name as name,customer_email as email,customer_phone as phone,
+                    customer_whatsapp as whatsapp,created_at as "createdAt"
+               from orders where id=any($1::uuid[]) and customer_id is null order by id asc for update`,
+            [candidateIds],
+          );
           const matchingQuery: CustomerQuery = async (statement, values = []) => {
             const result = await client.query(statement, values);
             if (options.dryRun && statement.includes("from customers where normalized_email")) {
               const email = String(values[0]); const phone = String(values[1]);
-              return { rows: [...result.rows, ...simulated.filter((candidate) => candidate.normalizedEmail === email || candidate.normalizedPhone === phone)] };
+              return { rows: [...result.rows, ...simulatedAttempt.filter((candidate) => candidate.normalizedEmail === email || candidate.normalizedPhone === phone)] };
             }
             return result;
           };
@@ -60,15 +71,15 @@ async function main(): Promise<void> {
                 [order.id, JSON.stringify({ customerId, matchingRuleVersion: match.identity.version, matchReason: match.reason })],
               );
             } else if (!match.customerId) {
-              simulated.push({ id: randomUUID(), normalizedName: match.identity.name, normalizedEmail: match.identity.email, normalizedPhone: match.identity.phone, normalizerVersion: match.identity.version });
+              simulatedAttempt.push({ id: randomUUID(), normalizedName: match.identity.name, normalizedEmail: match.identity.email, normalizedPhone: match.identity.phone, normalizerVersion: match.identity.version });
             }
-            batchLastId = order.id;
           }
-          batchSize = ordersResult.rows.length;
+          batchSize = candidatesResult.rows.length;
           if (options.dryRun) await client.query("rollback"); else await client.query("commit");
+          if (options.dryRun) simulated = simulatedAttempt;
           for (const reason of REASONS) counts[reason] += batchCounts[reason];
-          processed += batchSize;
-          lastOrderId = batchLastId;
+          processed += ordersResult.rows.length;
+          lastOrderId = candidatesResult.rows.at(-1)!.id;
           batches += 1;
           completedBatch = true;
         } catch (error) {
@@ -79,7 +90,8 @@ async function main(): Promise<void> {
       }
       if (batchSize === 0 || !completedBatch || batchSize < options.limit) break;
     }
-    process.stdout.write(`${JSON.stringify({ mode: options.dryRun ? "dry-run" : "apply", startedAt, completedAt: new Date().toISOString(), processed, batches, lastOrderId, counts })}\n`);
+    const remaining = await pool.query<{ count:string }>("select count(*)::text as count from orders where customer_id is null");
+    process.stdout.write(`${JSON.stringify({ mode: options.dryRun ? "dry-run-simulation" : "apply", startedAt, completedAt: new Date().toISOString(), processed, batches, lastOrderId, remainingUnlinkedOrders: Number(remaining.rows[0]?.count ?? 0), counts })}\n`);
   } finally { await pool.end(); }
 }
 

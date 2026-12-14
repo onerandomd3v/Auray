@@ -13,7 +13,7 @@ CREATE TABLE customers (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT customers_normalizer_version_positive CHECK (normalizer_version > 0),
   CONSTRAINT customers_whatsapp_e164_check CHECK (whatsapp_number IS NULL OR whatsapp_number ~ '^\+[1-9][0-9]{6,14}$'),
-  CONSTRAINT customers_source_order_fk FOREIGN KEY (source_order_id) REFERENCES orders(id) ON DELETE RESTRICT
+  CONSTRAINT customers_source_order_id_orders_id_fk FOREIGN KEY (source_order_id) REFERENCES orders(id) ON DELETE RESTRICT
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX customers_source_order_uq ON customers(source_order_id) WHERE source_order_id IS NOT NULL;
@@ -26,8 +26,8 @@ CREATE INDEX customers_normalized_name_idx ON customers(normalized_name);
 --> statement-breakpoint
 ALTER TABLE orders ADD COLUMN customer_id uuid;
 --> statement-breakpoint
-ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_customer_id_customers_id_fk FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT NOT VALID;
 --> statement-breakpoint
-ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_fk;
+ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_id_customers_id_fk;
 --> statement-breakpoint
 CREATE INDEX orders_customer_created_idx ON orders(customer_id, created_at, id);

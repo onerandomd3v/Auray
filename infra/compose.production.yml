@@ -107,6 +107,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "4000"
+      CUSTOMERS_READS_ENABLED: ${CUSTOMERS_READS_ENABLED:-false}
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL with the private postgres service hostname}
       AURAY_STOREFRONT_ORIGIN: ${STOREFRONT_ORIGIN:?Set STOREFRONT_ORIGIN}
       ADMIN_AUTH_ORIGIN: ${ADMIN_ORIGIN:?Set ADMIN_ORIGIN}

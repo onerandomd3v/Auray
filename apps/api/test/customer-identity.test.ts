@@ -46,11 +46,16 @@ test("partial, duplicate and missing-key identities remain separate", async () =
 
 test("backfill contact locks are acquired in the common sorted set and dry run is bounded", async () => {
   let statement = "";
-  await lockCustomerIdentityContacts(async (query) => { statement = query; return { rows: [] }; }, [
+  let contacts: string[] = [];
+  await lockCustomerIdentityContacts(async (query, values = []) => { statement = query; contacts = values[0] as string[]; return { rows: [] }; }, [
     normalizeCustomerIdentity({ name: "A", email: "a@example.test", phone: "+12025550100" }),
-    normalizeCustomerIdentity({ name: "B", email: "b@example.test", phone: "+12025550101" }),
+    normalizeCustomerIdentity({ name: "B", email: "b@example.test", phone: "not a phone" }),
   ]);
   assert.match(statement, /order by lock_key/);
+  assert.equal(contacts.some((contact) => contact.endsWith("email:b@example.test")), true,
+    "a partial profile still locks its available email before insertion");
+  assert.equal(contacts.some((contact) => contact.endsWith("phone:not a phone")), false,
+    "non-matchable phones do not create meaningless lock keys");
   assert.deepEqual(parseArguments(["--dry-run", "--limit=25", "--batches=2"]), { dryRun: true, limit: 25, batches: 2, afterId: null });
   assert.throws(() => parseArguments(["--limit=1001"]));
   assert.throws(() => parseArguments(["--dry-run", "--dry-run"]));

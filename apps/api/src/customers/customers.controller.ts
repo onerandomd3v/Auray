@@ -72,5 +72,5 @@ function parsePagination(input: unknown, fallback: number) {
     if (!Number.isSafeInteger(parsed) || parsed > max) throw new BadRequestException({ code: "ADMIN_CUSTOMER_QUERY_INVALID" });
     return parsed;
   };
-  return { page: read(raw.page, 1_000_000, 1), pageSize: read(raw.pageSize, 100, fallback) };
+  return { page: read(raw.page, 10_000, 1), pageSize: read(raw.pageSize, 100, fallback) };
 }
