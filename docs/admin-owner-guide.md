@@ -5,7 +5,7 @@ This guide describes the owner screens available on the current reviewed applica
 ## Sign in safely
 
 1. Open the admin URL supplied by Auray and check that the browser shows the expected HTTPS domain.
-2. Sign in with the owner account and complete the authenticator step. Save recovery codes offline in a private location; each code is single-use.
+2. Sign in with the owner account. For first-time setup or authenticator recovery, open Google Authenticator or another compatible authenticator app and scan the QR code. If scanning is unavailable, choose manual setup in the app and enter the displayed setup key; **Copy setup key** can copy it to the clipboard. Keep the QR code and setup key private, since either can enroll an authenticator for the account. Enter the six-digit code from the app to finish. Save recovery codes offline in a private location; each code is single-use.
 3. If the session expires, sign in again. Do not retry a sensitive action repeatedly if its outcome is unclear; first refresh the relevant record and check its current status.
 4. Use **Sign out** when finished, especially on a shared device. Do not use a public or shared computer for owner work.
 

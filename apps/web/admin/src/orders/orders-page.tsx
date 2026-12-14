@@ -89,7 +89,7 @@ export function OrdersPage({ adapter: providedAdapter, Shell = AdminShell }: { a
   const canNext = Boolean(page && query.page * query.pageSize < page.total);
 
   return <Shell>
-    <PageHeader eyebrow="Commerce" title="Orders" description="Review order snapshots and separate payment, fulfilment and delivery states." />
+    <PageHeader eyebrow="Commerce" title="Orders" description="Review orders, payments, fulfilment and delivery status." />
     {adapterError !== null && <Feedback title="Order management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>The authenticated owner order service could not be reached. No order data or sample records are available in this build.</Feedback>}
     {!providedAdapter && integration.isLoading && <LoadingState label="Loading orders" />}
     {adapter && <>

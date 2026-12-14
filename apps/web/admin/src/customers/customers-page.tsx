@@ -51,7 +51,7 @@ export function CustomersPage({ adapter: initialAdapter }: { adapter?: Customers
 
   const unavailable = customerReadsUnavailable(error);
   return <AdminShell>
-    <PageHeader eyebrow="Commerce" title="Customers" description="Internal guest-order records for owner operations. These records do not verify a person's identity." />
+    <PageHeader eyebrow="Commerce" title="Customers" description="Guest-order records for admin operations." />
     <div className="mb-5 max-w-xl"><SearchInput id="customer-search" label="Search customers" hint="Search by name, email, phone or WhatsApp number." maxLength={120} value={input} onChange={event => setInput(event.target.value.slice(0, 120))} /></div>
     {!adapter && !error && <LoadingState label="Loading customer workspace" />}
     {unavailable && <Feedback title="Customer records are not ready yet">Customer records will be available after reconciliation is complete and customer reads are enabled. No customer data is being shown.</Feedback>}

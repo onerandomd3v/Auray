@@ -48,7 +48,6 @@ export function AccountSecuritySettings({ loginEmail }: { loginEmail: string }) 
     <div className="mb-8 max-w-2xl">
       <p className="mb-1 text-caption text-text-muted">Admin login email</p>
       <p className="m-0 break-all text-small" aria-label="Current admin login email">{loginEmail || "Unavailable"}</p>
-      <p className="mt-2 text-caption text-text-muted">This is separate from the customer support email and SendByte sender address.</p>
     </div>
     <div className="grid max-w-2xl gap-10">
       <form className="grid gap-4" onSubmit={(event) => void changePassword(event)} aria-label="Change admin password">

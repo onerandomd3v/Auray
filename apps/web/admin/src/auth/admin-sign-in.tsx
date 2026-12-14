@@ -7,10 +7,11 @@ import { Alert, Feedback } from "../components/feedback";
 import { Button } from "../components/button";
 import { TextField } from "../components/form-field";
 import { AdminHttpError, adminFetch } from "../client/admin-fetch";
+import { EnrollmentSetup } from "./enrollment-setup";
 
 type AuthStep = "password" | "verify" | "recovery" | "recover-enroll" | "codes";
-type Challenge = Readonly<{ nextStep: "enroll" | "verify" | "recovery"; provisioningUri?: string; totpSecret?: string }>;
-type RecoveryEnrollment = Readonly<{ provisioningUri: string; totpSecret: string; requiresPasswordSetup: boolean }>;
+type Challenge = Readonly<{ nextStep: "enroll" | "verify" | "recovery"; provisioningUri?: string; totpSecret?: string; expiresInSeconds?: number }>;
+type RecoveryEnrollment = Readonly<{ provisioningUri?: string; totpSecret?: string; requiresPasswordSetup: boolean; expiresInSeconds?: number }>;
 type SafeError = Readonly<{ message?: string }>;
 
 async function responseData<T>(response: Response): Promise<T> {
@@ -35,7 +36,30 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [recoveryGrantReady, setRecoveryGrantReady] = useState(resumeRecovery);
+  const [enrollmentExpiresAt, setEnrollmentExpiresAt] = useState<number | null>(null);
   const submissionLock = useRef(false);
+  const enrollmentExpiryTimer = useRef<number | null>(null);
+  const enrollmentExpiryGeneration = useRef(0);
+  const enrollmentCompleted = useRef(false);
+
+  function clearEnrollmentExpiry() {
+    enrollmentExpiryGeneration.current += 1;
+    if (enrollmentExpiryTimer.current !== null) {
+      window.clearTimeout(enrollmentExpiryTimer.current);
+      enrollmentExpiryTimer.current = null;
+    }
+    setEnrollmentExpiresAt(null);
+  }
+
+  function clearCompletedEnrollment() {
+    enrollmentCompleted.current = true;
+    clearEnrollmentExpiry();
+    setChallenge(null);
+    setEnrollment(null);
+    setRecoveryGrantReady(false);
+    setProof("");
+    setPasswordSetup("");
+  }
 
   function beginSubmission(): boolean {
     if (submissionLock.current) return false;
@@ -51,6 +75,8 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
   }
 
   function restartSignIn(message?: string) {
+    clearEnrollmentExpiry();
+    enrollmentCompleted.current = false;
     setChallenge(null);
     setEnrollment(null);
     setRecoveryGrantReady(false);
@@ -68,10 +94,12 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
 
   async function beginSignIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!beginSubmission()) return;
+    enrollmentCompleted.current = false;
     try {
       const response = await fetch("/api/admin/auth/login", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", cache: "no-store", body: JSON.stringify({ email, password }) });
       const result = await responseData<Challenge>(response);
       setChallenge(result);
+      setEnrollmentExpiresAt(result.nextStep === "enroll" && Number.isFinite(result.expiresInSeconds) ? Date.now() + Number(result.expiresInSeconds) * 1000 : null);
       setPassword("");
       setStep(result.nextStep === "recovery" ? "recovery" : "verify");
     } catch (reason) {
@@ -83,6 +111,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
     event.preventDefault(); if (!beginSubmission()) return;
     try {
       const result = await adminFetch<{ recoveryCodes?: string[] }>("/api/admin/auth/mfa/verify", { method: "POST", body: JSON.stringify({ code: proof }) });
+      clearCompletedEnrollment();
       if (result.recoveryCodes?.length) { setRecoveryCodes(result.recoveryCodes); setStep("codes"); }
       else window.location.replace("/");
     } catch (reason) {
@@ -109,6 +138,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
     try {
       const data = await adminFetch<RecoveryEnrollment>("/api/admin/auth/mfa/recovery-enrollment", { method: "POST" });
       setEnrollment(data);
+      setEnrollmentExpiresAt(Number.isFinite(data.expiresInSeconds) ? Date.now() + Number(data.expiresInSeconds) * 1000 : null);
       setError("");
     } catch (reason) {
       if (isChallengeFailure(reason) || reason instanceof AdminHttpError && reason.status === 403) {
@@ -131,6 +161,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
       const body: { code: string; password?: string } = { code: proof };
       if (enrollment?.requiresPasswordSetup) body.password = passwordSetup;
       const result = await adminFetch<{ recoveryCodes: string[] }>("/api/admin/auth/mfa/recovery-enrollment/confirm", { method: "POST", body: JSON.stringify(body) });
+      clearCompletedEnrollment();
       setRecoveryCodes(result.recoveryCodes); setStep("codes");
     } catch (reason) {
       if (isChallengeFailure(reason)) restartSignIn("Recovery enrollment expired or was rejected. Sign in again and use another unused recovery code to restart.");
@@ -141,6 +172,21 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
   useEffect(() => {
     if (resumeRecovery) void resumeRecoveryEnrollment();
   }, [resumeRecovery]);
+
+  useEffect(() => {
+    if (!enrollmentExpiresAt) return;
+    const generation = ++enrollmentExpiryGeneration.current;
+    const timeout = window.setTimeout(() => {
+      if (generation !== enrollmentExpiryGeneration.current || enrollmentCompleted.current) return;
+      enrollmentExpiryTimer.current = null;
+      restartSignIn("Authenticator setup expired. Sign in again to restart safely.");
+    }, Math.max(0, enrollmentExpiresAt - Date.now()));
+    enrollmentExpiryTimer.current = timeout;
+    return () => {
+      window.clearTimeout(timeout);
+      if (enrollmentExpiryTimer.current === timeout) enrollmentExpiryTimer.current = null;
+    };
+  }, [enrollmentExpiresAt]);
 
   function finishAndContinue() { window.location.replace("/"); }
 
@@ -162,7 +208,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
       </form>}
 
       {step === "verify" && <div className="grid gap-5">
-        {challenge?.nextStep === "enroll" && <Feedback title="Register an authenticator">Add Auray to your authenticator with the provisioning link or enter this setup key manually: <strong className="break-all">{challenge.totpSecret}</strong><br /><a className="mt-2 inline-block underline underline-offset-4" href={challenge.provisioningUri}>Open authenticator app</a></Feedback>}
+        {challenge?.nextStep === "enroll" && <EnrollmentSetup title="Register an authenticator" provisioningUri={challenge.provisioningUri} totpSecret={challenge.totpSecret} />}
         <form className="grid gap-4" onSubmit={(event) => void completeTotp(event)}>
           <TextField id="admin-totp" label="Six-digit authenticator code" inputMode="numeric" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />
           <Button type="submit" disabled={busy || proof.length !== 6}>{busy ? "Verifying…" : challenge?.nextStep === "enroll" ? "Enable authenticator" : "Sign in"}</Button>
@@ -180,7 +226,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
 
       {step === "recover-enroll" && <div className="grid gap-5">
         {enrollment ? <>
-          <Feedback title="Register a replacement authenticator">Add Auray using the provisioning link or enter this setup key manually: <strong className="break-all">{enrollment.totpSecret}</strong><br /><a className="mt-2 inline-block underline underline-offset-4" href={enrollment.provisioningUri}>Open authenticator app</a></Feedback>
+          <EnrollmentSetup title="Register a replacement authenticator" provisioningUri={enrollment.provisioningUri} totpSecret={enrollment.totpSecret} />
           {enrollment.requiresPasswordSetup && <TextField id="admin-new-password" label="New owner password" type="password" autoComplete="new-password" value={passwordSetup} onChange={(event) => setPasswordSetup(event.target.value)} required minLength={8} maxLength={256} />}
           <form className="grid gap-4" onSubmit={(event) => void finishRecovery(event)}>
             <TextField id="admin-new-totp" label="Six-digit code from the new authenticator" inputMode="numeric" autoComplete="one-time-code" value={proof} onChange={(event) => setProof(event.target.value.replace(/\D/g, "").slice(0, 6))} required minLength={6} maxLength={6} />

@@ -45,7 +45,7 @@ export function FulfilmentPage({ adapter: initialAdapter }: { adapter?: Fulfilme
   useEffect(() => { void load(); return () => { sequence.current += 1; }; }, [load]);
   const total = data?.total ?? 0;
   return <AdminShell>
-    <PageHeader eyebrow="Commerce" title="Fulfilment" description="Work through paid orders and review completed delivery history. Delivery fees are arranged and recorded outside the website." />
+    <PageHeader eyebrow="Commerce" title="Fulfilment" description="Work through paid orders and review completed delivery history." />
     <div className="mb-5 flex gap-2 overflow-x-auto border-b border-border" role="tablist" aria-label="Fulfilment stages">
       {stages.map(({ status, label }) => <button key={status} type="button" role="tab" aria-selected={stage === status} onClick={() => { if (status === stage) return; setStage(status); setPageNumber(1); setData(null); setLoading(true); setError(null); }} className={`min-h-12 shrink-0 border-b-2 px-3 text-small ${stage === status ? "border-text font-semibold" : "border-transparent text-text-muted"}`}>
         {label}{data && <span className="ml-2 rounded-pill bg-surface-muted px-2 py-0.5 text-caption">{data.counts[status]}</span>}
