@@ -98,6 +98,89 @@ test("recovery grant resumes after reload without resubmitting the consumed reco
   }
 });
 
+test("initial enrollment expiry cannot dismiss recovery codes after successful verification", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = csrfCookie("C".repeat(43));
+  const originalUrl = dom.window.location.href;
+  dom.reconfigure({ url: "http://localhost/login" });
+  const recoveryCode = "SYNTHETIC-INITIAL-RECOVERY-CODE";
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (path.endsWith("/login")) return jsonResponse({
+      nextStep: "enroll",
+      provisioningUri: "otpauth://totp/Auray?secret=SYNTHETICINITIALSECRET",
+      totpSecret: "SYNTHETICINITIALSECRET",
+      expiresInSeconds: 0.05,
+    });
+    if (path.endsWith("/mfa/verify")) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return jsonResponse({ recoveryCodes: [recoveryCode] });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+  try {
+    testing.render(<AdminSignIn />);
+    testing.fireEvent.change(testing.screen.getByLabelText(/^Email/), { target: { value: "owner@example.test" } });
+    testing.fireEvent.change(testing.screen.getByLabelText(/^Password/), { target: { value: "a long test password" } });
+    testing.fireEvent.submit(testing.screen.getByRole("button", { name: "Continue" }).closest("form")!);
+    testing.fireEvent.change(await testing.screen.findByLabelText(/^Six-digit authenticator code/), { target: { value: "123456" } });
+    testing.fireEvent.submit(testing.screen.getByRole("button", { name: "Enable authenticator" }).closest("form")!);
+
+    assert.equal(await testing.screen.findByText(recoveryCode).then((node) => node.textContent), recoveryCode);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    assert.ok(testing.screen.getByText("Save these recovery codes"));
+    assert.ok(testing.screen.getByText(recoveryCode));
+    assert.equal(testing.screen.queryByText("SYNTHETICINITIALSECRET"), null);
+    assert.equal(testing.screen.queryByRole("button", { name: "Enable authenticator" }), null);
+    assert.equal(testing.screen.queryByLabelText(/^Password/), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreCookie();
+    dom.reconfigure({ url: originalUrl });
+  }
+});
+
+test("recovery grant expiry cannot dismiss recovery codes after successful confirmation", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = csrfCookie("D".repeat(43));
+  const originalUrl = dom.window.location.href;
+  dom.reconfigure({ url: "http://localhost/login" });
+  const recoveryCode = "SYNTHETIC-REPLACEMENT-RECOVERY-CODE";
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (path.endsWith("/mfa/recovery-enrollment")) return jsonResponse({
+      provisioningUri: "otpauth://totp/Auray?secret=SYNTHETICREPLACEMENTSECRET",
+      totpSecret: "SYNTHETICREPLACEMENTSECRET",
+      requiresPasswordSetup: false,
+      expiresInSeconds: 0.05,
+    });
+    if (path.endsWith("/mfa/recovery-enrollment/confirm")) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return jsonResponse({ recoveryCodes: [recoveryCode] });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+  try {
+    testing.render(<AdminSignIn resumeRecovery />);
+    testing.fireEvent.change(await testing.screen.findByLabelText(/^Six-digit code from the new authenticator/), { target: { value: "123456" } });
+    testing.fireEvent.submit(testing.screen.getByRole("button", { name: "Confirm new authenticator" }).closest("form")!);
+
+    assert.equal(await testing.screen.findByText(recoveryCode).then((node) => node.textContent), recoveryCode);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    assert.ok(testing.screen.getByText("Save these recovery codes"));
+    assert.ok(testing.screen.getByText(recoveryCode));
+    assert.equal(testing.screen.queryByText("SYNTHETICREPLACEMENTSECRET"), null);
+    assert.equal(testing.screen.queryByRole("button", { name: "Confirm new authenticator" }), null);
+    assert.equal(testing.screen.queryByLabelText(/^New owner password/), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreCookie();
+    dom.reconfigure({ url: originalUrl });
+  }
+});
+
 test("browser session refresh follows protected route navigation and stays idle in development", async () => {
   let refreshes = 0;
   const refresh = async () => { refreshes += 1; };

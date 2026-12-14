@@ -38,6 +38,28 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
   const [recoveryGrantReady, setRecoveryGrantReady] = useState(resumeRecovery);
   const [enrollmentExpiresAt, setEnrollmentExpiresAt] = useState<number | null>(null);
   const submissionLock = useRef(false);
+  const enrollmentExpiryTimer = useRef<number | null>(null);
+  const enrollmentExpiryGeneration = useRef(0);
+  const enrollmentCompleted = useRef(false);
+
+  function clearEnrollmentExpiry() {
+    enrollmentExpiryGeneration.current += 1;
+    if (enrollmentExpiryTimer.current !== null) {
+      window.clearTimeout(enrollmentExpiryTimer.current);
+      enrollmentExpiryTimer.current = null;
+    }
+    setEnrollmentExpiresAt(null);
+  }
+
+  function clearCompletedEnrollment() {
+    enrollmentCompleted.current = true;
+    clearEnrollmentExpiry();
+    setChallenge(null);
+    setEnrollment(null);
+    setRecoveryGrantReady(false);
+    setProof("");
+    setPasswordSetup("");
+  }
 
   function beginSubmission(): boolean {
     if (submissionLock.current) return false;
@@ -53,10 +75,11 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
   }
 
   function restartSignIn(message?: string) {
+    clearEnrollmentExpiry();
+    enrollmentCompleted.current = false;
     setChallenge(null);
     setEnrollment(null);
     setRecoveryGrantReady(false);
-    setEnrollmentExpiresAt(null);
     setProof("");
     setPassword("");
     setPasswordSetup("");
@@ -71,6 +94,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
 
   async function beginSignIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!beginSubmission()) return;
+    enrollmentCompleted.current = false;
     try {
       const response = await fetch("/api/admin/auth/login", { method: "POST", headers: { "content-type": "application/json" }, credentials: "same-origin", cache: "no-store", body: JSON.stringify({ email, password }) });
       const result = await responseData<Challenge>(response);
@@ -87,6 +111,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
     event.preventDefault(); if (!beginSubmission()) return;
     try {
       const result = await adminFetch<{ recoveryCodes?: string[] }>("/api/admin/auth/mfa/verify", { method: "POST", body: JSON.stringify({ code: proof }) });
+      clearCompletedEnrollment();
       if (result.recoveryCodes?.length) { setRecoveryCodes(result.recoveryCodes); setStep("codes"); }
       else window.location.replace("/");
     } catch (reason) {
@@ -136,6 +161,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
       const body: { code: string; password?: string } = { code: proof };
       if (enrollment?.requiresPasswordSetup) body.password = passwordSetup;
       const result = await adminFetch<{ recoveryCodes: string[] }>("/api/admin/auth/mfa/recovery-enrollment/confirm", { method: "POST", body: JSON.stringify(body) });
+      clearCompletedEnrollment();
       setRecoveryCodes(result.recoveryCodes); setStep("codes");
     } catch (reason) {
       if (isChallengeFailure(reason)) restartSignIn("Recovery enrollment expired or was rejected. Sign in again and use another unused recovery code to restart.");
@@ -149,10 +175,17 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
 
   useEffect(() => {
     if (!enrollmentExpiresAt) return;
+    const generation = ++enrollmentExpiryGeneration.current;
     const timeout = window.setTimeout(() => {
+      if (generation !== enrollmentExpiryGeneration.current || enrollmentCompleted.current) return;
+      enrollmentExpiryTimer.current = null;
       restartSignIn("Authenticator setup expired. Sign in again to restart safely.");
     }, Math.max(0, enrollmentExpiresAt - Date.now()));
-    return () => window.clearTimeout(timeout);
+    enrollmentExpiryTimer.current = timeout;
+    return () => {
+      window.clearTimeout(timeout);
+      if (enrollmentExpiryTimer.current === timeout) enrollmentExpiryTimer.current = null;
+    };
   }, [enrollmentExpiresAt]);
 
   function finishAndContinue() { window.location.replace("/"); }
