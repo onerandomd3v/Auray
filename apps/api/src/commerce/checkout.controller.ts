@@ -60,7 +60,7 @@ class GuestDetailsDto implements GuestDetailsInput {
   @IsString() @MinLength(1) @MaxLength(240) name!: string;
   @IsEmail() @MaxLength(320) email!: string;
   @IsString() @MinLength(5) @MaxLength(40) phone!: string;
-  @IsOptional() @IsString() @Matches(/^\+[1-9]\d{7,14}$/) whatsapp?: string;
+  @IsOptional() @IsString() @MinLength(5) @MaxLength(40) @Matches(/^[+0-9().\s-]+$/) whatsapp?: string;
   @IsOptional() @IsString() @MaxLength(500) orderNote?: string | null;
   @ValidateNested() @TransformType(() => DeliveryAddressDto) deliveryAddress!: DeliveryAddressDto;
 }
