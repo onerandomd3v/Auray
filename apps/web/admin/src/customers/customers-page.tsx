@@ -41,7 +41,7 @@ export function CustomersPage({ adapter: initialAdapter }: { adapter?: Customers
     try {
       const result = await adapter.list(page, pageSize, query);
       if (requestId === sequence.current) {
-        if (result.total === 0 && page > 1) setPage(1);
+        if (page > 1 && (page - 1) * pageSize >= result.total) setPage(Math.max(1, Math.ceil(result.total / pageSize)));
         else setData(result);
       }
     } catch (reason) { if (requestId === sequence.current) setError(reason); }

@@ -27,6 +27,27 @@ export class CustomersService {
     return { data: rows.rows.map(mapCustomer), total: Number(total.rows[0]?.total ?? 0), page: query.page, pageSize: query.pageSize };
   }
 
+  async correctionTargets(query: { page: number; pageSize: number; q?: string; excludeCustomerId?: string }) {
+    this.requireReadsEnabled();
+    const pool = this.requirePool();
+    const values: unknown[] = [query.excludeCustomerId ?? null];
+    let filter = "where ($1::uuid is null or c.id <> $1::uuid)";
+    if (query.q) {
+      values.push(query.q);
+      const search = values.length;
+      filter += ` and (position(lower($${search}) in lower(c.display_name))>0 or position(lower($${search}) in lower(c.email))>0 or position(lower($${search}) in lower(c.phone))>0 or position(lower($${search}) in lower(coalesce(c.whatsapp_number,'')))>0)`;
+    }
+    const total = await pool.query<{ total: string }>(`select count(*)::text as total from customers c ${filter}`, values);
+    values.push(query.pageSize, (query.page - 1) * query.pageSize);
+    const rows = await pool.query(
+      `select c.id,c.display_name as "displayName",c.email,c.phone,c.whatsapp_number as "whatsappNumber"
+         from customers c ${filter}
+        order by lower(c.display_name),c.created_at,c.id limit $${values.length - 1} offset $${values.length}`,
+      values,
+    );
+    return { data: rows.rows, total: Number(total.rows[0]?.total ?? 0), page: query.page, pageSize: query.pageSize };
+  }
+
   async detail(customerId: string, page: number, pageSize: number) {
     this.requireReadsEnabled();
     const pool = this.requirePool();

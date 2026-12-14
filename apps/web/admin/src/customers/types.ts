@@ -15,6 +15,8 @@ export type CustomerSummary = Readonly<{
 }>;
 
 export type CustomerPage = Readonly<{ data: CustomerSummary[]; total: number; page: number; pageSize: number }>;
+export type CustomerCorrectionTarget = Readonly<Pick<CustomerSummary, "id" | "displayName" | "email" | "phone" | "whatsappNumber">>;
+export type CustomerCorrectionTargetPage = Readonly<{ data: CustomerCorrectionTarget[]; total: number; page: number; pageSize: number }>;
 export type CustomerOrder = Readonly<{
   orderReference: string;
   createdAt: string;
@@ -37,3 +39,4 @@ export type CustomerAssociationCorrection = Readonly<{
   action?: "create_separate_profile";
   reasonCode: "INCORRECT_ASSOCIATION" | "SHARED_CONTACT" | "CUSTOMER_REQUEST" | "OPERATOR_REVIEW";
 }>;
+export type CustomerAssociationCorrectionResult = Readonly<{ orderReference: string; previousCustomerId: string | null; customerId: string }>;

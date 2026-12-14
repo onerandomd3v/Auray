@@ -20,6 +20,19 @@ export async function listCustomersRoute(request: Request, dependencies: AdminBf
   return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
 }
 
+export async function listCustomerCorrectionTargetsRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
+  if (request.method !== "GET") return adminError(405, "METHOD_NOT_ALLOWED");
+  const params = new URL(request.url).searchParams;
+  if ([...params.keys()].some((key) => !["page", "pageSize", "q", "excludeCustomerId"].includes(key)) || [...params.keys()].some((key) => params.getAll(key).length !== 1)) return adminError(400, "CUSTOMER_QUERY_INVALID");
+  const q = params.get("q"); const excludeCustomerId = params.get("excludeCustomerId");
+  if (!validPositiveQuery(params.get("page"), 10_000) || !validPositiveQuery(params.get("pageSize"), 100) || q !== null && (q.length > 120 || q.includes("\0")) || excludeCustomerId !== null && !UUID.test(excludeCustomerId)) return adminError(400, "CUSTOMER_QUERY_INVALID");
+  const query = new URLSearchParams();
+  for (const key of ["page", "pageSize", "q", "excludeCustomerId"] as const) { const value = params.get(key); if (value !== null) query.set(key, value); }
+  const result = await callAdminApi(request, `/v1/admin/customers/correction-targets${query.size ? `?${query.toString()}` : ""}`, "GET", "session", undefined, dependencies);
+  if (!isAdminApiResult(result)) return result;
+  return refreshAdminSessionCookies(adminJson(result.payload, result.status), request, result.status);
+}
+
 export async function getCustomerRoute(request: Request, customerId: string, dependencies: AdminBffDependencies = {}): Promise<Response> {
   if (request.method !== "GET") return adminError(405, "METHOD_NOT_ALLOWED");
   if (!UUID.test(customerId)) return adminError(404, "CUSTOMER_NOT_FOUND");

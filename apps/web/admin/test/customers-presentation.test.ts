@@ -5,6 +5,9 @@ import { customerReadsUnavailable, formatCustomerDate, formatCustomerMoney, purc
 test("customer kobo formatting preserves large integer precision", () => {
   assert.equal(formatCustomerMoney("123456789012345678901"), "₦1,234,567,890,123,456,789.01");
   assert.equal(formatCustomerMoney("5"), "₦0.05");
+  assert.equal(formatCustomerMoney("0"), "₦0.00");
+  assert.equal(formatCustomerMoney("-1"), "-₦0.01");
+  assert.equal(formatCustomerMoney("-123456789012345678901"), "-₦1,234,567,890,123,456,789.01");
   assert.equal(formatCustomerMoney("1.5"), "Unavailable");
 });
 

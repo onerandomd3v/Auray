@@ -1,9 +1,10 @@
 export function formatCustomerMoney(kobo: string): string {
-  if (!/^(0|[1-9]\d*)$/.test(kobo)) return "Unavailable";
+  if (!/^-?(0|[1-9]\d*)$/.test(kobo)) return "Unavailable";
   const amount = BigInt(kobo);
-  const whole = amount / 100n;
-  const fraction = String(amount % 100n).padStart(2, "0");
-  return `₦${new Intl.NumberFormat("en-NG", { maximumFractionDigits: 0 }).format(whole)}.${fraction}`;
+  const absolute = amount < 0n ? -amount : amount;
+  const whole = absolute / 100n;
+  const fraction = String(absolute % 100n).padStart(2, "0");
+  return `${amount < 0n ? "-" : ""}₦${new Intl.NumberFormat("en-NG", { maximumFractionDigits: 0 }).format(whole)}.${fraction}`;
 }
 
 export function formatCustomerDate(value: string | null): string {

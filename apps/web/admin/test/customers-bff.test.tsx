@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { adminCookieNames, isAllowedAdminApiPath } from "../src/server/admin-bff";
-import { correctCustomerAssociationRoute, getCustomerRoute, listCustomersRoute } from "../src/server/customer-routes";
+import { correctCustomerAssociationRoute, getCustomerRoute, listCustomerCorrectionTargetsRoute, listCustomersRoute } from "../src/server/customer-routes";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const reference = "AUR-ABC123";
@@ -14,10 +14,24 @@ function ownerRequest(url: string, init?: RequestInit) {
 test("customer API paths stay owner scoped and bounded through the BFF allowlist", () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/customers?page=2&pageSize=25&q=ada"), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/customers/${id}?page=1&pageSize=20`), true);
+  assert.equal(isAllowedAdminApiPath(`/v1/admin/customers/correction-targets?page=2&pageSize=20&q=ada&excludeCustomerId=${id}`), true);
+  assert.equal(isAllowedAdminApiPath(`/v1/admin/customers/correction-targets?excludeCustomerId=bad`), false);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/orders/${reference}/customer-association/correction`), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/customers?page=0"), false);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/customers/${id}?q=private`), false);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/customers/${id}/merge`), false);
+});
+
+test("correction target lookup uses the owner session, bounded search, current-profile exclusion and no-store", async () => {
+  let called = "";
+  const deps = { env: productionEnv, fetcher: async (input: URL | RequestInfo) => { called = String(input); return new Response(JSON.stringify({ data: { data: [], total: 0, page: 2, pageSize: 20 } })); } };
+  const url = `https://admin.test/api/admin/customers/correction-targets?page=2&pageSize=20&q=ada&excludeCustomerId=${id}`;
+  const response = await listCustomerCorrectionTargetsRoute(ownerRequest(url), deps);
+  assert.equal(response.status, 200);
+  assert.match(called, new RegExp(`/v1/admin/customers/correction-targets\\?page=2&pageSize=20&q=ada&excludeCustomerId=${id}$`));
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal((await listCustomerCorrectionTargetsRoute(ownerRequest("https://admin.test/api/admin/customers/correction-targets?excludeCustomerId=bad"), deps)).status, 400);
+  assert.equal((await listCustomerCorrectionTargetsRoute(new Request("https://admin.test/api/admin/customers/correction-targets"), deps)).status, 401);
 });
 
 test("customer listing preserves bounded query parameters and rejects unknown fields", async () => {
