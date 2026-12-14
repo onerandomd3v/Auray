@@ -31,7 +31,7 @@ test("provider outage releases the lease and schedules exponential retry without
   let ownerAddressLockHeld = false;
   const client = { query: async (sql: string) => {
     if (sql.includes("pg_advisory_lock")) { ownerAddressLockHeld = true; return { rows: [] }; }
-    if (sql.includes("pg_advisory_unlock")) { ownerAddressLockHeld = false; return { rows: [] }; }
+    if (sql.includes("pg_advisory_unlock")) { ownerAddressLockHeld = false; return { rows: [{ pg_advisory_unlock: true }] }; }
     if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
     if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-2" }] };
     return { rows: [], rowCount: 1 };
@@ -193,12 +193,62 @@ test("owner paid-order email uses the configured admin detail link and verified 
   assert.doesNotMatch(sentMessage.html, /guestAccessToken|receiptToken|payment credentials/i);
 });
 
+test("owner lock acquisition failure discards the uncertain database connection", async () => {
+  let releaseArgument: unknown;
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes("pg_advisory_lock")) throw new Error("connection lost while acquiring owner lock");
+      return { rows: [], rowCount: 1 };
+    },
+    release: (error?: unknown) => { releaseArgument = error; },
+  };
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-lock-acquire", key: "lock-acquire-key", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-4" }, attempt: 1 }] }
+    : { rows: [], rowCount: 1 }, connect: async () => client } as unknown as Pool;
+  const sender = { sendTransactional: async () => { assert.fail("must not send without an acquired owner lock"); } } as unknown as EmailSender;
+  const result = await new NotificationsService(pool, sender).dispatch(1);
+  assert.deepEqual(result, { sent: 0, retried: 1, failed: 0, requeued: 0 });
+  assert.equal(releaseArgument, true, "pg-pool receives its destroy flag when lock acquisition is uncertain");
+});
+
+test("owner unlock failure discards the connection after recording provider acceptance", async () => {
+  const originalAdminOrigin = process.env.ADMIN_AUTH_ORIGIN;
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  let releaseArgument: unknown;
+  const client = {
+    query: async (sql: string) => {
+      if (sql.includes("pg_advisory_lock")) return { rows: [] };
+      if (sql.includes("pg_advisory_unlock")) throw new Error("connection lost while releasing owner lock");
+      if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
+      if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-lock-release" }] };
+      if (sql.includes("set status='sent'")) return { rows: [], rowCount: 1 };
+      return { rows: [], rowCount: 1 };
+    },
+    release: (error?: unknown) => { releaseArgument = error; },
+  };
+  const pool = { query: async (sql: string) => sql.includes("with candidates")
+    ? { rows: [{ id: "row-lock-release", key: "lock-release-key", type: "admin_order.paid", recipient: "owner@example.test", senderEmail: "Auray <orders@example.test>", payload: { orderReference: "ARY-5" }, attempt: 1 }] }
+    : { rows: [], rowCount: 0 }, connect: async () => client } as unknown as Pool;
+  let sends = 0;
+  const sender = { sendTransactional: async () => { sends++; return { providerMessageId: "accepted-before-unlock-error" }; } } as EmailSender;
+  try {
+    const result = await new NotificationsService(pool, sender).dispatch(1);
+    assert.deepEqual(result, { sent: 1, retried: 0, failed: 0, requeued: 0 });
+  } finally {
+    if (originalAdminOrigin === undefined) delete process.env.ADMIN_AUTH_ORIGIN;
+    else process.env.ADMIN_AUTH_ORIGIN = originalAdminOrigin;
+  }
+  assert.equal(sends, 1, "the message was accepted before cleanup failed");
+  assert.equal(releaseArgument, true, "pg-pool receives its destroy flag when lock release is uncertain");
+});
+
 test("owner paid-order notification is cancelled after the login email changes", async () => {
   const queries: string[] = [];
   let outboxStatus = "processing";
   const client = { query: async (sql: string) => {
     queries.push(sql);
-    if (sql.includes("pg_advisory_lock") || sql.includes("pg_advisory_unlock")) return { rows: [] };
+    if (sql.includes("pg_advisory_unlock")) return { rows: [{ pg_advisory_unlock: true }] };
+    if (sql.includes("pg_advisory_lock")) return { rows: [] };
     if (sql.includes("select email from admin_users")) return { rows: [{ email: "new-owner@example.test" }] };
     if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-stale-owner" }] };
     if (sql.includes("set status='cancelled'")) { outboxStatus = "cancelled"; return { rows: [], rowCount: 1 }; }
@@ -226,7 +276,8 @@ test("missing or invalid admin origin fails the owner notice visibly without sen
       process.env.NODE_ENV = "production";
     let failureCode: string | undefined;
     const client = { query: async (sql: string) => {
-      if (sql.includes("pg_advisory_lock") || sql.includes("pg_advisory_unlock")) return { rows: [] };
+      if (sql.includes("pg_advisory_unlock")) return { rows: [{ pg_advisory_unlock: true }] };
+      if (sql.includes("pg_advisory_lock")) return { rows: [] };
       if (sql.includes("select email from admin_users")) return { rows: [{ email: "owner@example.test" }] };
       if (sql.includes("select id from email_outbox")) return { rows: [{ id: "row-invalid-origin" }] };
       return { rows: [], rowCount: 1 };

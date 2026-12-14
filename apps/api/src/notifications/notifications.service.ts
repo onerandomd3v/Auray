@@ -77,12 +77,15 @@ export class NotificationsService {
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         if (row.type === "admin_order.paid") {
           const client = await pool.connect();
+          let ownerAddressLockAcquisitionStarted = false;
           let ownerAddressLockHeld = false;
           try {
             // This session lock is shared with verifyEmailChange. Keep it across provider I/O, but
             // avoid holding a transaction or row lock while waiting on SendByte.
+            ownerAddressLockAcquisitionStarted = true;
             await client.query("select pg_advisory_lock(477,1)");
             ownerAddressLockHeld = true;
+            ownerAddressLockAcquisitionStarted = false;
             const owner = await client.query<{ email: string }>("select email from admin_users where id=1");
             const currentOutbox = await client.query<{ id: string }>(
               "select id from email_outbox where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
@@ -106,10 +109,17 @@ export class NotificationsService {
               where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt, result.providerMessageId]);
             if (completed.rowCount) sent++;
           } finally {
+            let discardConnection = ownerAddressLockAcquisitionStarted;
             try {
-              if (ownerAddressLockHeld) await client.query("select pg_advisory_unlock(477,1)");
+              if (ownerAddressLockHeld) {
+                const unlocked = await client.query<{ pg_advisory_unlock: boolean }>("select pg_advisory_unlock(477,1)");
+                ownerAddressLockHeld = false;
+                if (unlocked.rows[0]?.pg_advisory_unlock !== true) discardConnection = true;
+              }
+            } catch {
+              discardConnection = true;
             } finally {
-              client.release();
+              client.release(discardConnection);
             }
           }
           continue;
