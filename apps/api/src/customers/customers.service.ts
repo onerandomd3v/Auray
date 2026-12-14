@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { createCustomerForOrder, lockAndMatchCustomer, lockCustomerIdentityContacts, normalizeCustomerIdentity } from "./customer-identity.js";
 import { adminOrderPaymentStateSql } from "../commerce/order-payment-state.sql.js";
+import { orderFinancialTotalsSql } from "../reporting/financial-facts.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REFERENCE = /^[A-Za-z0-9-]{1,40}$/;
@@ -64,7 +65,7 @@ export class CustomersService {
               coalesce(ps.status,'pending') as "productPaymentStatus",
               coalesce(pay.paid,false) as "successfullyPaid",
               coalesce(pay.net_kobo,'0') as "netProductSpendKobo"
-         from orders o left join (${orderFinancialsSql}) pay on pay.order_id=o.id
+         from orders o left join (${orderFinancialTotalsSql}) pay on pay.order_id=o.id
          left join (${adminOrderPaymentStateSql}) ps on ps.order_id=o.id
         where o.customer_id=$1 order by o.created_at desc,o.id desc limit $2 offset $3`,
       [customerId, pageSize, (page - 1) * pageSize],
@@ -139,50 +140,9 @@ export class CustomersService {
   }
 }
 
-const orderFinancialsSql = `
-with eligible_captures as (
-  select pa.id,pa.order_id,pa.amount_kobo,pa.provider_reference
-    from payment_attempts pa join orders o on o.id=pa.order_id
-   where pa.status='succeeded' and pa.provider='bachs' and pa.order_currency='NGN' and pa.provider_currency='NGN'
-     and pa.amount_kobo=o.product_total_kobo
-     and pa.provider_amount_unit='decimal_major'
-     and pa.provider_amount ~ '^[0-9]+\\.[0-9]{2}$' and pa.provider_amount::numeric*100=pa.amount_kobo
-     and pa.provider_amount_paid ~ '^[0-9]+\\.[0-9]{2}$'
-     and pa.provider_reference is not null and pa.provider_session_id is not null and pa.confirmed_at is not null
-     and pa.provider_fee_amount ~ '^[0-9]+\\.[0-9]{2}$' and pa.provider_fee_currency='NGN'
-     and ((pa.provider_merchant_bears_cost=true and pa.provider_fee_paid_by='merchant' and pa.provider_amount_paid::numeric*100=pa.amount_kobo)
-       or (pa.provider_merchant_bears_cost=false and pa.provider_fee_paid_by in ('merchant','platform') and pa.provider_amount_paid::numeric*100=pa.amount_kobo)
-       or (pa.provider_merchant_bears_cost=false and coalesce(pa.provider_fee_paid_by,'customer')='customer'
-         and pa.provider_amount_paid::numeric*100=pa.amount_kobo+pa.provider_fee_amount::numeric*100))
-     and exists(select 1 from payment_events pe where pe.payment_attempt_id=pa.id and pe.next_status='succeeded'
-       and pe.event_type='provider_reconciled_success' and pe.details->>'checkoutId'=pa.provider_session_id
-       and pe.details->>'chargeId'=pa.provider_reference and pe.details->>'baseAmount'=pa.provider_amount
-       and pe.details->>'amountPaid'=pa.provider_amount_paid and pe.details->>'feeAmount'=pa.provider_fee_amount
-       and pe.details->>'feeCurrency'=pa.provider_fee_currency)
-     and not exists(select 1 from payment_attempts unresolved where unresolved.order_id=pa.order_id and unresolved.status in ('disputed','underpaid','on_hold'))
-), capture_refunds as (
-  select ec.id as payment_attempt_id,coalesce(sum((ra.refunded_amount::numeric*100)::bigint),0)::bigint as refunded_kobo
-    from eligible_captures ec
-    left join refund_requests rr on rr.payment_attempt_id=ec.id and rr.status='succeeded' and rr.currency='NGN'
-    left join refund_attempts ra on ra.refund_request_id=rr.id and ra.provider='bachs' and ra.status='succeeded'
-      and ra.confirmed_at is not null and ra.provider_currency='NGN'
-      and ra.provider_reference is not null and ra.provider_refund_id is not null and ra.provider_charge_id=ec.provider_reference
-      and ra.provider_amount ~ '^[0-9]+\\.[0-9]{2}$' and ra.provider_amount::numeric*100=rr.amount_kobo
-      and ra.refunded_amount ~ '^[0-9]+\\.[0-9]{2}$' and ra.refunded_amount::numeric*100<=rr.amount_kobo
-      and exists(select 1 from refund_events re where re.refund_request_id=rr.id and re.refund_attempt_id=ra.id
-        and re.event_type='provider.refund_succeeded' and re.status='succeeded'
-        and re.details->>'chargeId'=ec.provider_reference and re.details->>'reference'=ra.provider_reference
-        and re.details->>'providerRefundId'=ra.provider_refund_id
-        and re.details->>'requestedAmount'=ra.provider_amount and re.details->>'refundedAmount'=ra.refunded_amount
-        and re.details->>'currency'=ra.provider_currency)
-   group by ec.id
-)
-select ec.order_id,true as paid, sum(ec.amount_kobo-coalesce(cr.refunded_kobo,0))::text as net_kobo
-  from eligible_captures ec left join capture_refunds cr on cr.payment_attempt_id=ec.id group by ec.order_id`;
-
 function customerSummarySql(selectedCustomers: string) {
   return `
-with selected_customers as (${selectedCustomers}), payment_financials as (${orderFinancialsSql}), stats as (
+with selected_customers as (${selectedCustomers}), payment_financials as (${orderFinancialTotalsSql}), stats as (
  select o.customer_id,min(o.created_at) as first_order_at,max(o.created_at) as most_recent_order_at,count(*) as order_count,
    count(*) filter(where coalesce(pay.paid,false)) as paid_order_count,
    coalesce(sum(pay.net_kobo::numeric),0)::text as net_product_spend_kobo
