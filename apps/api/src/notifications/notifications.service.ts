@@ -77,21 +77,19 @@ export class NotificationsService {
         const reference = typeof data.orderReference === "string" ? data.orderReference : "your order";
         if (row.type === "admin_order.paid") {
           const client = await pool.connect();
+          let ownerAddressLockHeld = false;
           try {
-            await client.query("begin");
-            // Serialize dispatch with owner email changes. The lock stays held through provider acceptance,
-            // so a message can only be accepted before the address becomes superseded.
-            const owner = await client.query<{ email: string }>("select email from admin_users where id=1 for share");
+            // This session lock is shared with verifyEmailChange. Keep it across provider I/O, but
+            // avoid holding a transaction or row lock while waiting on SendByte.
+            await client.query("select pg_advisory_lock(477,1)");
+            ownerAddressLockHeld = true;
+            const owner = await client.query<{ email: string }>("select email from admin_users where id=1");
             const currentOutbox = await client.query<{ id: string }>(
-              "select id from email_outbox where id=$1 and status='processing' and attempt_count=$2 for update", [row.id, row.attempt]);
-            if (!currentOutbox.rows[0]) {
-              await client.query("commit");
-              continue;
-            }
+              "select id from email_outbox where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+            if (!currentOutbox.rows[0]) continue;
             if (!owner.rows[0] || owner.rows[0].email !== row.recipient) {
               await client.query(`update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp()
                 where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt]);
-              await client.query("commit");
               continue;
             }
             const detailUrl = adminOrderDetailUrl(reference);
@@ -106,13 +104,13 @@ export class NotificationsService {
             const completed = await client.query(`update email_outbox set status='sent',delivery_status='sent',provider_message_id=$3,
               claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
               where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt, result.providerMessageId]);
-            await client.query("commit");
             if (completed.rowCount) sent++;
-          } catch (error) {
-            await client.query("rollback");
-            throw error;
           } finally {
-            client.release();
+            try {
+              if (ownerAddressLockHeld) await client.query("select pg_advisory_unlock(477,1)");
+            } finally {
+              client.release();
+            }
           }
           continue;
         }

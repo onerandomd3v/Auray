@@ -1108,6 +1108,7 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     await this.rateLimit("email-verification-capacity|1", 60);
     const tokenHash = hash(token);
     const verified = await this.transaction(async (client) => {
+      await client.query("select pg_advisory_xact_lock(477,1)");
       const ownerResult = await client.query<AdminRecord>(
         "select id,email,password_hash,totp_secret_encrypted,totp_enabled_at,totp_last_step,credential_version,disabled_at,mfa_state from admin_users where id=1 for update",
       );
