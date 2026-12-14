@@ -133,7 +133,7 @@ test("checkout: errors are summarised and focused, the review shows the details 
   assert.ok(testing.screen.getByText((_, element) => element?.textContent === "Please call first.\nLeave the parcel with reception."), "the plain-text note remains multiline in review");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Edit details" }));
   await settle();
-  assert.equal((testing.screen.getByRole("textbox", { name: "Optional" }) as HTMLTextAreaElement).value, "Please call first.\nLeave the parcel with reception.", "review navigation preserves the note");
+  assert.equal((testing.screen.getByRole("textbox", { name: /Order note/ }) as HTMLTextAreaElement).value, "Please call first.\nLeave the parcel with reception.", "review navigation preserves the note");
   testing.fireEvent.click(testing.screen.getByRole("checkbox", { name: "Same as my phone number" }));
   type(/WhatsApp number/, "+1 (202) 555-0100");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
