@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -20,6 +20,8 @@ import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
 import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
 import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
+import { CustomersService } from "../src/customers/customers.service.js";
+import { lockCustomerIdentityContacts, normalizeCustomerIdentity } from "../src/customers/customer-identity.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -63,12 +65,52 @@ async function waitForPostgresWaitEvent(pool: Pool, event: string, pattern: stri
   assert.fail(`timed out waiting for PostgreSQL event ${event} on ${pattern}`);
 }
 
-function runApiScript(name: string, env: NodeJS.ProcessEnv, timeout = 15_000) {
+async function waitForAdvisoryLockWaiters(pool: Pool, expected: number, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ count:string }>(
+      `select count(*)::text as count from pg_stat_activity where pid<>pg_backend_pid() and state='active'
+         and wait_event_type='Lock' and query ilike '%pg_advisory_xact_lock%'`);
+    if (Number(rows[0]?.count ?? 0) >= expected) return;
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
+  }
+  assert.fail(`timed out waiting for ${expected} PostgreSQL advisory-lock waiters`);
+}
+
+async function waitForBackfillRowLockWaiter(pool: Pool, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ count:string }>(
+      `select count(*)::text as count from pg_stat_activity where application_name='auray-customer-backfill'
+         and pid<>pg_backend_pid() and state='active' and wait_event_type='Lock' and query ilike '%for update%'`);
+    if (Number(rows[0]?.count ?? 0) >= 1) return;
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 25));
+  }
+  assert.fail("timed out waiting for the customer backfill to lock and reload candidate orders");
+}
+
+function runApiScript(name: string, env: NodeJS.ProcessEnv, timeout = 15_000, args: string[] = []) {
   return spawnSync(process.execPath, [
     "--import",
     "tsx",
     resolve(process.cwd(), "scripts", name),
+    ...args,
   ], { cwd: process.cwd(), env: { ...process.env, ...env }, encoding: "utf8", timeout });
+}
+
+function runApiScriptAsync(name: string, env: NodeJS.ProcessEnv, timeout = 15_000, args: string[] = []): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(process.execPath, ["--import", "tsx", resolve(process.cwd(), "scripts", name), ...args], {
+      cwd: process.cwd(), env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
+    let stdout = ""; let stderr = "";
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill("SIGTERM"), timeout);
+    child.once("error", (error) => { clearTimeout(timer); rejectRun(error); });
+    child.once("close", (code) => { clearTimeout(timer); resolveRun({ status: code, stdout, stderr }); });
+  });
 }
 
 function hasApiError(error: unknown, status: number, code: string): boolean {
@@ -113,6 +155,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  const customerMigration = await pool.query<{ name: string; nullable: string | null }>(
+    `select c.column_name as name,c.is_nullable as nullable from information_schema.columns c
+      where c.table_schema='public' and ((c.table_name='customers' and c.column_name=any($1::text[]))
+        or (c.table_name='orders' and c.column_name='customer_id'))`,
+    [["id", "display_name", "email", "phone", "whatsapp_number", "normalized_name", "normalized_email", "normalized_phone", "normalizer_version", "source_order_id", "created_at", "updated_at"]],
+  );
+  assert.equal(customerMigration.rows.find((row) => row.name === "customer_id")?.nullable, "YES", "historical orders can be read during the expand/backfill rollout");
+  assert.equal(customerMigration.rows.filter((row) => row.name !== "customer_id").length, 12, "customer profiles persist contact, normalization, provenance, and timestamps");
+  const customerIndexes = await pool.query<{ name: string; definition: string }>(
+    "select indexname as name,indexdef as definition from pg_indexes where schemaname='public' and tablename='customers'",
+  );
+  assert.equal(customerIndexes.rows.some((row) => row.name === "customers_source_order_uq"), true, "source-order provenance is unique for retry safety");
+  assert.equal(customerIndexes.rows.some((row) => /unique/i.test(row.definition) && /normalized_(email|phone)/.test(row.definition)), false,
+    "shared contact match values are never unique constraints");
+  const customerForeignKey = await pool.query<{ validated: boolean }>(
+    "select convalidated as validated from pg_constraint where conrelid='public.orders'::regclass and conname='orders_customer_id_customers_id_fk'",
+  );
+  assert.equal(customerForeignKey.rows[0]?.validated, true, "the restrictive customer link is validated by migration 0028");
   const orderContactColumns = await pool.query<{ column_name: string; is_nullable: string }>(
     "select column_name,is_nullable from information_schema.columns where table_schema='public' and table_name='orders' and column_name=any($1::text[])",
     [["customer_whatsapp", "customer_order_note"]],
@@ -130,6 +190,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");
   const mediaOrphanFenceMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0026_product_media_orphan_fences.sql", import.meta.url))).digest("hex");
   const orderWhatsappNoteMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0027_order_whatsapp_note_snapshot.sql", import.meta.url))).digest("hex");
+  const customerRecordsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0028_customer_records.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
@@ -199,6 +260,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");
+        await migrationClient.query("drop table if exists customers");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [customerRecordsMigrationHash]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_whatsapp_e164_check, drop column if exists customer_order_note, drop column if exists customer_whatsapp");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [orderWhatsappNoteMigrationHash]);
         await migrationClient.query("drop table if exists admin_account_security_challenges");
@@ -579,7 +643,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 35, "expected all commerce, admin-auth and media-recovery tables in public schema");
+  assert.equal(Number(tables[0]?.count), 36, "expected all commerce, customer, admin-auth and media-recovery tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(
@@ -3276,6 +3340,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
                  o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote"
           from orders o where o.order_reference=$1`, [orderReference])).rows[0]!;
       assert.equal(persisted.total, "7500");
+      const checkoutCustomer = (await pool.query<{ id:string; customerId:string; sourceOrderId:string }>(
+        `select o.id,o.customer_id as "customerId",c.source_order_id as "sourceOrderId"
+           from orders o join customers c on c.id=o.customer_id where o.id=$1`, [persisted.id])).rows[0]!;
+      assert.equal(checkoutCustomer.customerId.length, 36, "new checkouts associate an internal customer within order creation");
+      assert.equal(checkoutCustomer.sourceOrderId, persisted.id, "the creating order is retained as unique customer provenance");
       assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
       assert.ok(persisted.acceptedPolicyAt instanceof Date);
       assert.equal(persisted.whatsapp, "+2348031234567", "checkout normalizes WhatsApp into E.164 inside the transaction");
@@ -3343,7 +3412,358 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const replay = await commerce.checkout(idempotencyKey, { ...payload, customer: { ...customer, name: "Changed valid body" } });
       assert.deepEqual(replay, { replay: true, orderReference });
       assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from customers where source_order_id=$1", [persisted.id])).rows[0]!.count), 1,
+        "an idempotent checkout replay does not create a second customer profile");
       assert.equal(Number((await pool.query("select count(*)::int as count from stock_reservations where checkout_attempt_id=$1", [persisted.checkoutAttemptId])).rows[0]!.count), 0);
+
+      await t.test("parallel matching checkouts share one profile while conflicts and corrections remain separate", async (t) => {
+        const firstFixture = await makeFixture(`customer-match-a-${randomUUID().slice(0, 8)}`, [3]);
+        const secondFixture = await makeFixture(`customer-match-b-${randomUUID().slice(0, 8)}`, [3]);
+        const sharedEmail = `customer-match-${randomUUID()}@example.invalid`;
+        const firstIdentity = { name: "  Straße   Guest ", email: sharedEmail, phone: "+1 (202) 555-0100", whatsapp: "+12025550111", deliveryAddress: customer.deliveryAddress };
+        const secondIdentity = { name: "STRASSE GUEST", email: sharedEmail.toUpperCase(), phone: "+12025550100", whatsapp: "+12025550112", deliveryAddress: customer.deliveryAddress };
+        const [firstCreated, secondCreated] = await Promise.all([
+          commerce.checkout(`customer-match-a-${randomUUID()}`, { ...payload, items: [{ variantId: firstFixture.variantIds[0]!, quantity: 1 }], customer: firstIdentity }),
+          commerce.checkout(`customer-match-b-${randomUUID()}`, { ...payload, items: [{ variantId: secondFixture.variantIds[0]!, quantity: 1 }], customer: secondIdentity }),
+        ]);
+        assert.equal(firstCreated.replay || secondCreated.replay, false);
+        if (firstCreated.replay || secondCreated.replay) assert.fail("distinct matching checkouts must create distinct orders");
+        const matchedOrders = await pool.query<{ id:string; customerId:string; name:string; email:string; phone:string }>(
+          `select id,customer_id as "customerId",customer_name as name,customer_email as email,customer_phone as phone
+             from orders where order_reference=any($1::varchar[]) order by id`,
+          [[String(firstCreated.data.orderReference), String(secondCreated.data.orderReference)]],
+        );
+        assert.equal(matchedOrders.rows.length, 2);
+        assert.equal(matchedOrders.rows[0]!.customerId, matchedOrders.rows[1]!.customerId, "concurrent equivalent contacts resolve to one unambiguous profile");
+        assert.deepEqual(new Set(matchedOrders.rows.map((row) => row.name)), new Set([firstIdentity.name, secondIdentity.name]), "original order contact snapshots remain distinct");
+        const matchingProfileId = matchedOrders.rows[0]!.customerId;
+
+        const conflictFixture = await makeFixture(`customer-match-c-${randomUUID().slice(0, 8)}`, [2]);
+        const overlapFixture = await makeFixture(`customer-match-d-${randomUUID().slice(0, 8)}`, [2]);
+        const conflictEmail = `customer-conflict-${randomUUID()}@example.invalid`;
+        const overlapEmail = `customer-overlap-${randomUUID()}@example.invalid`;
+        const [conflictOne, conflictTwo, conflictThree] = await Promise.all([
+          commerce.checkout(`customer-conflict-a-${randomUUID()}`, { ...payload, items: [{ variantId: firstFixture.variantIds[0]!, quantity: 1 }], customer: { ...firstIdentity, email: conflictEmail, phone: "+12025550120" } }),
+          commerce.checkout(`customer-conflict-b-${randomUUID()}`, { ...payload, items: [{ variantId: conflictFixture.variantIds[0]!, quantity: 1 }], customer: { ...firstIdentity, email: conflictEmail, phone: "+442070313000" } }),
+          commerce.checkout(`customer-conflict-c-${randomUUID()}`, { ...payload, items: [{ variantId: overlapFixture.variantIds[0]!, quantity: 1 }], customer: { ...firstIdentity, email: overlapEmail, phone: "+12025550120" } }),
+        ]);
+        if (conflictOne.replay || conflictTwo.replay || conflictThree.replay) assert.fail("overlapping conflict fixtures must create orders");
+        const conflicted = await pool.query<{ customerId:string }>(
+          "select customer_id as \"customerId\" from orders where order_reference=any($1::varchar[])",
+          [[String(conflictOne.data.orderReference), String(conflictTwo.data.orderReference), String(conflictThree.data.orderReference)]],
+        );
+        assert.equal(new Set(conflicted.rows.map((row) => row.customerId)).size, 3,
+          "concurrent overlaps on email and phone create separate profiles without a false exact match");
+
+        const customers = new CustomersService(pool);
+        const priorReadsFlag = process.env.CUSTOMERS_READS_ENABLED;
+        delete process.env.CUSTOMERS_READS_ENABLED;
+        await assert.rejects(customers.list({ page: 1, pageSize: 25 }), (error: unknown) => statusCode(error) === 503,
+          "customer reads remain disabled before reconciliation");
+        const current = matchedOrders.rows[0]!;
+        const target = conflicted.rows[0]!.customerId;
+        const preEnableCorrection = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: target, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        assert.equal(preEnableCorrection.customerId, target, "owner corrections remain available for reconciliation while customer reads are disabled");
+        await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: target, targetCustomerId: matchingProfileId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        process.env.CUSTOMERS_READS_ENABLED = "true";
+        t.after(() => { if (priorReadsFlag === undefined) delete process.env.CUSTOMERS_READS_ENABLED; else process.env.CUSTOMERS_READS_ENABLED = priorReadsFlag; });
+        const list = await customers.list({ page: 1, pageSize: 25, q: sharedEmail });
+        const summary = list.data.find((row) => row.id === matchingProfileId);
+        assert.ok(summary);
+        assert.equal(summary?.orderCount, 2);
+        assert.equal(summary?.paidOrderCount, 0, "unpaid orders never count as purchases");
+        assert.equal(summary?.returningCustomer, false);
+        assert.equal(summary?.netProductSpendKobo, "0");
+        const detail = await customers.detail(matchingProfileId, 1, 10);
+        assert.equal(detail.orders.length, 2);
+        assert.deepEqual(new Set(detail.orders.map((row) => row.customerWhatsapp)), new Set([firstIdentity.whatsapp, secondIdentity.whatsapp]),
+          "history retains each matched order's own WhatsApp snapshot");
+
+        const profileWhatsApp = (await pool.query<{whatsapp:string|null}>("select whatsapp_number as whatsapp from customers where id=$1", [matchingProfileId])).rows[0]!.whatsapp;
+        const laterFixture = await makeFixture(`customer-match-later-${randomUUID().slice(0, 8)}`, [2]);
+        const laterCheckout = await commerce.checkout(`customer-match-later-${randomUUID()}`, { ...payload, items: [{ variantId: laterFixture.variantIds[0]!, quantity: 1 }], customer: { ...secondIdentity, whatsapp: "+12025550113" } });
+        assert.equal(laterCheckout.replay, false);
+        const laterDetail = await customers.detail(matchingProfileId, 1, 10);
+        assert.equal(laterDetail.orders.length, 3);
+        assert.ok(laterDetail.orders.some((row) => row.customerWhatsapp === "+12025550113"), "a later order's different WhatsApp remains available in history");
+        assert.equal((await pool.query<{whatsapp:string|null}>("select whatsapp_number as whatsapp from customers where id=$1", [matchingProfileId])).rows[0]!.whatsapp,
+          profileWhatsApp, "later order contact values never overwrite the profile creation snapshot");
+
+        const corrected = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: target, reasonCode: "INCORRECT_ASSOCIATION", actorAdminId: adminId });
+        assert.equal(corrected.previousCustomerId, matchingProfileId);
+        await assert.rejects(customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: matchingProfileId, reasonCode: "INCORRECT_ASSOCIATION", actorAdminId: adminId }),
+          (error: unknown) => statusCode(error) === 409, "expected-current association prevents a stale correction");
+        const snapshots = await pool.query<{ name:string; email:string; phone:string; customerId:string }>(
+          "select customer_name as name,customer_email as email,customer_phone as phone,customer_id as \"customerId\" from orders where id=$1", [current.id]);
+        assert.equal(snapshots.rows[0]!.name, current.name);
+        assert.equal(snapshots.rows[0]!.email, current.email);
+        assert.equal(snapshots.rows[0]!.phone, current.phone);
+        const separate = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: target, createSeparateProfile: true, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        assert.notEqual(separate.customerId, target);
+        assert.equal((await pool.query("select source_order_id from customers where id=$1", [separate.customerId])).rows[0]!.source_order_id, null,
+          "a correction-created separate profile has no source-order provenance");
+        const correctedOrderId = (await pool.query<{id:string}>("select id from orders where order_reference=$1", [String(firstCreated.data.orderReference)])).rows[0]!.id;
+        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='customer.association_corrected' and entity_id=$1", [correctedOrderId])).rows[0]!.count), 4,
+          "association corrections are audited without contact values");
+
+        const lockFixture = await makeFixture(`customer-lock-${randomUUID().slice(0, 8)}`, [3]);
+        const lockIdentity = { name: "Customer Lock Guest", email: `customer-lock-${randomUUID()}@example.invalid`, phone: "+12025550190", deliveryAddress: customer.deliveryAddress };
+        const lockSeed = await commerce.checkout(`customer-lock-seed-${randomUUID()}`, { ...payload, items: [{ variantId: lockFixture.variantIds[0]!, quantity: 1 }], customer: lockIdentity });
+        if (lockSeed.replay) assert.fail("lock fixture checkout must be new");
+        const lockSeedOrder = (await pool.query<{id:string;customerId:string}>("select id,customer_id as \"customerId\" from orders where order_reference=$1", [String(lockSeed.data.orderReference)])).rows[0]!;
+        let lockRaceTimer: ReturnType<typeof setTimeout> | undefined;
+        const lockRace = Promise.all([
+          commerce.checkout(`customer-lock-live-${randomUUID()}`, { ...payload, items: [{ variantId: lockFixture.variantIds[0]!, quantity: 1 }], customer: lockIdentity }),
+          customers.correctAssociation({ orderReference: String(lockSeed.data.orderReference), expectedCustomerId: lockSeedOrder.customerId,
+            targetCustomerId: lockSeedOrder.customerId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId }),
+        ]);
+        const lockRaceTimeout = new Promise<never>((_, reject) => { lockRaceTimer = setTimeout(() => reject(new Error("checkout and customer correction lock acquisition timed out")), 5_000); });
+        const [lockLiveCheckout] = await Promise.race([lockRace, lockRaceTimeout]).finally(() => { if (lockRaceTimer) clearTimeout(lockRaceTimer); });
+        assert.equal(lockLiveCheckout.replay, false);
+        const lockRaceOrders = await pool.query<{customerId:string}>(
+          "select customer_id as \"customerId\" from orders where order_reference=any($1::varchar[])",
+          [[String(lockSeed.data.orderReference), String(lockLiveCheckout.data.orderReference)]],
+        );
+        assert.equal(new Set(lockRaceOrders.rows.map((row) => row.customerId)).size, 1,
+          "checkout and correction serialize on the same contacts and retain one correct profile");
+
+        const financialFixture = await makeFixture(`customer-financial-${randomUUID().slice(0, 8)}`, [12]);
+        const financialIdentity = { name:"Financial Evidence Guest",email:`financial-${randomUUID()}@example.invalid`,phone:"+12025550333",deliveryAddress:customer.deliveryAddress };
+        const financeOrders = new Map<string,{reference:string;id:string;paymentId:string;chargeId:string}>();
+        const makeFinancialOrder = async (key:string) => {
+          const created = await commerce.checkout(`customer-financial-${key}-${randomUUID()}`, { ...payload, items:[{variantId:financialFixture.variantIds[0]!,quantity:1}],customer:financialIdentity });
+          if (created.replay) assert.fail("financial fixture order must be new");
+          const reference = String(created.data.orderReference);
+          const order = (await pool.query<{id:string}>("select id from orders where order_reference=$1", [reference])).rows[0]!;
+          const attempt = (await pool.query<{id:string}>("select id from payment_attempts where order_id=$1", [order.id])).rows[0]!;
+          const chargeId = `finance-charge-${randomUUID()}`; const sessionId = `finance-session-${randomUUID()}`;
+          await pool.query(
+            `update payment_attempts set provider='bachs',status='succeeded',amount_kobo=2500,order_currency='NGN',provider_amount='25.00',
+               provider_amount_paid='25.00',provider_currency='NGN',provider_amount_unit='decimal_major',provider_fee_amount='0.00',
+               provider_fee_currency='NGN',provider_fee_paid_by='merchant',provider_merchant_bears_cost=true,provider_payment_method='card',
+               provider_is_refundable=true,provider_reference=$2,provider_session_id=$3,confirmed_at=now() where id=$1`,
+            [attempt.id,chargeId,sessionId]);
+          await pool.query("update orders set order_status='paid' where id=$1", [order.id]);
+          await pool.query(
+            `insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details)
+             values($1,'provider_reconciled_success','created','succeeded',$2::jsonb)`,
+            [attempt.id,JSON.stringify({checkoutId:sessionId,chargeId,baseAmount:"25.00",amountPaid:"25.00",feeAmount:"0.00",feeCurrency:"NGN",currency:"NGN",confirmedBy:"test reconciliation"})]);
+          const item = { reference,id:order.id,paymentId:attempt.id,chargeId };
+          financeOrders.set(key,item); return item;
+        };
+        const addRefund = async (key:string, amountKobo:number, refundedAmount:string, status:"succeeded"|"pending"="succeeded", capture?:{paymentId:string;chargeId:string}) => {
+          const order = financeOrders.get(key)!; const requestId = randomUUID(); const targetCapture = capture ?? order;
+          await pool.query(
+            `insert into refund_requests(id,payment_attempt_id,idempotency_key,amount_kobo,currency,status,requested_by)
+             values($1,$2,$3,$4,'NGN',$5,$6)`,
+            [requestId,targetCapture.paymentId,`finance-refund-${randomUUID()}`,amountKobo,status,adminId]);
+          if (status === "pending") return;
+          const attemptId = randomUUID(); const refundReference = `finance-ref-${randomUUID()}`; const providerRefundId = `finance-refund-id-${randomUUID()}`;
+          const requestedAmount = `${Math.floor(amountKobo/100)}.${String(amountKobo%100).padStart(2,"0")}`;
+          await pool.query(
+            `insert into refund_attempts(id,refund_request_id,provider,provider_reference,provider_refund_id,provider_charge_id,
+               requested_amount,refunded_amount,status,provider_amount,provider_currency,confirmed_at)
+             values($1,$2,'bachs',$3,$4,$5,$6,$7,'succeeded',$6,'NGN',now())`,
+            [attemptId,requestId,refundReference,providerRefundId,targetCapture.chargeId,requestedAmount,refundedAmount]);
+          await pool.query(
+            `insert into refund_events(refund_request_id,refund_attempt_id,event_type,status,details)
+             values($1,$2,'provider.refund_succeeded','succeeded',$3::jsonb)`,
+            [requestId,attemptId,JSON.stringify({providerRefundId,chargeId:targetCapture.chargeId,reference:refundReference,requestedAmount,refundedAmount,currency:"NGN"})]);
+        };
+        await makeFinancialOrder("paid");
+        await makeFinancialOrder("partial"); await addRefund("partial",1000,"9.00");
+        await makeFinancialOrder("full"); await addRefund("full",2500,"25.00");
+        await makeFinancialOrder("pending-refund"); await addRefund("pending-refund",500,"0.00","pending");
+        const disputed = await makeFinancialOrder("disputed");
+        await pool.query("update payment_attempts set status='disputed' where id=$1", [disputed.paymentId]);
+        await pool.query("update orders set order_status='on_hold' where id=$1", [disputed.id]);
+        await pool.query("insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details) values($1,'provider.dispute_opened','succeeded','disputed','{}')", [disputed.paymentId]);
+        await addRefund("disputed",500,"5.00");
+        const underpaid = await makeFinancialOrder("underpaid");
+        await pool.query("update payment_attempts set status='underpaid',provider_amount_paid='10.00' where id=$1", [underpaid.paymentId]);
+        await pool.query("update orders set order_status='pending_payment' where id=$1", [underpaid.id]);
+        await pool.query("insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details) values($1,'provider_underpaid','succeeded','underpaid','{}')", [underpaid.paymentId]);
+        const onHold = await makeFinancialOrder("on-hold");
+        await pool.query("update payment_attempts set status='on_hold' where id=$1", [onHold.paymentId]);
+        await pool.query("update orders set order_status='on_hold' where id=$1", [onHold.id]);
+        await pool.query("insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details) values($1,'manual_review_required','succeeded','on_hold','{}')", [onHold.paymentId]);
+        const inexact = await makeFinancialOrder("inexact");
+        await pool.query("update payment_attempts set provider_amount_paid='24.99' where id=$1", [inexact.paymentId]);
+        const mixed = await makeFinancialOrder("mixed");
+        const excludedCapture = (await pool.query<{id:string;chargeId:string;sessionId:string}>(
+          `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,order_currency,provider_amount,provider_amount_paid,
+             provider_currency,provider_amount_unit,provider_reference,provider_session_id,confirmed_at)
+           values($1,$2,'bachs','disputed',2500,'NGN','25.00','25.00','NGN','decimal_major',$3,$4,now()) returning id,provider_reference as "chargeId",provider_session_id as "sessionId"`,
+          [mixed.id,`finance-mixed-dispute-${randomUUID()}`,`finance-mixed-charge-${randomUUID()}`,`finance-mixed-session-${randomUUID()}`])).rows[0]!;
+        await pool.query(
+          "insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details) values($1,'provider.dispute_opened','created','disputed','{}')",
+          [excludedCapture.id]);
+        await addRefund("mixed",500,"5.00","succeeded",{paymentId:excludedCapture.id,chargeId:excludedCapture.chargeId});
+
+        const financialCustomerId = (await pool.query<{id:string}>("select customer_id as id from orders where id=$1", [financeOrders.get("paid")!.id])).rows[0]!.id;
+        const financialDetail = await customers.detail(financialCustomerId,1,50);
+        assert.equal(financialDetail.paidOrderCount,4,"only exact eligible captures count as purchases; disputes, holds, underpayment and mismatched captures are excluded");
+        assert.equal(financialDetail.returningCustomer,true,"returning means two or more eligible paid orders, regardless of later refunds");
+        assert.equal(financialDetail.netProductSpendKobo,"6600","only confirmed 9.00 and 25.00 refunds from eligible captures reduce product principal; refunds on disputes are ignored");
+        const orderProjection = new AdminOrdersService(pool);
+        const customerStates = new Map(financialDetail.orders.map((row) => [String(row.orderReference), { payment:String(row.productPaymentStatus),order:String(row.orderStatus) }]));
+        const expectedFinanceStates = new Map([
+          ["paid","paid"],["partial","partially_refunded"],["full","refunded"],["pending-refund","refund_pending"],
+          ["disputed","disputed"],["underpaid","underpaid"],["on-hold","on_hold"],["inexact","paid"],
+          ["mixed","disputed"],
+        ]);
+        for (const [key,expectedPayment] of expectedFinanceStates) {
+          const order = financeOrders.get(key)!;
+          const orderState = await orderProjection.get(order.reference) as {productPaymentStatus:string;orderStatus:string};
+          const customerState = customerStates.get(order.reference);
+          assert.ok(customerState);
+          assert.equal(customerState?.payment,orderState.productPaymentStatus,`${key} payment state matches the Orders API`);
+          assert.equal(customerState?.order,orderState.orderStatus,`${key} order state matches the Orders API`);
+          assert.equal(orderState.productPaymentStatus,expectedPayment,`${key} uses its expected authoritative state`);
+        }
+
+        const backfillEnv = { DATABASE_URL: connectionString, AURAY_TEST_DATABASE_URL: connectionString };
+        const legacyIds = ["00000000-0000-4000-8000-000000000010", "00000000-0000-4000-8000-000000000020"];
+        const legacyEmail = `legacy-${randomUUID()}@example.invalid`;
+        const legacyContact = { name: "Legacy Backfill Guest", email: legacyEmail, phone: "+2348031234568", whatsapp: "+2348031234569" };
+        const legacyAddress = { line1: "10 Synthetic Road", city: "Lagos", state: "Lagos", country: "NG" };
+        const legacySnapshots: Array<{id:string;name:string;email:string;phone:string;address:Record<string,unknown>}> = [];
+        for (const id of legacyIds) {
+          const checkoutAttemptId = randomUUID();
+          const idempotencyKey = `legacy-backfill-${randomUUID()}`;
+          await pool.query("insert into checkout_attempts(id,idempotency_key,status,policy_version_id,product_total_kobo) values($1,$2,'ordered',$3,2500)",
+            [checkoutAttemptId, idempotencyKey, currentPolicy.versionId]);
+          await pool.query(
+            `insert into orders(id,checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,
+                 customer_phone,customer_whatsapp,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+             values($1,$2,$3,'pending_payment','unfulfilled',$4,$5,$6,$7,$8::jsonb,2500,$9,$10,now())`,
+            [id, checkoutAttemptId, `AUR-LEGACY-${randomUUID().slice(0, 8).toUpperCase()}`, legacyContact.name, legacyContact.email,
+              legacyContact.phone, legacyContact.whatsapp, JSON.stringify(legacyAddress), currentPolicy.versionId, currentPolicy.content]);
+          legacySnapshots.push({ id, name: legacyContact.name, email: legacyContact.email, phone: legacyContact.phone, address: legacyAddress });
+        }
+        const backfillArgs = ["--limit=1", "--batches=2"];
+        const dryRun = runApiScript("backfill-customers.ts", backfillEnv, 15_000, ["--dry-run", ...backfillArgs]);
+        assert.equal(dryRun.status, 0, "the isolated backfill dry run succeeds");
+        assert.equal(dryRun.stdout.includes(legacyEmail), false, "backfill reports never expose raw contact values");
+        const dryRunReport = JSON.parse(dryRun.stdout.trim()) as { mode:string; processed:number; batches:number; counts:Record<string,number> };
+        assert.equal(dryRunReport.mode, "dry-run-simulation");
+        assert.equal(dryRunReport.processed, 2);
+        assert.equal(dryRunReport.batches, 2);
+        assert.equal(dryRunReport.counts.no_match, 1);
+        assert.equal(dryRunReport.counts.exact_single_match, 1, "the simulated customer persists across batch boundaries");
+        assert.equal(Number((await pool.query("select count(*)::int as count from orders where id=any($1::uuid[]) and customer_id is not null", [legacyIds])).rows[0]!.count), 0,
+          "a dry run does not persist profiles or associations");
+        const applied = runApiScript("backfill-customers.ts", backfillEnv, 15_000, backfillArgs);
+        assert.equal(applied.status, 0, "the isolated two-batch backfill applies");
+        const afterBackfill = await pool.query<{customerId:string;sourceOrderId:string;name:string;email:string;phone:string;address:Record<string,unknown>}>(
+          `select o.customer_id as "customerId",c.source_order_id as "sourceOrderId",o.customer_name as name,o.customer_email as email,
+                  o.customer_phone as phone,o.delivery_address as address from orders o join customers c on c.id=o.customer_id
+             where o.id=any($1::uuid[]) order by o.id`, [legacyIds]);
+        assert.equal(afterBackfill.rows.length, 2);
+        assert.equal(afterBackfill.rows[0]!.sourceOrderId, legacyIds[0]);
+        assert.equal(afterBackfill.rows[0]!.customerId, afterBackfill.rows[1]!.customerId,
+          "the second batch reuses the profile created by the first batch");
+        assert.deepEqual(afterBackfill.rows.map((row) => ({ name:row.name,email:row.email,phone:row.phone,address:row.address })),
+          legacySnapshots.map(({name,email,phone,address}) => ({name,email,phone,address})), "backfill preserves historical order snapshots");
+
+        const partialId = "00000000-0000-4000-8000-000000000030";
+        const partialEmail = `partial-backfill-${randomUUID()}@example.invalid`;
+        const partialAddress = { line1:"12 Synthetic Road",city:"Lagos",state:"Lagos",country:"NG" };
+        const partialAttemptId = randomUUID();
+        await pool.query("insert into checkout_attempts(id,idempotency_key,status,policy_version_id,product_total_kobo) values($1,$2,'ordered',$3,2500)",
+          [partialAttemptId, `partial-backfill-${randomUUID()}`, currentPolicy.versionId]);
+        const partialOrderReference = `AUR-PARTIAL-${randomUUID().slice(0, 8).toUpperCase()}`;
+        await pool.query(
+          `insert into orders(id,checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,customer_phone,
+               delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+           values($1,$2,$3,'pending_payment','unfulfilled','Partial Legacy Guest',$4,'unparseable legacy phone',$5::jsonb,2500,$6,$7,now())`,
+          [partialId, partialAttemptId, partialOrderReference, partialEmail, JSON.stringify(partialAddress), currentPolicy.versionId, currentPolicy.content]);
+        const partialIdentity = { name:"Partial Legacy Guest",email:partialEmail,phone:"+12025550220",deliveryAddress:customer.deliveryAddress };
+        const barrier = await pool.connect();
+        let backfillPromise: Promise<{status:number|null;stdout:string;stderr:string}> | undefined;
+        let checkoutPromise: ReturnType<CommerceService["checkout"]> | undefined;
+        try {
+          await barrier.query("begin");
+          await lockCustomerIdentityContacts((statement, values = []) => barrier.query(statement, values), [normalizeCustomerIdentity(partialIdentity)]);
+          backfillPromise = runApiScriptAsync("backfill-customers.ts", backfillEnv, 15_000,
+            ["--limit=1", `--after-id=${legacyIds[1]}`]);
+          checkoutPromise = commerce.checkout(`partial-backfill-live-${randomUUID()}`, { ...payload, items:[{variantId:lockFixture.variantIds[0]!,quantity:1}],customer:partialIdentity });
+          await waitForAdvisoryLockWaiters(pool, 2);
+        } finally {
+          await barrier.query("rollback");
+          barrier.release();
+        }
+        assert.ok(backfillPromise && checkoutPromise);
+        const [concurrentBackfill, concurrentCheckout] = await Promise.all([backfillPromise, checkoutPromise]);
+        assert.equal(concurrentBackfill.status, 0, `concurrent partial-profile backfill completes: ${concurrentBackfill.stderr}`);
+        assert.equal(concurrentCheckout.replay, false);
+        const concurrentProfiles = await pool.query<{id:string;normalizedPhone:string|null;sourceOrderId:string|null}>(
+          `select c.id,c.normalized_phone as "normalizedPhone",c.source_order_id as "sourceOrderId"
+             from customers c where c.normalized_email=$1 order by c.id`, [partialEmail.toLowerCase()]);
+        assert.equal(concurrentProfiles.rows.length, 2, "partial backfill and full live identity serialize but remain distinct");
+        assert.equal(concurrentProfiles.rows.filter((row) => row.normalizedPhone === null).length, 1,
+          "the invalid historical phone creates a partial identity while still locking its email");
+        const concurrentOrderLinks = await pool.query<{customerId:string|null}>(
+          "select customer_id as \"customerId\" from orders where id=$1 or order_reference=$2", [partialId,String(concurrentCheckout.data.orderReference)]);
+        assert.equal(new Set(concurrentOrderLinks.rows.map((row) => row.customerId)).size, 2,
+          "the full checkout cannot be incorrectly associated with a non-matchable partial profile");
+
+        const staleId = "00000000-0000-4000-8000-000000000040";
+        const staleAttemptId = randomUUID();
+        const staleReference = `AUR-BACKFILL-RACE-${randomUUID().slice(0, 8).toUpperCase()}`;
+        const staleEmail = `backfill-race-old-${randomUUID()}@example.invalid`;
+        const correctedEmail = `backfill-race-new-${randomUUID()}@example.invalid`;
+        await pool.query("insert into checkout_attempts(id,idempotency_key,status,policy_version_id,product_total_kobo) values($1,$2,'ordered',$3,2500)",
+          [staleAttemptId, `backfill-race-${randomUUID()}`, currentPolicy.versionId]);
+        await pool.query(
+          `insert into orders(id,checkout_attempt_id,order_reference,order_status,fulfilment_status,customer_name,customer_email,customer_phone,
+               delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+           values($1,$2,$3,'pending_payment','unfulfilled','Racing Legacy Guest',$4,'+12025550230',$5::jsonb,2500,$6,$7,now())`,
+          [staleId, staleAttemptId, staleReference, staleEmail, JSON.stringify(legacyAddress), currentPolicy.versionId, currentPolicy.content]);
+        const correctionBarrier = await pool.connect();
+        let correctionPending: Promise<{ changedFields:string[] }> | undefined;
+        let staleBackfillPending: Promise<{ status:number|null;stdout:string;stderr:string }> | undefined;
+        let barrierHeld = false;
+        try {
+          await correctionBarrier.query("begin");
+          await correctionBarrier.query("select id from orders where id=$1 for update", [staleId]);
+          barrierHeld = true;
+          correctionPending = commerce.correctGuestOrderDetails(staleReference,
+            { email: correctedEmail, phone: "+12025550231" }, "BACKFILL_RACE_CORRECTION", "synthetic-backfill-race-case");
+          await waitForLockWaiters(pool, 1, "from orders where order_reference=$1 for update");
+          staleBackfillPending = runApiScriptAsync("backfill-customers.ts", backfillEnv, 15_000,
+            ["--limit=1", `--after-id=${partialId}`]);
+          await waitForBackfillRowLockWaiter(pool);
+        } finally {
+          if (barrierHeld) await correctionBarrier.query("commit");
+          correctionBarrier.release();
+        }
+        assert.ok(correctionPending && staleBackfillPending);
+        const [raceCorrection, staleBackfill] = await Promise.all([correctionPending, staleBackfillPending]);
+        assert.deepEqual(raceCorrection.changedFields.sort(), ["email", "phone"]);
+        assert.equal(staleBackfill.status, 0, `stale-snapshot backfill completes without taking new identity locks: ${staleBackfill.stderr}`);
+        const staleReport = JSON.parse(staleBackfill.stdout.trim()) as { processed:number; batches:number; lastOrderId:string; remainingUnlinkedOrders:number };
+        assert.equal(staleReport.processed, 0, "the stale candidate snapshot is skipped rather than matched under an unexpected identity lock");
+        assert.equal(staleReport.batches, 1);
+        assert.equal(staleReport.lastOrderId, staleId, "the UUID checkpoint advances past the examined candidate");
+        assert.ok(staleReport.remainingUnlinkedOrders >= 1, "the skipped order remains visible to final reconciliation");
+        assert.equal((await pool.query<{ customerId:string|null }>("select customer_id as \"customerId\" from orders where id=$1", [staleId])).rows[0]!.customerId, null);
+        assert.equal(Number((await pool.query("select count(*)::int as count from customers where normalized_email=$1", [correctedEmail])).rows[0]!.count), 0,
+          "the stale batch does not create a profile from the newly corrected contact");
+
+        const catchUp = runApiScript("backfill-customers.ts", backfillEnv, 15_000,
+          ["--limit=1", `--after-id=${partialId}`]);
+        assert.equal(catchUp.status, 0, `uncursored catch-up reprocesses the stale candidate: ${catchUp.stderr}`);
+        const catchUpReport = JSON.parse(catchUp.stdout.trim()) as { processed:number; lastOrderId:string };
+        assert.equal(catchUpReport.processed, 1);
+        assert.equal(catchUpReport.lastOrderId, staleId);
+        const caughtUpOrder = (await pool.query<{ customerId:string; normalizedEmail:string }>(
+          `select o.customer_id as "customerId",c.normalized_email as "normalizedEmail"
+             from orders o join customers c on c.id=o.customer_id where o.id=$1`, [staleId])).rows[0];
+        assert.ok(caughtUpOrder);
+        assert.equal(caughtUpOrder?.normalizedEmail, correctedEmail.toLowerCase(),
+          "the reconciliation sweep links the order using its current contact snapshot");
+      });
 
       await t.test("payment initiation reserves once and inquiry consumes only the exactly verified charge", async (t) => {
         const priorApiKey = process.env.BACHS_API_KEY;
@@ -3768,6 +4188,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           process.env.BACHS_API_KEY = originalBachsKey;
           process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer;
           assert.equal((completedRefund as { status: string }).status, "succeeded");
+          const priorCustomerReads = process.env.CUSTOMERS_READS_ENABLED;
+          process.env.CUSTOMERS_READS_ENABLED = "true";
+          t.after(() => { if (priorCustomerReads === undefined) delete process.env.CUSTOMERS_READS_ENABLED; else process.env.CUSTOMERS_READS_ENABLED = priorCustomerReads; });
+          const customerId = String((await pool.query("select customer_id from orders where order_reference=$1", [payableReference])).rows[0]!.customer_id);
+          const customerMetrics = await new CustomersService(pool).detail(customerId, 1, 25);
+          assert.equal(customerMetrics.paidOrderCount, 1, "a verified successful capture counts once even after its refund");
+          assert.equal(customerMetrics.returningCustomer, false, "only one verified paid order is not returning");
+          assert.equal(customerMetrics.netProductSpendKobo, "0", "confirmed full refunds remove product principal from net spend");
+          const metricOrder = customerMetrics.orders.find((row) => row.orderReference === payableReference);
+          assert.equal(metricOrder?.successfullyPaid, true);
+          assert.equal(metricOrder?.netProductSpendKobo, "0");
           assert.equal(providerRefundCalls, 2, "pending reconciliation uses inquiry; only the explicit by-charge miss recovery replays the same idempotent POST");
           assert.equal(refundStatusLookups >= 2, true, "same-merchant inquiry reconciles after key rotation and under the saved fee policy");
           await assert.rejects(() => refunds.create({ ...activeInput, amountKobo: "9999" }), (error: unknown) => statusCode(error) === 409,

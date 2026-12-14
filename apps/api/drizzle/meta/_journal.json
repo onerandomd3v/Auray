@@ -197,6 +197,13 @@
       "when": 1797070000000,
       "tag": "0027_order_whatsapp_note_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797070100000,
+      "tag": "0028_customer_records",
+      "breakpoints": true
     }
   ]
 }

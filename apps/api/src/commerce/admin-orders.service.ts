@@ -1,31 +1,16 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { DATABASE_POOL } from "../database/readiness.js";
+import { adminOrderPaymentStateSql } from "./order-payment-state.sql.js";
 import type { Pool } from "pg";
 
 const orderStates = new Set(["pending", "confirmed", "completed", "on_hold", "cancelled"]);
 const paymentStates = new Set(["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
+// Kept as an alias for the fulfilment queue added in the parallel COD-472/473 PR.
+const paymentStateSubquery = adminOrderPaymentStateSql;
 export const fulfilmentQueueStates = ["unfulfilled", "processing", "dispatched", "delivered", "returned"] as const;
 const referencePattern = /^[A-Za-z0-9-]{1,40}$/;
 const listSql = `
-with payment_state as (
-  select pa.order_id,
-    case
-      when bool_or(pa.status='disputed') then 'disputed'
-      when bool_or(pa.status='underpaid') then 'underpaid'
-      when bool_or(pa.status='on_hold') then 'on_hold'
-      when bool_or(pa.status='succeeded') then
-        case
-          when exists (select 1 from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded') and coalesce((select sum(rr.amount_kobo) from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded'),0) >= coalesce(sum(pa.amount_kobo) filter (where pa.status='succeeded'),0) then 'refunded'
-          when exists (select 1 from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rr.status in ('requested','pending','ambiguous')) then 'refund_pending'
-          when coalesce((select sum(rr.amount_kobo) from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded'),0) > 0 then 'partially_refunded'
-          else 'paid'
-        end
-      when bool_or(pa.status='pending') or bool_or(pa.status='created') then 'pending'
-      when bool_or(pa.status='cancelled') then 'cancelled'
-      else 'failed'
-    end as status
-  from payment_attempts pa group by pa.order_id
-), latest_delivery as (
+with payment_state as (${paymentStateSubquery}), latest_delivery as (
   select distinct on (q.order_id) q.order_id, q.id
   from delivery_quotes q
   where q.status in ('quoted','accepted')
@@ -173,25 +158,6 @@ export class AdminOrdersService {
     };
   }
 }
-
-const paymentStateSubquery = `
-select pa.order_id,
-  case
-    when bool_or(pa.status='disputed') then 'disputed'
-    when bool_or(pa.status='underpaid') then 'underpaid'
-    when bool_or(pa.status='on_hold') then 'on_hold'
-    when bool_or(pa.status='succeeded') then
-      case
-        when exists (select 1 from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded') and coalesce((select sum(rr.amount_kobo) from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded'),0) >= coalesce(sum(pa.amount_kobo) filter (where pa.status='succeeded'),0) then 'refunded'
-        when exists (select 1 from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rr.status in ('requested','pending','ambiguous')) then 'refund_pending'
-        when coalesce((select sum(rr.amount_kobo) from refund_requests rr join payment_attempts rpa on rpa.id=rr.payment_attempt_id where rpa.order_id=pa.order_id and rpa.status='succeeded' and rr.status='succeeded'),0) > 0 then 'partially_refunded'
-        else 'paid'
-      end
-    when bool_or(pa.status='pending') or bool_or(pa.status='created') then 'pending'
-    when bool_or(pa.status='cancelled') then 'cancelled'
-    else 'failed'
-  end as status
-from payment_attempts pa group by pa.order_id`;
 
 function toOrderSummary(row: OrderRow) {
   const order = toOrderRecord(row);
