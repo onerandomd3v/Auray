@@ -20,6 +20,7 @@ import { PaymentService } from "../src/commerce/payment.service.js";
 import { RefundService } from "../src/commerce/refund.service.js";
 import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
 import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
+import { OperationsAnalyticsService } from "../src/analytics/queries/operations-analytics.service.js";
 import { CustomersService } from "../src/customers/customers.service.js";
 import { lockCustomerIdentityContacts, normalizeCustomerIdentity } from "../src/customers/customer-identity.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
@@ -561,6 +562,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const paymentHeld = await createOrder("payment-held", "paid", "unfulfilled", "on_hold", "2026-11-14T00:00:00.000Z");
       const orderHeld = await createOrder("order-held", "on_hold", "unfulfilled", "succeeded", "2026-11-15T00:00:00.000Z");
       const outboundRefund = await createOrder("outbound-refund", "paid", "unfulfilled", "succeeded", "2026-11-16T00:00:00.000Z");
+      const cancelled = await createOrder("cancelled", "cancelled", "unfulfilled", "failed", "2026-11-17T00:00:00.000Z");
+      const tiedRecentA = await createOrder("recent-tied-a", "pending_payment", "unfulfilled", "pending", "2026-11-18T00:00:00.000Z");
+      const tiedRecentB = await createOrder("recent-tied-b", "pending_payment", "unfulfilled", "pending", "2026-11-18T00:00:00.000Z");
 
       await client.query("insert into order_items(order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,unit_price_kobo,quantity,line_total_kobo) values($1,$2,$3,'Queue snapshot','QUEUE-1','M','Black',400,3,1200)", [newest.id, productId, variantId]);
       await client.query("insert into delivery_payment_events(order_id,status,recorded_by) values($1,'paid',1)", [newest.id]);
@@ -609,6 +613,28 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(returnedPage.total, 1);
       assert.equal(returnedPage.data[0]?.productPaymentStatus, "refunded");
       assert.deepEqual(returnedPage.counts, { unfulfilled: 3, processing: 1, dispatched: 1, delivered: 3, returned: 1 });
+      const operations = await new OperationsAnalyticsService(testPool).getCurrentOperations(new Date("2026-12-14T12:00:00.000Z"));
+      assert.deepEqual({
+        unfulfilled: operations.unfulfilled, processing: operations.processing,
+        dispatched: operations.dispatched, delivered: operations.delivered, returned: operations.returned,
+      }, returnedPage.counts, "analytics fulfilment counts exactly match the existing queue eligibility counts");
+      assert.equal(operations.cancelled, 1, "cancelled orders are counted by order status separately from fulfilment stage");
+      assert.equal(operations.pendingPayments, 3, "pending attempts are counted at order level through the shared payment-state projection");
+      assert.equal(operations.failedPayments, 2);
+      assert.equal(operations.pendingRefunds, 2, "requested and pending refund requests are visible; completed refunds are not pending");
+      assert.equal(operations.paymentReviewOrders, 3, "disputed, underpaid and on-hold attempts count distinct orders");
+      const recent = await new OperationsAnalyticsService(testPool).getRecentOrders(1, new Date("2026-12-14T12:00:00.000Z"));
+      assert.equal(recent.data.length, 1);
+      assert.equal(recent.data[0]?.orderReference, tiedRecentA.id > tiedRecentB.id ? tiedRecentA.reference : tiedRecentB.reference,
+        "same-time recent orders are ordered by descending UUID after created_at");
+      const recentPage = await new OperationsAnalyticsService(testPool).getRecentOrders(10, new Date("2026-12-14T12:00:00.000Z"));
+      assert.equal(recentPage.data.length, 10);
+      const cancelledRecent = recentPage.data.find(order => order.orderReference === cancelled.reference);
+      assert.equal(cancelledRecent?.orderStatus, "cancelled", "cancelled orders remain present and keep their order classification");
+      assert.equal(cancelledRecent?.paymentStatus, "failed", "recent payment labels use the shared payment-state projection");
+      assert.deepEqual(Object.keys(recent.data[0] ?? {}).sort(), [
+        "createdAt", "customerName", "fulfilmentStatus", "orderReference", "orderStatus", "paymentStatus", "productTotalKobo",
+      ]);
       const first = await service.fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 1 });
       const second = await service.fulfilmentQueue({ status: "unfulfilled", page: 2, pageSize: 1 });
       assert.equal(first.total, 3);
