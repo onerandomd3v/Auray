@@ -69,7 +69,7 @@ export function RefundsPage({ adapter: providedAdapter, Shell = AdminShell }: { 
   }
 
   return <Shell>
-    <PageHeader eyebrow="Owner payments" title="Refund review" description="Review payment eligibility and refund history before requesting a refund. The owner service verifies eligibility again when you confirm." />
+    <PageHeader eyebrow="Owner payments" title="Refund review" description="Review payment eligibility and refund history." />
     {(loading || (!adapter && adapterError === null)) && <LoadingState label="Loading refund review" />}
     {!loading && error !== null && <Feedback title="Refund review could not be loaded" action={<Button variant="quiet" onClick={() => setAttempt((current) => current + 1)}>Try again</Button>}>The authenticated owner refund review is unavailable. No eligibility or amount has been inferred.</Feedback>}
     {!loading && error === null && adapter && <>
