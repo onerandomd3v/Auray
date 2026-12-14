@@ -2,7 +2,7 @@
 
 ## System overview
 
-Auray is a pnpm TypeScript monorepo with three independently buildable and deployable applications. The storefront and Admin are separate Next.js applications; the NestJS API is the authority for commerce and owner operations. `packages/brand` contains shared visual assets and tokens. Other packages are added only for genuinely shared contracts or configuration.
+Auray is a pnpm TypeScript monorepo with three independently buildable and deployable applications. The storefront and Admin are separate Next.js applications; the NestJS API is the authority for commerce and owner operations. `packages/brand` contains shared visual assets and tokens. `packages/phone-number` provides shared country-aware phone parsing and E.164 normalization for checkout clients and the API; the API remains authoritative and derives no region from delivery addresses.
 
 ```text
 apps/
@@ -10,6 +10,7 @@ apps/
   web/admin/       Next.js single-owner dashboard and server-side BFF
   api/             NestJS modular-monolith REST API and webhooks
 packages/brand/    Shared brand assets and tokens
+packages/phone-number/ Shared country-aware phone normalization
 infra/             Docker Compose, Caddy, admin proxy and backup tooling
 docs/              Product, API, security, development and operations guidance
 ```
@@ -24,6 +25,8 @@ Public hostnames are deployment configuration: storefront, Admin, API and produc
 - **PostgreSQL and Drizzle:** durable business state, reviewed forward migrations, transaction boundaries, uniqueness/idempotency constraints, audit history, reservation accounting and transactional notification outbox. Integration tests use an isolated PostgreSQL database.
 
 Guest order snapshots retain optional WhatsApp contact and a plain-text order note. These nullable fields preserve historical records and legacy API clients. They are returned only by authenticated owner order projections. Owner WhatsApp actions open a status-aware `wa.me` link for manual review and sending; no WhatsApp message is sent by the application.
+
+Checkout uses the shared phone-number package to validate region-specific national numbers or international numbers and normalize WhatsApp contacts to E.164. National-format input requires an explicit phone region; delivery-address country is not used as a parsing hint. Region is request context only and is not persisted. This shared parser can be reused by later customer-contact work without moving commerce rules out of the API.
 
 ## Backend modules and providers
 

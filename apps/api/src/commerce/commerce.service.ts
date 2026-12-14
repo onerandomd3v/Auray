@@ -10,6 +10,7 @@ import {
 import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { sql, type SQL } from "drizzle-orm";
+import { normalizePhoneNumber } from "@auray/phone-number";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
@@ -40,6 +41,7 @@ export interface GuestDetailsInput {
   email: string;
   phone: string;
   whatsapp?: string;
+  phoneRegion?: string;
   orderNote?: string | null;
   deliveryAddress: DeliveryAddressInput;
 }
@@ -558,25 +560,16 @@ function validateGuest(customer: GuestDetailsInput | undefined): void {
   if (!customer || typeof customer.name !== "string" || !customer.name.trim() || customer.name.length > 240 ||
     typeof customer.email !== "string" || customer.email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email) ||
     typeof customer.phone !== "string" || customer.phone.length < 5 || customer.phone.length > 40 ||
-    (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp, customer.deliveryAddress?.country) === null) ||
+    (customer.whatsapp !== undefined && normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion) === null) ||
     (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.length > 500))) throw new BadRequestException();
   if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
-  if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.deliveryAddress.country)!;
+  if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion)!;
   normalizeAddress(customer.deliveryAddress);
 }
 
-export function normalizeWhatsappE164(value: string, nationalRegion?: string): string | null {
+export function normalizeWhatsappE164(value: string, explicitRegion?: string): string | null {
   if (typeof value !== "string" || value.length > 40 || !/^[+0-9().\s-]+$/.test(value)) return null;
-  let compact = value.replace(/[().\s-]/g, "");
-  if (compact.startsWith("00")) compact = `+${compact.slice(2)}`;
-  else if (compact.startsWith("0")) {
-    if (nationalRegion !== "NG") return null;
-    compact = `+234${compact.slice(1)}`;
-  } else if (!compact.startsWith("+")) {
-    if (!compact.startsWith("234")) return null;
-    compact = `+${compact}`;
-  }
-  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : null;
+  return normalizePhoneNumber(value, explicitRegion);
 }
 
 function normalizeAddress(input: DeliveryAddressInput | undefined): DeliveryAddressInput {

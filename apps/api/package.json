@@ -27,6 +27,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
+    "@auray/phone-number": "workspace:*",
     "@aws-sdk/client-s3": "^3.1170.0",
     "@nestjs/common": "12.3.0",
     "@nestjs/core": "12.3.0",

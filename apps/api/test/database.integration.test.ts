@@ -121,6 +121,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     { column_name: "customer_order_note", is_nullable: "YES" },
     { column_name: "customer_whatsapp", is_nullable: "YES" },
   ], "new order contact snapshots are nullable for historical records and legacy clients");
+  const whatsappConstraint = await pool.query<{ count: string }>(
+    "select count(*)::text as count from pg_constraint where conrelid='public.orders'::regclass and conname='orders_customer_whatsapp_e164_check' and contype='c'",
+  );
+  assert.equal(whatsappConstraint.rows[0]?.count, "1", "the Drizzle schema and migration retain one nullable E.164 format constraint");
   await pool.query("truncate store_settings");
   const businessSettingsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0023_business_settings_owner_contract.sql", import.meta.url))).digest("hex");
   const accountSecurityMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0024_admin_account_security.sql", import.meta.url))).digest("hex");

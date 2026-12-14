@@ -2,7 +2,9 @@ import { MessageCircle } from "lucide-react";
 
 type ContactOrder = Readonly<{
   orderReference: string;
+  orderStatus: string;
   productPaymentStatus: string;
+  fulfilmentStatus: string;
   customer: Readonly<{ name: string; whatsapp?: string | null }>;
 }>;
 
@@ -10,11 +12,17 @@ export function whatsappContactHref(order: ContactOrder): string | null {
   const number = order.customer.whatsapp;
   if (!number || !/^\+[1-9]\d{7,14}$/.test(number)) return null;
   const firstName = order.customer.name.trim().split(/\s+/)[0] || "there";
-  const message = order.productPaymentStatus === "paid"
+  const paymentPending = order.orderStatus === "pending" && order.productPaymentStatus === "pending";
+  const paidAndEligible = order.orderStatus === "confirmed" && order.productPaymentStatus === "paid";
+  const awaitingDeliveryCoordination = paidAndEligible && ["unfulfilled", "processing"].includes(order.fulfilmentStatus);
+  const dispatched = paidAndEligible && order.fulfilmentStatus === "dispatched";
+  const message = awaitingDeliveryCoordination
     ? `Hi ${firstName}!\n\nThank you for shopping with Auray. We've received your payment for order ${order.orderReference} and would like to arrange delivery of your items.\n\nPlease let us know when you're available to receive your order.`
-    : order.productPaymentStatus === "pending"
-      ? `Hi ${firstName}!\n\nThank you for shopping with Auray. We're reaching out regarding your order ${order.orderReference}. Please let us know if you need any assistance.`
-      : `Hi ${firstName}!\n\nWe're contacting you about your Auray order ${order.orderReference}. Please let us know how we can help.`;
+    : dispatched
+      ? `Hi ${firstName}!\n\nYour order ${order.orderReference} has been dispatched. Please let us know if you need any help with delivery.`
+      : paymentPending
+        ? `Hi ${firstName}!\n\nThank you for shopping with Auray. We're reaching out regarding your order ${order.orderReference}. Please let us know if you need any assistance.`
+        : `Hi ${firstName}!\n\nWe're contacting you about your Auray order ${order.orderReference}. Please let us know how we can help.`;
   return `https://wa.me/${number.slice(1)}?text=${encodeURIComponent(message)}`;
 }
 

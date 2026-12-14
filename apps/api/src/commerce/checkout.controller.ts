@@ -21,6 +21,7 @@ import {
   IsBoolean,
   IsEmail,
   IsInt,
+  IsIn,
   IsArray,
   ArrayMaxSize,
   ArrayMinSize,
@@ -34,8 +35,11 @@ import {
   MinLength,
   ValidateNested,
 } from "class-validator";
+import { getPhoneRegions } from "@auray/phone-number";
 import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { CommerceService, type CheckoutInput, type CartLineInput, type GuestDetailsInput } from "./commerce.service.js";
+
+const phoneRegionCodes = getPhoneRegions().map(({ country }) => country);
 
 class CartLineDto implements CartLineInput {
   @IsUUID("all") variantId!: string;
@@ -61,6 +65,7 @@ class GuestDetailsDto implements GuestDetailsInput {
   @IsEmail() @MaxLength(320) email!: string;
   @IsString() @MinLength(5) @MaxLength(40) phone!: string;
   @IsOptional() @IsString() @MinLength(5) @MaxLength(40) @Matches(/^[+0-9().\s-]+$/) whatsapp?: string;
+  @IsOptional() @IsString() @IsIn(phoneRegionCodes) phoneRegion?: string;
   @IsOptional() @IsString() @MaxLength(500) orderNote?: string | null;
   @ValidateNested() @TransformType(() => DeliveryAddressDto) deliveryAddress!: DeliveryAddressDto;
 }

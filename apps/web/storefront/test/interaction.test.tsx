@@ -111,14 +111,18 @@ test("checkout: errors are summarised and focused, the review shows the details 
   await settle();
   const summary = testing.screen.getByRole("alert");
   assert.match(summary.textContent ?? "", /Please check these details/);
+  assert.ok(testing.screen.getByRole("link", { name: /Phone number:/ }).getAttribute("href") === "#checkout-phone");
+  assert.equal(testing.screen.queryByRole("link", { name: /WhatsApp number:/ }), null, "the summary never points at the hidden WhatsApp field when the checkbox is selected");
   assert.ok(summary.parentElement?.contains(document.activeElement), "focus moves to the error summary");
   assert.equal(testing.screen.getByLabelText(/Email/).getAttribute("aria-invalid"), "true");
+  assert.equal(testing.screen.getByLabelText(/Phone number/).getAttribute("aria-invalid"), "true", "same-as-phone WhatsApp validation is announced on the visible phone field");
 
   const type = (label: RegExp, value: string) => testing.fireEvent.change(testing.screen.getByLabelText(label), { target: { value } });
   type(/Full name/, "Ada Obi");
   type(/^Email/, "ada@example.com");
   type(/Phone number/, "0803 123 4567");
-  const sameWhatsApp = testing.screen.getByRole("checkbox", { name: "Same as my phone number" }) as HTMLInputElement;
+  assert.equal(testing.screen.getByLabelText(/Phone number/).getAttribute("aria-invalid"), null, "editing the phone clears its stale shared-number error");
+  const sameWhatsApp = testing.screen.getByRole("checkbox", { name: "Use my phone number for WhatsApp" }) as HTMLInputElement;
   assert.equal(sameWhatsApp.checked, true, "WhatsApp follows the phone by default");
   testing.fireEvent.change(document.getElementById("checkout-orderNote")!, { target: { value: "Please call first.\nLeave the parcel with reception." } });
   type(/Street address/, "12 Admiralty Way");
@@ -134,7 +138,7 @@ test("checkout: errors are summarised and focused, the review shows the details 
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Edit details" }));
   await settle();
   assert.equal((testing.screen.getByRole("textbox", { name: /Order note/ }) as HTMLTextAreaElement).value, "Please call first.\nLeave the parcel with reception.", "review navigation preserves the note");
-  testing.fireEvent.click(testing.screen.getByRole("checkbox", { name: "Same as my phone number" }));
+  testing.fireEvent.click(testing.screen.getByRole("checkbox", { name: "Use my phone number for WhatsApp" }));
   type(/WhatsApp number/, "+1 (202) 555-0100");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
   await settle();
@@ -144,6 +148,14 @@ test("checkout: errors are summarised and focused, the review shows the details 
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Place order and pay/ }));
   await settle();
   assert.match(testing.screen.getByText(/Please read and accept the Business Policies to continue/).textContent ?? "", /accept/);
+});
+
+test("checkout submission disables the WhatsApp checkbox and order note field", async () => {
+  const { DetailsForm } = await import("../src/components/checkout/details-form");
+  const { EMPTY_DETAILS } = await import("../src/lib/checkout/details");
+  testing.render(<DetailsForm draft={EMPTY_DETAILS} errors={{}} showSummary={false} disabled onChange={() => {}} onSameWhatsappChange={() => {}} onPhoneRegionChange={() => {}} onSubmit={() => true} />);
+  assert.equal((testing.screen.getByRole("checkbox", { name: "Use my phone number for WhatsApp" }) as HTMLInputElement).disabled, true);
+  assert.equal((testing.screen.getByRole("textbox", { name: /Order note/ }) as HTMLTextAreaElement).disabled, true);
 });
 
 test("a private link opens the receipt, strips the token from the address bar and offers print and download", async () => {

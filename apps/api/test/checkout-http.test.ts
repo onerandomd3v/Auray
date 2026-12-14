@@ -61,6 +61,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
       name: "Sample Guest",
       email: "guest@example.invalid",
       phone: "+2348000000000",
+      phoneRegion: "NG",
       deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
     },
     acceptedPolicyVersionId: "350e8400-e29b-41d4-a716-446655440004",
@@ -102,6 +103,14 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
     "separate-payment-initiation-token-returned-only-once");
   assert.equal(calls.checkout, 1);
   assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
+
+  const invalidPhoneRegion = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "invalid-phone-region" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, phoneRegion: "ZZ" } }),
+  });
+  assert.equal(invalidPhoneRegion.status, 422, "the DTO accepts the optional region context only as an ISO region code");
+  assert.equal(calls.checkout, 1, "invalid region context never reaches checkout");
 
   checkoutResult = { replay: true, orderReference: "AUR-350E8400E29B41D4A716446655440001" };
   const replay = await fetch(`${base}/checkouts`, {

@@ -69,7 +69,7 @@ export type DeliveryAddress = {
   country: string;
 };
 
-export type GuestDetails = { name: string; email: string; phone: string; whatsapp?: string; orderNote?: string | null; deliveryAddress: DeliveryAddress };
+export type GuestDetails = { name: string; email: string; phone: string; whatsapp?: string; phoneRegion?: string; orderNote?: string | null; deliveryAddress: DeliveryAddress };
 
 export type CheckoutRequest = {
   items: CartLine[];

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { whatsappContactHref } from "../src/orders/whatsapp-contact";
 
-const order = { orderReference: "AUR-ORDER-1", customer: { name: "Ada Obi", whatsapp: "+2348012345678" } };
+const order = { orderReference: "AUR-ORDER-1", orderStatus: "confirmed", fulfilmentStatus: "processing", customer: { name: "Ada Obi", whatsapp: "+2348012345678" } };
 
 test("WhatsApp contact link validates E.164 and encodes a paid-order message without sensitive order data", () => {
   const href = whatsappContactHref({ ...order, productPaymentStatus: "paid" });
@@ -15,12 +15,32 @@ test("WhatsApp contact link validates E.164 and encodes a paid-order message wit
   assert.equal(/address|receipt|private|note/i.test(url.searchParams.get("text") ?? ""), false);
 });
 
-test("pending and other payment states use non-claiming messages and missing numbers are unavailable", () => {
-  const pending = whatsappContactHref({ ...order, productPaymentStatus: "pending" });
+test("pending-payment assistance is only selected for an order still awaiting payment", () => {
+  const pending = whatsappContactHref({ ...order, orderStatus: "pending", fulfilmentStatus: "unfulfilled", productPaymentStatus: "pending" });
   assert.match(new URL(pending!).searchParams.get("text") ?? "", /need any assistance/);
   assert.equal(/received your payment/.test(new URL(pending!).searchParams.get("text") ?? ""), false);
-  const neutral = whatsappContactHref({ ...order, productPaymentStatus: "refunded" });
-  assert.match(new URL(neutral!).searchParams.get("text") ?? "", /contacting you about your Auray order/);
-  assert.equal(whatsappContactHref({ orderReference: order.orderReference, productPaymentStatus: "paid", customer: { name: "Ada", whatsapp: null } }), null);
+  for (const state of ["failed", "cancelled", "refunded", "partially_refunded", "disputed", "on_hold"]) {
+    const neutral = whatsappContactHref({ ...order, productPaymentStatus: state });
+    const message = new URL(neutral!).searchParams.get("text") ?? "";
+    assert.match(message, /contacting you about your Auray order/);
+    assert.doesNotMatch(message, /received your payment|arrange delivery|dispatched/);
+  }
+  const orderOnHold = whatsappContactHref({ ...order, orderStatus: "on_hold", productPaymentStatus: "paid" });
+  assert.doesNotMatch(new URL(orderOnHold!).searchParams.get("text") ?? "", /arrange delivery|dispatched/);
+});
+
+test("paid orders get delivery messages only while eligible and a separate message after dispatch", () => {
+  const delivered = whatsappContactHref({ ...order, fulfilmentStatus: "delivered", productPaymentStatus: "paid" });
+  assert.match(new URL(delivered!).searchParams.get("text") ?? "", /contacting you about your Auray order/);
+  assert.doesNotMatch(new URL(delivered!).searchParams.get("text") ?? "", /arrange delivery/);
+  const dispatched = whatsappContactHref({ ...order, fulfilmentStatus: "dispatched", productPaymentStatus: "paid" });
+  assert.match(new URL(dispatched!).searchParams.get("text") ?? "", /has been dispatched/);
+  assert.doesNotMatch(new URL(dispatched!).searchParams.get("text") ?? "", /arrange delivery/);
+  const cancelled = whatsappContactHref({ ...order, orderStatus: "cancelled", productPaymentStatus: "paid" });
+  assert.doesNotMatch(new URL(cancelled!).searchParams.get("text") ?? "", /arrange delivery|dispatched/);
+});
+
+test("missing or invalid WhatsApp numbers have no contact link", () => {
+  assert.equal(whatsappContactHref({ ...order, productPaymentStatus: "paid", customer: { name: "Ada", whatsapp: null } }), null);
   assert.equal(whatsappContactHref({ ...order, customer: { ...order.customer, whatsapp: "08012345678" }, productPaymentStatus: "paid" }), null);
 });

@@ -1,11 +1,12 @@
 import type { GuestDetails } from "../api/types";
+import { normalizePhoneNumber } from "@auray/phone-number";
 
 /** Form field names for the guest details step. */
 export type DetailsField = "name" | "email" | "phone" | "whatsapp" | "orderNote" | "line1" | "line2" | "city" | "state" | "postalCode" | "country";
 export type DetailsErrors = Partial<Record<DetailsField | "policy", string>>;
-export type DetailsDraft = Record<DetailsField, string> & { sameWhatsappAsPhone: boolean };
+export type DetailsDraft = Record<DetailsField, string> & { sameWhatsappAsPhone: boolean; phoneRegion: string };
 
-export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", whatsapp: "", sameWhatsappAsPhone: true, orderNote: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
+export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", whatsapp: "", sameWhatsappAsPhone: true, phoneRegion: "NG", orderNote: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
 
 /** Contract limits (docs/public-commerce.openapi.json → GuestDetails, DeliveryAddress). */
 export const DETAILS_LIMITS: Record<DetailsField, number> = {
@@ -37,6 +38,7 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   const sameWhatsappAsPhone = raw.sameWhatsappAsPhone !== false && raw.sameWhatsappAsPhone !== "false";
   const draft = Object.fromEntries((Object.keys(DETAILS_LIMITS) as DetailsField[]).map((f) => [f, v(f)])) as unknown as DetailsDraft;
   draft.orderNote = typeof raw.orderNote === "string" ? raw.orderNote.trim() : "";
+  draft.phoneRegion = typeof raw.phoneRegion === "string" ? raw.phoneRegion : "NG";
   draft.sameWhatsappAsPhone = sameWhatsappAsPhone;
   if (sameWhatsappAsPhone) draft.whatsapp = draft.phone;
   draft.email = draft.email.toLowerCase();
@@ -49,9 +51,15 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   const digits = draft.phone.replace(/\D/g, "");
   if (!draft.phone) errors.phone = "Enter a phone number we can reach you on.";
   else if (digits.length < 5 || /[^\d\s+()-]/.test(draft.phone)) errors.phone = "Enter a valid phone number, for example 0803 123 4567.";
-  const whatsappDigits = draft.whatsapp.replace(/\D/g, "");
-  if (!draft.whatsapp) errors.whatsapp = "Enter a WhatsApp number or use your phone number.";
-  else if (whatsappDigits.length < 8 || whatsappDigits.length > 15 || /[^\d\s+()-]/.test(draft.whatsapp) || !normalizeWhatsapp(draft.whatsapp, draft.country)) errors.whatsapp = "Enter a valid WhatsApp number with its country code.";
+  const whatsappValue = draft.sameWhatsappAsPhone ? draft.phone : draft.whatsapp;
+  const normalizedWhatsapp = normalizeWhatsapp(whatsappValue, draft.phoneRegion);
+  if (!whatsappValue) {
+    const field = draft.sameWhatsappAsPhone ? "phone" : "whatsapp";
+    errors[field] = field === "phone" ? "Enter a phone number we can reach you on." : "Enter a WhatsApp number.";
+  } else if (!normalizedWhatsapp) {
+    const field = draft.sameWhatsappAsPhone ? "phone" : "whatsapp";
+    errors[field] = "Enter a valid phone number with its country code or select the country for the national number.";
+  }
   if (!draft.line1) errors.line1 = "Enter your street address.";
   if (!draft.city) errors.city = "Enter your town or city.";
   if (!draft.state) errors.state = "Enter your state or region.";
@@ -67,7 +75,8 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
       name: draft.name,
       email: draft.email,
       phone: draft.phone,
-      whatsapp: normalizeWhatsapp(draft.whatsapp, draft.country)!,
+      whatsapp: normalizedWhatsapp!,
+      phoneRegion: draft.phoneRegion,
       orderNote: draft.orderNote.trim() || null,
       deliveryAddress: {
         line1: draft.line1,
@@ -82,18 +91,8 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   };
 }
 
-function normalizeWhatsapp(value: string, nationalRegion: string): string | null {
-  const compact = value.replace(/[\s()-]/g, "");
-  let normalized = compact;
-  if (normalized.startsWith("00")) normalized = `+${normalized.slice(2)}`;
-  else if (normalized.startsWith("0")) {
-    if (nationalRegion !== "NG") return null;
-    normalized = `+234${normalized.slice(1)}`;
-  } else if (!normalized.startsWith("+")) {
-    if (!normalized.startsWith("234")) return null;
-    normalized = `+${normalized}`;
-  }
-  return /^\+[1-9]\d{7,14}$/.test(normalized) ? normalized : null;
+function normalizeWhatsapp(value: string, explicitRegion: string): string | null {
+  return normalizePhoneNumber(value, explicitRegion);
 }
 
 /** Maps an API field-error path (for example `customer.deliveryAddress.line1`) to a form field. */
@@ -101,4 +100,11 @@ export function fieldForPath(path: string): DetailsField | "policy" | null {
   if (path === "policyAccepted" || path === "acceptedPolicyVersionId") return "policy";
   const last = path.split(".").pop() ?? "";
   return last in DETAILS_LIMITS ? (last as DetailsField) : null;
+}
+
+/** Retain a retry key only when toggling the shortcut leaves the normalized WhatsApp payload unchanged. */
+export function retryKeyAfterSameWhatsappChange(key: string | null, draft: DetailsDraft, sameWhatsappAsPhone: boolean): string | null {
+  const before = normalizeWhatsapp(draft.sameWhatsappAsPhone ? draft.phone : draft.whatsapp, draft.phoneRegion);
+  const after = normalizeWhatsapp(sameWhatsappAsPhone ? draft.phone : draft.whatsapp, draft.phoneRegion);
+  return before === after ? key : null;
 }
