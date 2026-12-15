@@ -1,21 +1,36 @@
-# COD-485 query integration interface
+# COD-485 analytics composition contract
 
-COD-485 adds query components only. `AnalyticsModule`, `AnalyticsController`, the central `AnalyticsService`, period parsing, shared financial facts, and the Admin BFF remain owned by COD-483. Register these providers in the existing module and compose their results from the existing service after the COD-483 integration is available.
+COD-485 contributes query components only: `CustomerAnalyticsService` and `ProductAnalyticsService`. COD-483 owns `AnalyticsModule`, `AnalyticsController`, central `AnalyticsService`, shared period parsing and metadata, response composition, endpoint validation, and fixed Admin BFF helpers. Keep customer identity/cohort logic and historical product ranking logic in the COD-485 services; do not duplicate either in COD-483.
 
-## Customer analytics
+## Shared query executor and overview snapshot
 
-`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` accepts the parsed period's explicit half-open UTC `from` and `to` bounds plus its `comparison.from` and `comparison.to` bounds as ISO strings. COD-483's period parser represents these boundaries as `Date` objects, so the central service must call `.toISOString()` on each `from`/`to` Date before passing the period to COD-485. When the central overview is inside its repeatable-read transaction, pass its `PoolClient` as `queryable`. The executor is structurally compatible with the `AnalyticsQueryable` exported by COD-483.
+`AnalyticsQueryable` is exported from `operations-analytics.service.ts` and is structurally compatible with both COD-485 queryable types. The central overview opens one PostgreSQL `repeatable read read only` transaction and passes the same `PoolClient` to financial, operational, and customer current/comparison reads. Commit after all three complete. Customer gate unavailability is a returned result and must not reject or roll back financial or operations data.
 
-The result is either an available state with `current` and `previous` values for `purchasingCustomers`, `firstTimeCustomers`, `returningCustomers`, and `unlinkedPaidOrders`, or `{ state: "unavailable", reason: "CUSTOMER_READS_DISABLED" }`. The central service can convert those counts into its established metric envelope. The gate result is data and must not abort financial overview composition.
+COD-483 periods use `Date` bounds, while COD-485 period types use ISO strings. Before calling the customer overview service, pass:
 
-`CustomerAnalyticsService.getCustomerTrends(buckets, queryable?)` takes the resolved trend buckets from COD-483, including each bucket's label and half-open UTC bounds as ISO strings. COD-483's `reportingBuckets(period, grain)` returns Date-based bounds, so map every bucket to `{ label, from: bucket.from.toISOString(), to: bucket.to.toISOString() }` before passing it to COD-485. It returns a zero-filled cohort result for every supplied bucket. Passing resolved bounds avoids duplicating the reporting-period and grain rules in COD-485.
+```ts
+{
+  from: period.from.toISOString(),
+  to: period.to.toISOString(),
+  comparison: {
+    from: period.comparison.from.toISOString(),
+    to: period.comparison.to.toISOString(),
+  },
+}
+```
 
-Both customer methods use eligible capture facts and complete eligible purchase history. Each order is reduced to one purchase before customer counting. First-time classification uses the earliest eligible capture across all history. Association corrections naturally restate these results because no cohort state is persisted.
+`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` returns either `state: "available"` with `current` and `previous` cohort values, or `state: "unavailable"` with `reason: "CUSTOMER_READS_DISABLED"`. The central service maps available cohort counts into its metric envelope and returns the unavailable state unchanged. Do not fabricate zeros for unavailable data.
 
-## Product rankings
+## Customer trends
 
-`ProductAnalyticsService.getTopProducts(period, { sort, limit }, queryable?)` accepts the parsed period's UTC half-open bounds as ISO strings. As for customer analytics, COD-483 must convert each Date boundary with `.toISOString()` before calling this query. It returns `{ sort, data }`, where rows include stable product and variant IDs, historical product name, a variant label derived from the historical size and colour snapshots, those size and colour snapshots, SKU, exact `grossSalesKobo`, and integer `purchasedUnits`.
+`CustomerAnalyticsService.getCustomerTrends(buckets, queryable?)` accepts the resolved trend buckets, each with a label and ISO-string half-open bounds. Pass `reportingBuckets(period, grain).map(bucket => ({ label: bucket.label, from: bucket.from.toISOString(), to: bucket.to.toISOString() }))`. Use the same bucket set as financial trends; do not duplicate period, grain, or bucket logic. The service returns a zero-filled result for each provided bucket or the independent `CUSTOMER_READS_DISABLED` unavailable state.
 
-The query first reduces eligible capture facts to one row per order, then joins order-item snapshots. It groups by product and variant IDs. If historical labels differ for one stable product/variant pair, it uses the label from the most recently captured eligible order in the selected interval, breaking timestamp ties by descending order-item UUID. Revenue sort uses gross kobo descending, then purchased units descending, then product and variant IDs ascending. Units sort uses purchased units descending, then product and variant IDs ascending, without a revenue tie-breaker.
+## Product rankings and route ownership
 
-Both components embed `financialFactsSql` from COD-482 and do not copy payment or refund eligibility rules. Product ranking remains gross and does not infer refund allocations or returned units. These query components add no period engine, module, controller, route, BFF helper, shared-file change, migration, or index.
+`ProductAnalyticsService.getTopProducts(period, { sort, limit }, queryable?)` expects ISO-string half-open period bounds and returns `{ sort, data }` with exact `grossSalesKobo` strings and integer `purchasedUnits`. COD-483 validates `sort` (`revenue` or `units`) and `limit` (1–10), parses the period with the shared period engine, and wires the result to the fixed `/v1/admin/analytics/products` route plus its fixed same-origin Admin BFF route. The controller must use the same owner-session authorization path as the four existing analytics endpoints. Unknown and duplicate query keys remain rejected; successful responses and errors retain the documented envelope and privacy headers.
+
+## Semantics to preserve
+
+Both query components consume COD-482 `financialFactsSql`; neither may copy financial eligibility predicates. Customer cohorts use linked customer IDs only, complete eligible purchase history, and a separate count for unlinked eligible paid orders. The read gate must not block financial or product analytics. Product rankings use eligible historical order-item snapshots, stable IDs and deterministic sorting; they remain gross, do not allocate refunds to items, and do not substitute current catalogue values for snapshots.
+
+This document records the integration seam that existed while the workstreams were separate. Once the services are merged, the central composition and fixed products route should be covered by focused API and Admin tests. Keep PR #94 draft until all five analytics endpoints are integrated and verified. No new migrations, indexes, environment variables, or infrastructure are required by this seam.

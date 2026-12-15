@@ -2,7 +2,9 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { DATABASE_POOL } from "../../database/readiness.js";
 import { fulfilmentEligibilityCtesSql } from "../../commerce/fulfilment-eligibility.sql.js";
 import { adminOrderPaymentStateSql } from "../../commerce/order-payment-state.sql.js";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+
+export type AnalyticsQueryable = Pick<Pool | PoolClient, "query">;
 
 export const RECENT_ORDERS_DEFAULT_LIMIT = 10;
 export const RECENT_ORDERS_MIN_LIMIT = 1;
@@ -51,10 +53,9 @@ type RecentOrderRow = {
 export class OperationsAnalyticsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
-  async getCurrentOperations(asOf: Date = new Date()): Promise<{ asOf: string } & OperationsCounts> {
+  async getCurrentOperations(asOf: Date = new Date(), queryable: AnalyticsQueryable = this.requirePool()): Promise<{ asOf: string } & OperationsCounts> {
     const asOfIso = formatAsOf(asOf);
-    const pool = this.requirePool();
-    const result = await pool.query<CountRow>(`
+    const result = await queryable.query<CountRow>(`
       with ${fulfilmentEligibilityCtesSql}
       select
         (select count(*)::text from fulfilment_eligible where fulfilment_status='unfulfilled') as unfulfilled,
@@ -84,11 +85,11 @@ export class OperationsAnalyticsService {
     };
   }
 
-  async getRecentOrders(limit: number = RECENT_ORDERS_DEFAULT_LIMIT, asOf: Date = new Date()): Promise<{ asOf: string; data: RecentOrder[] }> {
+  async getRecentOrders(limit: number = RECENT_ORDERS_DEFAULT_LIMIT, asOf: Date = new Date(), queryable: AnalyticsQueryable = this.requirePool()): Promise<{ asOf: string; data: RecentOrder[] }> {
     if (!Number.isInteger(limit) || limit < RECENT_ORDERS_MIN_LIMIT || limit > RECENT_ORDERS_MAX_LIMIT)
       throw new BadRequestException({ code: "VALIDATION_FAILED" });
     const asOfIso = formatAsOf(asOf);
-    const result = await this.requirePool().query<RecentOrderRow>(`
+    const result = await queryable.query<RecentOrderRow>(`
       with payment_state as (${adminOrderPaymentStateSql})
       select o.order_reference as "orderReference",o.created_at as "createdAt",
         coalesce(nullif(btrim(o.customer_name),''),'Guest customer') as "customerName",

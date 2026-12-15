@@ -32,6 +32,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/customers$/i,
   /^\/v1\/admin\/customers\/correction-targets$/i,
   /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i,
+  /^\/v1\/admin\/analytics\/(?:overview|trends|inventory|recent-orders)$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/customer-association\/correction$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
@@ -69,12 +70,26 @@ export function isAllowedAdminApiPath(path: string): boolean {
         ? new Set(["page", "pageSize", "q", "orderStatus", "productPaymentStatus"])
       : pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)
         ? new Set(["page", "pageSize", ...(pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" ? ["q"] : []), ...(pathname === "/v1/admin/customers/correction-targets" ? ["excludeCustomerId"] : [])])
+      : /^\/v1\/admin\/analytics\/(?:overview|trends)$/.test(pathname)
+        ? new Set(pathname.endsWith("/trends") ? ["period", "from", "to", "grain"] : ["period", "from", "to"])
+      : /^\/v1\/admin\/analytics\/(?:inventory|recent-orders)$/.test(pathname)
+        ? new Set(["limit"])
       : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
         ? new Set(["cursor"])
       : new Set<string>();
   const keys = [...params.keys()];
   const uniqueAllowed = keys.every((key, index) => allowed.has(key) && params.getAll(key).length === 1 && keys.indexOf(key) === index);
   if (!uniqueAllowed) return false;
+  if (/^\/v1\/admin\/analytics\/(?:overview|trends)$/.test(pathname)) {
+    const hasPeriod = params.has("period"); const hasFrom = params.has("from"); const hasTo = params.has("to");
+    if (hasPeriod && (hasFrom || hasTo) || hasFrom !== hasTo) return false;
+    if (hasPeriod && !["today", "this_week", "this_month", "last_7_days", "last_30_days"].includes(params.get("period") ?? "")) return false;
+    if (hasFrom && (!validLocalDate(params.get("from")) || !validLocalDate(params.get("to")) || !withinDateRange(params.get("from")!, params.get("to")!))) return false;
+    if (params.has("grain") && !["day", "week", "month"].includes(params.get("grain") ?? "")) return false;
+    return true;
+  }
+  if (/^\/v1\/admin\/analytics\/(?:inventory|recent-orders)$/.test(pathname))
+    return !params.has("limit") || /^[1-9]\d?$/.test(params.get("limit") ?? "") && Number(params.get("limit")) <= 10;
   if (pathname === "/v1/admin/policies/history") return /^[1-9]\d{0,15}$/.test(params.get("beforeVersion") ?? "") && Number.isSafeInteger(Number(params.get("beforeVersion")));
   if (pathname === "/v1/admin/orders") {
     const page = params.get("page"); const pageSize = params.get("pageSize"); const q = params.get("q");
@@ -111,6 +126,16 @@ export function isAllowedAdminApiPath(path: string): boolean {
     if (key === "cursor" && (value.length > 16_384 || !/^[A-Za-z0-9_-]+$/.test(value))) return false;
   }
   return true;
+}
+
+function validLocalDate(value: string | null): boolean {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+function withinDateRange(from: string, to: string): boolean {
+  const days = (Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000 + 1;
+  return Number.isInteger(days) && days >= 1 && days <= 366;
 }
 
 function decodeKey(value: string | undefined): Buffer | null {
