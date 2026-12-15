@@ -1,6 +1,6 @@
 # Auray Admin owner guide
 
-This guide describes owner screens available on the current reviewed application build. A section explicitly marked **Planned** is approved future behavior and is not available on the current build. This guide does not replace deployment instructions or prove that a production deployment is ready. Ask the Auray technical contact for the approved admin URL and initial sign-in setup. Never send a password, MFA code, recovery code, or browser cookie over chat or email.
+This guide describes owner screens available on the current reviewed application build. This guide does not replace deployment instructions or prove that a production deployment is ready. Ask the Auray technical contact for the approved admin URL and initial sign-in setup. Never send a password, MFA code, recovery code, or browser cookie over chat or email.
 
 ## Sign in safely
 
@@ -11,11 +11,19 @@ This guide describes owner screens available on the current reviewed application
 
 ## Daily work
 
-### Planned: Business Overview Dashboard
+### Business Overview Dashboard
 
-The approved Business Overview Dashboard will replace the catalogue home at `/` when its implementation ships. It is one dashboard with financial analytics, customer metrics, product performance, inventory alerts, operational workload, recent orders, and quick actions; there will be no separate `/analytics` page. COD-481 records the analytics contracts only. The dashboard and its `/api/admin/analytics/*` data endpoints are not available on the current build, so there is no dashboard action to perform yet.
+The Business Overview is the Admin home at `/`. It has no Add product shortcut. The date control offers Today, This week, This month, Last 7 days, Last 30 days, and Choose dates. Custom dates are inclusive Lagos calendar dates. Period selection affects overview metrics, trends, and product rankings; current orders, stock alerts, and recent orders remain independent of the selected period.
 
-When implemented, the dashboard will use confirmed Bachs payment evidence and subtract only confirmed refunds; delivery charges will remain outside product metrics. Its date filter will use Africa/Lagos reporting dates for financial and customer periods, while fulfilment workload, inventory alerts, and recent orders show current state. Customer metrics may show **Unavailable** if the customer read feature is disabled. Product rankings will show purchased units and gross sales from saved order-item snapshots without estimating item-level refunds or returned quantities. Full approved rules and proposed data contracts are in [Admin analytics contract](admin-analytics.md).
+- **Net product revenue** is eligible gross product sales minus confirmed refunds. Delivery charges are excluded. Click the card body to open its figures and calculation.
+- **Orders paid** counts orders with eligible confirmed payment evidence. **Purchasing customers** counts distinct linked customer profiles. **Gross average order value** uses gross product sales divided by orders paid before refunds and is unavailable when there are no paid orders. Click each card body for its related figures. The information icons provide short metric definitions.
+- Revenue and order charts have a selectable interval. The adjacent table icon opens exact interval figures. Zero-activity periods display zero values. Details follow the selected reporting period.
+- Customer metrics show **Unavailable** while `CUSTOMERS_READS_ENABLED` is not exactly `true`. That state is different from zero customers. Enable reads only after the customer-association reconciliation described in [Customer management](customer-management.md). First-time and returning customers classify linked profiles by their first eligible paid order. Orders without a linked profile are shown separately in the Orders paid details.
+- Product ranking can be changed between **Gross sales** and **Purchased units**. It uses saved order-item snapshots and does not estimate item-level refunds or returned quantities.
+- **Current orders** shows current awaiting-processing, processing, dispatched, payment-review, payment-attention, refund, and outcome counts, with shortcuts to Orders, Refunds, and Fulfilment. These operational counts are not limited by the selected date range.
+- **Inventory alerts** uses available stock, calculated as on-hand less reserved units. The global low-stock warning threshold is editable under Settings and defaults to 5. **Recent orders** is also independent of the date range. Both sections have their own loading, empty, and retry states.
+
+See [Admin analytics contract](admin-analytics.md) for financial eligibility, period boundaries, exact endpoint contracts, and known reporting limitations.
 
 ### Catalogue and stock
 

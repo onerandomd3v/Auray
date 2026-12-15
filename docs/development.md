@@ -21,6 +21,12 @@ Admin BFF requests allow 30 seconds for an API response. On the self-hosted Cadd
 
 The API's PostgreSQL pool uses a 20-second `connectionTimeoutMillis` to bound connection establishment/acquisition. This is separate from SQL execution time. The readiness probe has a 10-second `query_timeout` for its `select 1`; that probe timeout does not set a general timeout on commerce or analytics SQL statements. A request may therefore spend time acquiring a connection and then execute SQL within the BFF's remaining 30-second budget. None of these limits triggers an automatic write retry.
 
+## Admin analytics deployment prerequisites
+
+The Admin Business Overview requires compatible API and Admin builds with the authenticated analytics routes. The deployed database must have the reviewed migrations required by the enabled features, including `0028_customer_records` and `0029_inventory_low_stock_threshold` where applicable.
+
+Customer analytics remain unavailable unless the API environment sets `CUSTOMERS_READS_ENABLED` to the exact string `true`. Keep the gate disabled until customer associations have been reconciled. The inventory warning threshold defaults to 5 and is editable in Admin Settings.
+
 For a new development database, verify `DATABASE_URL` targets `auray_dev`, then apply schema migrations and manually activate the pinned initial policy before testing checkout:
 
 ```powershell

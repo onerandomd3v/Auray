@@ -1,6 +1,6 @@
-# COD-485 analytics composition contract
+# COD-485 analytics integration reference
 
-COD-485 contributes query components only: `CustomerAnalyticsService` and `ProductAnalyticsService`. COD-483 owns `AnalyticsModule`, `AnalyticsController`, central `AnalyticsService`, shared period parsing and metadata, response composition, endpoint validation, and fixed Admin BFF helpers. Keep customer identity/cohort logic and historical product ranking logic in the COD-485 services; do not duplicate either in COD-483.
+The COD-485 query components, `CustomerAnalyticsService` and `ProductAnalyticsService`, are integrated into the shared `AnalyticsModule`. This note records the composition boundary and the data passed between those services and the central analytics service. Customer identity/cohort logic and historical product ranking logic stay in their query services; the controller and dashboard do not duplicate them.
 
 ## Shared query executor and overview snapshot
 
@@ -19,7 +19,7 @@ COD-483 periods use `Date` bounds, while COD-485 `CustomerAnalyticsPeriod` and `
 }
 ```
 
-`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` returns either `state: "available"` with `current` and `previous` cohort values (`purchasingCustomers`, `firstTimeCustomers`, `returningCustomers`, and `unlinkedPaidOrders`), or `state: "unavailable"` with `reason: "CUSTOMER_READS_DISABLED"`. The central service maps available cohort counts into its metric envelope and returns the unavailable state unchanged. Do not fabricate zeros for unavailable data.
+`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` returns either `state: "available"` with `current` and `previous` cohort values (`purchasingCustomers`, `firstTimeCustomers`, `returningCustomers`, and `unlinkedPaidOrders`), or `state: "unavailable"` with `reason: "CUSTOMER_READS_DISABLED"`. The central service maps available cohort counts into its metric envelope and returns the unavailable state unchanged. Unavailable data is not represented as zero.
 
 ## Customer trends
 
@@ -27,7 +27,7 @@ COD-483 periods use `Date` bounds, while COD-485 `CustomerAnalyticsPeriod` and `
 
 ## Product rankings and route ownership
 
-`ProductAnalyticsService.getTopProducts(period, { sort, limit }, queryable?)` expects ISO-string half-open period bounds and returns `{ sort, data }` with exact `grossSalesKobo` strings and integer `purchasedUnits`. COD-483 validates `sort` (`revenue` or `units`) and `limit` (1–10), parses the period with the shared period engine, and wires the result to the fixed `/v1/admin/analytics/products` route plus its fixed same-origin Admin BFF route. The controller must use the same owner-session authorization path as the four existing analytics endpoints. Unknown and duplicate query keys remain rejected; successful responses and errors retain the documented envelope and privacy headers.
+`ProductAnalyticsService.getTopProducts(period, { sort, limit }, queryable?)` expects ISO-string half-open period bounds and returns `{ sort, data }` with exact `grossSalesKobo` strings and integer `purchasedUnits`. The controller validates `sort` (`revenue` or `units`) and `limit` (1–10), parses the period with the shared period engine, and wires the result to the fixed `/v1/admin/analytics/products` route plus its fixed same-origin Admin BFF route. The controller uses the same owner-session authorization path as the other analytics endpoints. Unknown and duplicate query keys are rejected; successful responses and errors retain the documented envelope and privacy headers.
 
 ## Semantics to preserve
 
@@ -35,7 +35,7 @@ Both query components consume COD-482 `financialFactsSql`; neither may copy fina
 
 ## Integrated contract status
 
-The services are now registered in the existing `AnalyticsModule`. `AnalyticsService` passes the same repeatable-read `PoolClient` to financial, operations, and customer overview reads, and commits only after all three return. It maps available customer current/previous counts to the shared `{ value, previous, changePercent, changeReason }` metric shape; `CUSTOMER_READS_DISABLED` passes through unchanged. The financial and product services remain callable regardless of customer gate state.
+The services are registered in the existing `AnalyticsModule`. `AnalyticsService` passes the same repeatable-read `PoolClient` to financial, operations, and customer overview reads, and commits only after all three return. It maps available customer current/previous counts to the shared `{ value, previous, changePercent, changeReason }` metric shape; `CUSTOMER_READS_DISABLED` passes through unchanged. The financial and product services remain callable regardless of customer gate state.
 
 Trends call `reportingBuckets` once and provide those same ordered, partial-edge ISO bounds to customer and financial trend queries. The products response is `{ data: { asOf, period, comparison, sort, data } }`, uses the shared period parser, and accepts only `sort=revenue|units` and `limit=1..10`. The API and Admin BFF both authorize through the existing owner-session path, allow only fixed endpoint-specific parameters, and apply no-store/referrer privacy headers. The fixed Admin handler is `/api/admin/analytics/products`.
 
