@@ -1,11 +1,14 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { Package, RotateCcw, ShoppingBag, Tags, Truck } from "lucide-react";
+import { useId, useState } from "react";
+import { Package, RotateCcw, ShoppingBag, Tags, Truck, X } from "lucide-react";
 import { Badge, Feedback, LoadingState } from "../components/feedback";
 import { Button } from "../components/button";
 import { DataTable } from "../components/data-table";
+import { Dialog } from "../components/dialog";
 import { badgeTone, statusLabel } from "../orders/presentation";
-import { lagos, naira, useAnalytics, type Overview, type Metric } from "./analytics";
+import { InfoTip } from "./info-tip";
+import { lagos, lagosDate, naira, useAnalytics, type Overview, type Metric } from "./analytics";
 
 export const control =
   "min-h-10 min-w-0 max-w-full rounded-md border border-border bg-white px-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text";
@@ -37,96 +40,198 @@ export function Pending({ name, request }: { name: string; request: { failed: bo
 function value(v: Metric["value"]) {
   return v === null ? "—" : typeof v === "string" ? naira(v) : v.toLocaleString("en-NG");
 }
-function comparisonLabel(key: Overview["period"]["key"]) {
-  switch (key) {
-    case "today":
-      return "previous day";
-    case "this_week":
-      return "previous week";
-    case "this_month":
-      return "previous month";
-    case "last_7_days":
-      return "previous 7 days";
-    case "last_30_days":
-      return "previous 30 days";
-    case "custom":
-      return "previous period";
-  }
-}
-function Card({ label, metric }: { label: string; metric?: Metric }) {
+function Card({ label, metric, help, details }: { label: string; metric?: Metric; help: ReactNode; details?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
   const unchanged = metric?.previous !== null && metric?.previous === metric?.value;
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-white p-3 [overflow-wrap:anywhere] sm:p-4">
-      <span className="text-text-muted max-sm:min-h-[2lh]">{label}</span>
-      <strong className="text-lg font-semibold leading-tight tabular-nums sm:text-2xl">
-        {metric ? value(metric.value) : "Unavailable"}
-      </strong>
-      {metric ? (
-        <div className="mt-auto flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted max-sm:flex-col">
-          {unchanged ? (
-            "No change"
-          ) : metric.changePercent !== null ? (
-            <b
-              className={
-                metric.changePercent < 0 ? "text-danger" : metric.changePercent > 0 ? "text-success" : "text-text-muted"
-              }
-            >
-              {metric.changePercent.toLocaleString("en-NG", { signDisplay: "exceptZero", maximumFractionDigits: 2 })}%
-            </b>
-          ) : metric.changeReason === "no_eligible_orders" ? (
-            "No paid orders"
-          ) : metric.previous === null ? (
-            "No previous value"
-          ) : metric.changeReason === "zero_baseline" ? (
-            "Zero baseline"
+      <span className="flex items-center gap-1 text-text-muted max-sm:min-h-[2lh]">
+        {label} <InfoTip label={label}>{help}</InfoTip>
+      </span>
+      {details ? (
+        <button
+          type="button"
+          aria-label={`View ${label} details`}
+          onClick={() => setOpen(true)}
+          className="flex min-h-20 w-full flex-1 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
+        >
+          <strong className="text-lg font-semibold leading-tight tabular-nums sm:text-2xl">
+            {metric ? value(metric.value) : "Unavailable"}
+          </strong>
+          {metric ? (
+            <div className="mt-auto flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted max-sm:flex-col">
+              {unchanged ? (
+                "No change"
+              ) : metric.changePercent !== null ? (
+                <b
+                  className={
+                    metric.changePercent < 0
+                      ? "text-danger"
+                      : metric.changePercent > 0
+                        ? "text-success"
+                        : "text-text-muted"
+                  }
+                >
+                  {metric.changePercent.toLocaleString("en-NG", {
+                    signDisplay: "exceptZero",
+                    maximumFractionDigits: 2,
+                  })}%
+                </b>
+              ) : metric.changeReason === "no_eligible_orders" ? (
+                "No paid orders"
+              ) : metric.previous === null ? (
+                "No previous value"
+              ) : metric.changeReason === "zero_baseline" ? (
+                "Zero baseline"
+              ) : (
+                "No comparison"
+              )}
+              {!unchanged && metric.previous !== null && <div>Previous {value(metric.previous)}</div>}
+            </div>
           ) : (
-            "No comparison"
+            <span className="mt-auto text-xs text-text-muted">Customer reads disabled</span>
           )}
-          {!unchanged && metric.previous !== null && <div>Previous {value(metric.previous)}</div>}
-        </div>
+        </button>
       ) : (
-        <span>Customer reads disabled</span>
+        <>
+          <strong className="text-lg font-semibold leading-tight tabular-nums sm:text-2xl">
+            {metric ? value(metric.value) : "Unavailable"}
+          </strong>
+          {metric ? (
+            <div className="mt-auto flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted max-sm:flex-col">
+              {unchanged
+                ? "No change"
+                : metric.changePercent !== null
+                  ? `${metric.changePercent.toLocaleString("en-NG", { signDisplay: "exceptZero", maximumFractionDigits: 2 })}%`
+                  : metric.changeReason === "no_eligible_orders"
+                    ? "No paid orders"
+                    : metric.previous === null
+                      ? "No previous value"
+                      : metric.changeReason === "zero_baseline"
+                        ? "Zero baseline"
+                        : "No comparison"}
+              {!unchanged && metric.previous !== null && <div>Previous {value(metric.previous)}</div>}
+            </div>
+          ) : (
+            <span>Customer reads disabled</span>
+          )}
+        </>
+      )}
+      {details && (
+        <Dialog open={open} labelledBy={titleId} onCancel={() => setOpen(false)}>
+          <div className="flex items-start justify-between gap-4">
+            <h2 id={titleId} className="m-0 font-display text-title font-normal">
+              {label}
+            </h2>
+            <button
+              type="button"
+              aria-label={`Close ${label} details`}
+              onClick={() => setOpen(false)}
+              className="inline-flex size-11 items-center justify-center text-text-muted hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
+            >
+              <X aria-hidden="true" size={18} />
+            </button>
+          </div>
+          <div className="mt-5">{details}</div>
+        </Dialog>
       )}
     </div>
   );
 }
 
 export function Summary({ overview }: { overview: Overview }) {
-  const { period, metrics, customers } = overview;
+  const { metrics, customers } = overview;
   return (
     <>
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-text-muted">
-        <div className="ml-auto text-text-muted">Compared with {comparisonLabel(period.key)}</div>
-      </div>
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Card label="Net product revenue" metric={metrics.netProductRevenueKobo} />
-        <Card label="Paid orders" metric={metrics.paidOrders} />
+        <Card
+          label="Net product revenue"
+          metric={metrics.netProductRevenueKobo}
+          help="Gross product sales − confirmed refunds."
+          details={
+            <>
+              <p className="m-0 mb-3">Gross product sales − confirmed refunds.</p>
+              <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+                <dt>Gross product sales</dt>
+                <dd className="m-0 font-semibold tabular-nums">{value(metrics.grossSalesKobo.value)}</dd>
+                <dt>Confirmed refunds</dt>
+                <dd className="m-0 font-semibold tabular-nums">{value(metrics.confirmedRefundsKobo.value)}</dd>
+                <dt className="border-t border-border pt-2 font-semibold">Net product revenue</dt>
+                <dd className="m-0 border-t border-border pt-2 font-semibold tabular-nums">
+                  {value(metrics.netProductRevenueKobo.value)}
+                </dd>
+              </dl>
+            </>
+          }
+        />
+        <Card
+          label="Orders paid"
+          metric={metrics.paidOrders}
+          help="Orders with a confirmed payment."
+          details={
+            <>
+              <p className="m-0 mb-3">Orders with a confirmed payment.</p>
+              {customers.state === "available" && (
+                <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 border-t border-border pt-3">
+                  <dt>
+                    Unlinked orders
+                    <span className="mt-1 block text-xs font-normal text-text-muted">
+                      Paid orders without a customer profile.
+                    </span>
+                  </dt>
+                  <dd className="m-0 font-semibold tabular-nums">{customers.unlinkedPaidOrders.value}</dd>
+                </dl>
+              )}
+            </>
+          }
+        />
         <Card
           label="Purchasing customers"
           metric={customers.state === "available" ? customers.purchasingCustomers : undefined}
+          help="Distinct customer profiles linked to paid orders."
+          details={
+            customers.state === "available" ? (
+              <>
+                <p className="m-0 mb-3">Distinct customer profiles linked to paid orders.</p>
+                <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-3 border-t border-border pt-3">
+                  <div>
+                    <dt>First-time</dt>
+                    <dd className="mt-1 mb-0 text-xs text-text-muted">First paid order.</dd>
+                  </div>
+                  <dd className="m-0 font-semibold tabular-nums">{customers.firstTimeCustomers.value}</dd>
+                  <div>
+                    <dt>Returning</dt>
+                    <dd className="mt-1 mb-0 text-xs text-text-muted">Has a paid order in this and an earlier period.</dd>
+                  </div>
+                  <dd className="m-0 font-semibold tabular-nums">{customers.returningCustomers.value}</dd>
+                </dl>
+              </>
+            ) : (
+              <p className="m-0">Customer analytics are unavailable right now.</p>
+            )
+          }
         />
-        <Card label="Gross average order value" metric={metrics.grossAverageOrderValueKobo} />
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-text-muted [overflow-wrap:anywhere] [&_b]:ml-1 [&_b]:text-text">
-        <span>
-          Gross product sales <b>{value(metrics.grossSalesKobo.value)}</b>
-        </span>
-        <span>
-          Confirmed refunds <b>{value(metrics.confirmedRefundsKobo.value)}</b>
-        </span>
-        {customers.state === "available" && (
-          <>
-            <span>
-              First-time <b>{customers.firstTimeCustomers.value}</b>
-            </span>
-            <span>
-              Returning <b>{customers.returningCustomers.value}</b>
-            </span>
-            <span>
-              Unlinked paid orders <b>{customers.unlinkedPaidOrders.value}</b>
-            </span>
-          </>
-        )}
+        <Card
+          label="Gross average order value"
+          metric={metrics.grossAverageOrderValueKobo}
+          help={<p className="m-0">Average product sales per paid order before refunds.</p>}
+          details={
+            <>
+              <p className="m-0 mb-3">Gross average order value is gross product sales divided by orders paid.</p>
+              <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2">
+                <dt>Gross product sales</dt>
+                <dd className="m-0 font-semibold tabular-nums">{value(metrics.grossSalesKobo.value)}</dd>
+                <dt>Orders paid</dt>
+                <dd className="m-0 font-semibold tabular-nums">{value(metrics.paidOrders.value)}</dd>
+                <dt className="border-t border-border pt-2 font-semibold">Gross average order value</dt>
+                <dd className="m-0 border-t border-border pt-2 font-semibold tabular-nums">
+                  {value(metrics.grossAverageOrderValueKobo.value)}
+                </dd>
+              </dl>
+            </>
+          }
+        />
       </div>
     </>
   );
@@ -135,24 +240,26 @@ export function Summary({ overview }: { overview: Overview }) {
 export function Operations({ counts: c }: { counts: Overview["operations"] }) {
   return (
     <section className={panel}>
-      <Heading title="Current orders">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-xs text-text-muted">As of {lagos(c.asOf)}</span>
-          <nav aria-label="Order shortcuts" className="flex items-center gap-2">
-            <Link aria-label="Orders" title="Orders" href="/orders" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
-              <ShoppingBag aria-hidden="true" size={18} />
-            </Link>
-            <Link aria-label="Refunds" title="Refunds" href="/refunds" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
-              <RotateCcw aria-hidden="true" size={18} />
-            </Link>
-            <Link aria-label="Fulfilment" title="Fulfilment" href="/fulfilment" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
-              <Truck aria-hidden="true" size={18} />
-            </Link>
-          </nav>
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="m-0 flex items-center gap-1 text-base font-semibold">
+            Current orders <InfoTip label="Current orders">Live order, payment, refund, and fulfilment counts. These counts do not change with the selected reporting dates.</InfoTip>
+          </h2>
+          <p className="mt-1 mb-0 text-xs text-text-muted">{lagosDate(c.asOf)}</p>
         </div>
-      </Heading>
+        <nav aria-label="Order shortcuts" className="flex shrink-0 items-center gap-2">
+          <Link aria-label="Orders" title="Orders" href="/orders" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <ShoppingBag aria-hidden="true" size={18} />
+          </Link>
+          <Link aria-label="Refunds" title="Refunds" href="/refunds" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <RotateCcw aria-hidden="true" size={18} />
+          </Link>
+          <Link aria-label="Fulfilment" title="Fulfilment" href="/fulfilment" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <Truck aria-hidden="true" size={18} />
+          </Link>
+        </nav>
+      </div>
       <div className="mb-4">
-        <h3 className="mb-2 text-small font-semibold text-text-muted">In progress</h3>
         <dl className="m-0 grid grid-cols-2 gap-4 md:grid-cols-3">
           {(
             [
@@ -171,17 +278,22 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
       <div className="border-t border-border pt-3">
         <h3 className="mb-2 text-small font-semibold text-text-muted">Payment attention</h3>
         <dl className="m-0 flex flex-wrap gap-x-5 gap-y-2">
-          {Object.entries({
-            "Payment review": c.paymentReviewOrders,
-            "Pending payments": c.pendingPayments,
-            "Failed payments": c.failedPayments,
-            "Pending refunds": c.pendingRefunds,
-          }).map(([label, count]) => (
-            <div key={label} className="flex gap-2 text-text-muted">
-              <dt>{label}</dt>
-              <dd className="m-0 font-semibold text-text">{count}</dd>
-            </div>
-          ))}
+          <div className="flex gap-2 text-text-muted">
+            <dt>Payment review <InfoTip label="Payment review">Orders with a disputed, underpaid, or held payment that needs review.</InfoTip></dt>
+            <dd className="m-0 font-semibold text-text">{c.paymentReviewOrders}</dd>
+          </div>
+          <div className="flex gap-2 text-text-muted">
+            <dt>Pending payments <InfoTip label="Pending payments">Orders whose payment has not yet been confirmed.</InfoTip></dt>
+            <dd className="m-0 font-semibold text-text">{c.pendingPayments}</dd>
+          </div>
+          <div className="flex gap-2 text-text-muted">
+            <dt>Failed payments <InfoTip label="Failed payments">Payment attempts that did not complete successfully.</InfoTip></dt>
+            <dd className="m-0 font-semibold text-text">{c.failedPayments}</dd>
+          </div>
+          <div className="flex gap-2 text-text-muted">
+            <dt>Pending refunds <InfoTip label="Pending refunds">Refunds requested but not yet confirmed as completed.</InfoTip></dt>
+            <dd className="m-0 font-semibold text-text">{c.pendingRefunds}</dd>
+          </div>
         </dl>
       </div>
       <div className="mt-3 border-t border-border pt-3">
@@ -247,7 +359,10 @@ export function Stock() {
           <div className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-2 text-text-muted">
             <b>Out of stock {stock.outOfStockCount}</b>
             <b>Low stock {stock.lowStockCount}</b>
-            <span>Threshold {stock.lowStockThreshold}</span>
+            <span className="inline-flex items-center gap-1">
+              Threshold {stock.lowStockThreshold}
+              <InfoTip label="Low-stock threshold">Variants with available stock at or below this number are flagged as low stock.</InfoTip>
+            </span>
           </div>
           {stock.alerts.length ? (
             <ul className="m-0 list-none divide-y divide-border p-0">

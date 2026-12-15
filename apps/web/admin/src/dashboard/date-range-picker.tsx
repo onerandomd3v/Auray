@@ -78,7 +78,7 @@ export function DateRangePicker({
       <Button
         variant={selected ? "primary" : "secondary"}
         aria-pressed={selected}
-        className="w-full rounded-md px-1"
+        className="w-full shrink-0 rounded-md px-1 max-md:w-32"
         onClick={() => {
           setError("");
           setOpen(true);

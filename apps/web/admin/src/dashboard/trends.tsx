@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { TableProperties } from "lucide-react";
-import { Button } from "../components/button";
+import { TableProperties, X } from "lucide-react";
 import { Dialog } from "../components/dialog";
 import { FilterSelect } from "../components/filter-select";
+import { InfoTip } from "./info-tip";
 import { lagos, naira, useAnalytics, type Trends } from "./analytics";
 import { Pending, Table, panel } from "./sections";
 
 function Chart({ buckets, revenue = false }: { buckets: Trends["buckets"]; revenue?: boolean }) {
-  const title = revenue ? "Net product revenue" : "Paid orders";
+  const title = revenue ? "Net product revenue" : "Orders paid";
   const format = (n: bigint) => (revenue ? naira(String(n)) : n.toLocaleString("en-NG"));
   const values = buckets.map((b) => BigInt(revenue ? b.netRevenueKobo : b.paidOrders));
   const min = values.reduce((a, b) => (a < b ? a : b), BigInt(0));
@@ -115,9 +115,11 @@ export function SalesTrends({
   const [showFigures, setShowFigures] = useState(false);
   const buckets = request.data?.buckets;
   const controls = (
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-      <h2 className="m-0 text-base font-semibold">Sales trends</h2>
-      <div className="flex items-center gap-2">
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <h2 className="m-0 flex items-center gap-1 text-base font-semibold">
+        Sales trends <InfoTip label="Sales trends">Charts show net product revenue and orders paid. Automatic chooses a suitable interval.</InfoTip>
+      </h2>
+      <div className="ml-auto flex items-center gap-2">
         <button
           type="button"
           aria-label="View exact figures"
@@ -131,7 +133,7 @@ export function SalesTrends({
           id="trend-grain"
           label="Trend interval"
           labelClassName="sr-only"
-          triggerClassName="!w-36 !min-h-10 !justify-start !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
+          triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
           value={grain}
           onChange={onGrainChange}
           options={[
@@ -179,13 +181,18 @@ export function SalesTrends({
               Sales trend figures
             </h2>
           </div>
-          <Button variant="secondary" className="rounded-md px-3" onClick={() => setShowFigures(false)}>
-            Close
-          </Button>
+          <button
+            type="button"
+            aria-label="Close sales trend figures"
+            onClick={() => setShowFigures(false)}
+            className="inline-flex size-11 shrink-0 items-center justify-center text-text-muted hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
+          >
+            <X aria-hidden="true" size={18} />
+          </button>
         </div>
         <Table
           caption="Sales trend figures"
-          headers={["From", "Until (exclusive)", "Net product revenue", "Paid orders"]}
+          headers={["From", "Until (exclusive)", "Net product revenue", "Orders paid"]}
         >
           {buckets.map((b) => (
             <tr key={b.from}>

@@ -1,9 +1,7 @@
 "use client";
 
 import { useState, type ComponentType, type ReactNode } from "react";
-import { Plus } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
-import { ButtonLink } from "../components/button";
 import { FilterSelect } from "../components/filter-select";
 import { PageHeader } from "../components/page-header";
 import { useAnalytics } from "../dashboard/analytics";
@@ -33,7 +31,7 @@ function PeriodPicker({ apply }: { apply: (range: Range) => void }) {
   const [customRange, setCustomRange] = useState<{ from: string; to: string } | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <fieldset className="m-0 grid w-full min-w-0 grid-cols-3 gap-2 border-0 p-0 md:grid-cols-6">
+      <fieldset className="m-0 w-full min-w-0 gap-2 border-0 p-0 max-md:flex max-md:flex-nowrap max-md:overflow-x-auto max-md:pb-1 md:grid md:grid-cols-6">
         <legend className="sr-only">Reporting period</legend>
         {Object.entries(periods).map(([key, label]) => (
           <button
@@ -44,7 +42,7 @@ function PeriodPicker({ apply }: { apply: (range: Range) => void }) {
               setChoice(key);
               apply({ query: "period=" + key, days: 31 });
             }}
-            className={`flex min-h-11 items-center justify-center rounded-md border px-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text ${choice === key ? "border-action bg-action font-semibold text-text-inverse" : "border-border bg-white hover:border-action"}`}
+            className={`flex min-h-11 shrink-0 items-center justify-center rounded-md border px-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text max-md:w-32 ${choice === key ? "border-action bg-action font-semibold text-text-inverse" : "border-border bg-white hover:border-action"}`}
           >
             {label}
           </button>
@@ -80,12 +78,6 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
         showDivider={false}
         title="Business overview"
         description="Monitor your store's performance"
-        actions={
-          <ButtonLink href="/products/new" className="rounded-md">
-            <Plus aria-hidden="true" size={16} />
-            Add product
-          </ButtonLink>
-        }
       />
       <div className="grid min-w-0 grid-cols-1 gap-4 text-small">
         <PeriodPicker
@@ -114,13 +106,12 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
         <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
           <section className={panel}>
             <Heading title="Best-selling products">
-              <div className="flex flex-1 items-center justify-end gap-2">
-                <span className="text-small text-text-muted">Sort by:</span>
+              <div className="ml-auto flex items-center">
                 <FilterSelect
                   id="product-sort"
                   label="Rank products by"
                   labelClassName="sr-only"
-                  triggerClassName="!w-36 !min-h-10 !justify-start !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
+                  triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
                   value={sort}
                   onChange={setSort}
                   options={[

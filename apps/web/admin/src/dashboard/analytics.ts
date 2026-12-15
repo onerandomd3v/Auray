@@ -102,8 +102,12 @@ export function naira(kobo: string) {
 
 const zone = "Africa/Lagos";
 const timestamp = new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "medium", timeStyle: "short" });
+const dateOnly = new Intl.DateTimeFormat("en-GB", { timeZone: zone, dateStyle: "medium" });
 export function lagos(value: string) {
   return timestamp.format(new Date(value));
+}
+export function lagosDate(value: string) {
+  return dateOnly.format(new Date(value));
 }
 export function today() {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format(new Date());

@@ -90,8 +90,9 @@ test("exact financial and gated states, signed chart table and workflow links", 
   await s.findByText("-₦90,071,992,547,409,931.23");
   s.getByText("Unavailable");
   s.getByText("No paid orders");
-  s.getByText("Compared with previous 30 days");
-  s.getByText("In progress");
+  assert.equal(s.queryByText(/Compared with/), null);
+  s.getByText("3 Jan 2025");
+  assert.equal(s.queryByText("In progress"), null);
   s.getByText("Payment attention");
   s.getByText("Order outcomes");
   assert.ok(s.getAllByText("No change").length >= 1);
@@ -104,10 +105,10 @@ test("exact financial and gated states, signed chart table and workflow links", 
   s.getByRole("columnheader", { name: "From" });
   s.getByRole("columnheader", { name: "Until (exclusive)" });
   s.getByRole("columnheader", { name: "Net product revenue" });
-  s.getByRole("columnheader", { name: "Paid orders" });
+  s.getByRole("columnheader", { name: "Orders paid" });
   s.getByText("-₦0.01");
   s.getByText("₦0.00");
-  testing.fireEvent.click(s.getByRole("button", { name: "Close" }));
+  testing.fireEvent.click(s.getByRole("button", { name: "Close sales trend figures" }));
   assert.equal(s.queryByRole("dialog", { name: "Sales trend figures" }), null);
   s.getByText("Out Of Stock");
   for (const orderLink of s.getAllByRole("link", { name: "AU-01" }))
