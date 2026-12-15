@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { analyticsRoute } from "../src/server/analytics-routes";
-import { isAllowedAdminApiPath } from "../src/server/admin-bff";
+import { ADMIN_API_REQUEST_TIMEOUT_MS, isAllowedAdminApiPath } from "../src/server/admin-bff";
+
+test("Admin BFF leaves a bounded response window after database connection acquisition", () => {
+  assert.equal(ADMIN_API_REQUEST_TIMEOUT_MS, 30_000);
+});
 
 test("BFF allows only the fixed analytics API routes and endpoint query keys", () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?period=last_30_days"), true);

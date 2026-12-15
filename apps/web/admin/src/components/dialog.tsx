@@ -29,7 +29,7 @@ export const Dialog = forwardRef<HTMLDialogElement, DialogProps>(function Dialog
     }
   }, [open]);
 
-  return <dialog ref={dialogRef} aria-labelledby={labelledBy} aria-describedby={describedBy} onCancel={(event) => {
+  return <dialog ref={dialogRef} aria-modal="true" aria-labelledby={labelledBy} aria-describedby={describedBy} onCancel={(event) => {
     event.preventDefault();
     if (!cancelDisabled) onCancel();
   }} className={`fixed inset-0 m-auto max-h-[min(90vh,40rem)] w-[min(35rem,calc(100vw-2rem))] max-w-none overflow-y-auto border border-border bg-surface p-6 text-text backdrop:bg-wine/30 sm:p-8 ${className}`} {...props}>{children}</dialog>;

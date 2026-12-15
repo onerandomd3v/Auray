@@ -2,15 +2,16 @@ import { Module, OnModuleDestroy } from "@nestjs/common";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema.js";
-import { attachDatabasePoolErrorHandler, DATABASE_OPERATION_TIMEOUT_MS, DATABASE_POOL, DatabaseReadinessService } from "./readiness.js";
+import { attachDatabasePoolErrorHandler, DATABASE_POOL, DatabaseReadinessService } from "./readiness.js";
 
 export const DATABASE = Symbol("DATABASE");
+export const DATABASE_POOL_CONNECTION_TIMEOUT_MS = 20_000;
 export type Database = ReturnType<typeof drizzle<typeof schema.schema>>;
 
 export function createApplicationPool(): Pool | undefined {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) return undefined;
-  const pool = new Pool({ connectionString, connectionTimeoutMillis: DATABASE_OPERATION_TIMEOUT_MS, max: 10 });
+  const pool = new Pool({ connectionString, connectionTimeoutMillis: DATABASE_POOL_CONNECTION_TIMEOUT_MS, max: 10 });
   attachDatabasePoolErrorHandler(pool);
   return pool;
 }

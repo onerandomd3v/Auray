@@ -42,6 +42,7 @@ export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderReco
   const [paymentNotes, setPaymentNotes] = useState("");
   const [mutation, setMutation] = useState<Mutation | null>(null);
   const [pending, setPending] = useState(false);
+  const [quoteOutcomeUncertain, setQuoteOutcomeUncertain] = useState(false);
   const lock = useRef(false);
   const sequence = useRef(0);
   const loadingRef = useRef(false);
@@ -77,7 +78,10 @@ export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderReco
           quotes: apiData<Quote[]>(quotesPayload),
           history: apiData<AuditEvent[]>(historyPayload),
         };
-        if (request === sequence.current) setCurrentData(value);
+        if (request === sequence.current) {
+          setCurrentData(value);
+          setQuoteOutcomeUncertain(false);
+        }
       } catch (reason) {
         if (request === sequence.current) {
           dataRef.current = null;
@@ -158,6 +162,9 @@ export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderReco
       if (!saved && (parsed.status === 409 || parsed.code === "ORDER_REFUND_BLOCKS_FULFILMENT")) {
         await load(true);
         setError(parsed.message);
+      } else if (!saved && action.kind === "quote" && parsed.code === "ADMIN_SERVICE_UNAVAILABLE") {
+        setQuoteOutcomeUncertain(true);
+        setError("The owner API could not confirm whether this quote was saved. Reload the delivery records before trying again.");
       } else if (saved) {
         setError("The record was saved, but the order summary could not be refreshed. Reload the page to verify the latest status.");
       } else setError(parsed.message);
@@ -211,7 +218,7 @@ export function FulfilmentPanel({ order, onMutationSuccess }: { order: OrderReco
             <Input id="delivery-quote-amount" label="Amount (NGN)" type="number" min="0.01" step="0.01" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} />
             <Textarea id="delivery-quote-notes" label="Notes (optional)" maxLength={1000} value={quoteNotes} onChange={(event) => setQuoteNotes(event.target.value)} />
           </div>
-          <div className="mt-3"><Button disabled={!verified || pending || loading} onClick={requestQuote}>Create delivery quote</Button></div>
+          <div className="mt-3"><Button disabled={!verified || pending || loading || quoteOutcomeUncertain} onClick={requestQuote}>Create delivery quote</Button></div>
           <ul className="mt-4 grid list-none gap-3 p-0">{data.quotes.map((quote) => <li key={quote.id} className="border-b border-border pb-3">
             <p className="m-0 font-semibold">{formatNaira(Number(quote.amountKobo))} <span className="font-normal text-text-muted">· {statusLabel(quote.status)}</span></p>
             <p className="m-0 text-caption text-text-muted">{formatOrderDate(quote.quotedAt)}{quote.notes ? ` · ${quote.notes}` : ""}</p>
