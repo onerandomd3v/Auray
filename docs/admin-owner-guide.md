@@ -99,23 +99,6 @@ These instructions describe the merged application behavior, not owner acceptanc
 
 Run this checklist with an approved non-production account and synthetic records first. Mark each row Pass, Fail, or Not run and record the date/build; contact support if a step cannot be completed safely.
 
-### Business Overview preview
-
-Record the deployed preview URL and build, then mark each item **Pass**, **Fail**, or **Not run** with the test date. This is manual owner acceptance and is separate from automated CI.
-
-- [ ] Open the Admin home on desktop and phone widths. Confirm the dashboard loads without a separate analytics page or an Add product button.
-- [ ] Select each preset and Choose dates. Confirm overview, trends, and products respond to the selected range, while current orders, stock alerts, and recent orders stay unchanged.
-- [ ] Open each KPI card body and confirm its displayed detail. Check net revenue against gross product sales less confirmed refunds, and confirm Orders paid / gross AOV behavior when there are no paid orders.
-- [ ] Change trend interval and open exact figures. Confirm row values and displayed range agree with the selected report.
-- [ ] Check customer metrics with the gate disabled, then enabled only in an approved reconciled test environment. Confirm disabled means **Unavailable**, while enabled counts linked profiles and separates unlinked paid orders.
-- [ ] Change the product ranking between Gross sales and Purchased units and confirm ordering changes with the selected metric.
-- [ ] Compare current order status/payment/outcome counts with the Orders, Refunds, and Fulfilment pages. Confirm the shortcuts open the intended pages.
-- [ ] In a disposable test catalogue, adjust the global low-stock threshold in Settings and confirm Inventory alerts use available stock (on-hand less reserved) and the saved threshold.
-- [ ] Confirm Recent orders rows and its navigation match the latest orders, regardless of the selected report period.
-- [ ] Verify a genuinely empty store shows zero/empty states, not an error. With eligible synthetic paid orders/refunds, confirm populated cards and trends change accordingly. A zero metric alone does not indicate a failure.
-- [ ] Exercise a failed analytics request or service interruption and confirm the affected section shows a safe retry state without hiding successfully loaded independent sections.
-- [ ] Check keyboard operation, visible focus, dialog dismissal, and content fit at phone and desktop sizes.
-
 - [ ] Sign in, complete MFA, open the dashboard, then sign out.
 - [ ] Open Products and Categories; verify search, filtering and an edit to a disposable record.
 - [ ] Open a product variant; verify displayed stock and review a validation/conflict message without risking real inventory.

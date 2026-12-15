@@ -122,7 +122,7 @@ The historical COD-481 through COD-487 ownership table records the implementatio
 
 ## Implemented dashboard presentation
 
-The root page presents the reporting-period controls, four financial/customer KPI cards, sales trends, current order operations, product rankings, inventory alerts, and recent orders. There is no Add product shortcut on this page. The owner-facing details and manual acceptance checklist are in the [Admin owner guide](admin-owner-guide.md).
+The root page presents the reporting-period controls, four financial/customer KPI cards, sales trends, current order operations, product rankings, inventory alerts, and recent orders. There is no Add product shortcut on this page. Owner-facing usage guidance is in the [Admin owner guide](admin-owner-guide.md).
 
 Overview, trend, and product-ranking sections use the selected period. Inventory alerts, current order operations, and recent orders are current-state sections and do not use that filter. The KPI card bodies open their related figures; the small information controls give short definitions. Revenue and order trends have a selectable interval and an exact-figures table. Currency values are transported as integer kobo strings and formatted for display. Chart data includes zero-valued buckets so the exact-figures table remains available when the series has no activity.
 
