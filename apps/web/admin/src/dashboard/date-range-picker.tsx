@@ -19,7 +19,13 @@ function pretty(date: string | null) {
   );
 }
 
-export function DateRangePicker({ onApply }: { onApply: (range: Range, days: number) => void }) {
+export function DateRangePicker({
+  onApply,
+  selected = false,
+}: {
+  onApply: (range: Range, days: number) => void;
+  selected?: boolean;
+}) {
   const titleId = useId();
   const maxDate = today();
   const [open, setOpen] = useState(false);
@@ -70,8 +76,9 @@ export function DateRangePicker({ onApply }: { onApply: (range: Range, days: num
   return (
     <>
       <Button
-        variant="secondary"
-        className="rounded-md"
+        variant={selected ? "primary" : "secondary"}
+        aria-pressed={selected}
+        className="w-full rounded-md px-1"
         onClick={() => {
           setError("");
           setOpen(true);

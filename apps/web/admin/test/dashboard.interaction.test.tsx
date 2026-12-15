@@ -153,7 +153,7 @@ test("custom dates enforce inclusive bounds and reset incompatible grain", async
     await testing.screen.findAllByText("Shopper");
     testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Trend interval" }));
     testing.fireEvent.click(testing.screen.getByRole("option", { name: "Daily" }));
-    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Custom" }));
+    assert.equal(testing.screen.queryByRole("button", { name: "Custom" }), null);
     testing.fireEvent.click(testing.screen.getByRole("button", { name: /Choose dates/ }));
     for (let i = 0; i < 35; i++)
       testing.fireEvent.click(testing.screen.getByRole("button", { name: "Previous month" }));

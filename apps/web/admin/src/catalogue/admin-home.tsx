@@ -29,7 +29,6 @@ const periods = {
   this_month: "This month",
   last_7_days: "Last 7 days",
   last_30_days: "Last 30 days",
-  custom: "Custom",
 };
 function PeriodPicker({ apply }: { apply: (range: Range) => void }) {
   const [choice, setChoice] = useState("last_30_days");
@@ -45,28 +44,26 @@ function PeriodPicker({ apply }: { apply: (range: Range) => void }) {
             aria-pressed={choice === key}
             onClick={() => {
               setChoice(key);
-              if (key !== "custom") apply({ query: "period=" + key, days: 31 });
+              apply({ query: "period=" + key, days: 31 });
             }}
             className={`flex min-h-11 items-center justify-center rounded-md border px-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text ${choice === key ? "border-action bg-action font-semibold text-text-inverse" : "border-border bg-white hover:border-action"}`}
           >
             {label}
           </button>
         ))}
+        <DateRangePicker
+          selected={choice === "custom"}
+          onApply={({ from, to }, days) => {
+            setChoice("custom");
+            setCustomRange({ from, to });
+            apply({ query: "from=" + from + "&to=" + to, days });
+          }}
+        />
       </fieldset>
-      {choice === "custom" && (
-        <>
-          <DateRangePicker
-            onApply={({ from, to }, days) => {
-              setCustomRange({ from, to });
-              apply({ query: "from=" + from + "&to=" + to, days });
-            }}
-          />
-          {customRange && (
-            <span className="text-xs text-text-muted">
-              {customRange.from} – {customRange.to}
-            </span>
-          )}
-        </>
+      {choice === "custom" && customRange && (
+        <span className="text-xs text-text-muted">
+          {customRange.from} – {customRange.to}
+        </span>
       )}
     </div>
   );
