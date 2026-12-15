@@ -28,12 +28,19 @@ test("disabled customer reads return unavailable without querying or affecting o
   let calls = 0;
   const executor = { query: async () => { calls += 1; return { rows: [] }; } } as unknown as CustomerAnalyticsQueryable;
   const service = new CustomerAnalyticsService(undefined);
-  assert.deepEqual(await service.getPeriodCustomers(period, executor), {
-    state: "unavailable", reason: "CUSTOMER_READS_DISABLED",
-  });
-  assert.deepEqual(await service.getCustomerTrends([], executor), {
-    state: "unavailable", reason: "CUSTOMER_READS_DISABLED",
-  });
+  const previousGate = process.env.CUSTOMERS_READS_ENABLED;
+  process.env.CUSTOMERS_READS_ENABLED = "false";
+  try {
+    assert.deepEqual(await service.getPeriodCustomers(period, executor), {
+      state: "unavailable", reason: "CUSTOMER_READS_DISABLED",
+    });
+    assert.deepEqual(await service.getCustomerTrends([], executor), {
+      state: "unavailable", reason: "CUSTOMER_READS_DISABLED",
+    });
+  } finally {
+    if (previousGate === undefined) delete process.env.CUSTOMERS_READS_ENABLED;
+    else process.env.CUSTOMERS_READS_ENABLED = previousGate;
+  }
   assert.equal(calls, 0);
 });
 
