@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { test, afterEach } from "node:test";
+import { AdminHomePage } from "../src/catalogue/admin-home";
+import { customDays, naira } from "../src/dashboard/analytics";
+import { BareShell, testing } from "./interaction-test-setup";
+
+const original = globalThis.fetch;
+const calls: string[] = [];
+afterEach(() => {
+  globalThis.fetch = original;
+  calls.length = 0;
+});
+const from = "2025-01-01T23:00:00Z",
+  to = "2025-01-02T23:00:00Z";
+const metric = (value: string | number | null) => ({
+  value,
+  previous: 0,
+  changePercent: null,
+  changeReason: value === null ? "no_eligible_orders" : "zero_baseline",
+});
+const overview = {
+  asOf: to,
+  period: { from, to, complete: false },
+  comparison: { from, to },
+  metrics: {
+    netProductRevenueKobo: metric("-9007199254740993123"),
+    grossSalesKobo: metric("0"),
+    confirmedRefundsKobo: metric("9007199254740993123"),
+    paidOrders: metric(0),
+    grossAverageOrderValueKobo: metric(null),
+  },
+  customers: { state: "unavailable", reason: "CUSTOMER_READS_DISABLED" },
+  operations: {
+    asOf: to,
+    unfulfilled: 1,
+    processing: 2,
+    dispatched: 3,
+    delivered: 4,
+    returned: 5,
+    cancelled: 6,
+    pendingPayments: 7,
+    failedPayments: 8,
+    pendingRefunds: 9,
+    paymentReviewOrders: 10,
+  },
+};
+const variant = {
+  productId: "dress",
+  variantId: "rose",
+  productName: "Silk dress",
+  sku: "SD",
+  size: "M",
+  color: "Rose",
+};
+const fixtures: Record<string, unknown> = {
+  overview,
+  trends: { grain: "day", buckets: [{ from, to, netRevenueKobo: "-1", paidOrders: 0 }] },
+  products: { data: [{ ...variant, variantName: "Rose M", grossSalesKobo: "123", purchasedUnits: 2 }] },
+  inventory: {
+    lowStockThreshold: 5,
+    outOfStockCount: 1,
+    lowStockCount: 0,
+    alerts: [{ ...variant, available: 0, state: "out_of_stock" }],
+  },
+  "recent-orders": {
+    data: [
+      {
+        orderReference: "AU-01",
+        customerName: "Shopper",
+        createdAt: from,
+        productTotalKobo: "42",
+        paymentStatus: "paid",
+        fulfilmentStatus: "processing",
+      },
+    ],
+  },
+};
+function render(respond?: (section: string, url: string) => Response | Promise<Response> | undefined) {
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    calls.push(url);
+    const section = url.split("?")[0]!.split("/").pop()!;
+    return respond?.(section, url) ?? Response.json({ data: fixtures[section] });
+  };
+  testing.render(<AdminHomePage Shell={BareShell} />);
+}
+function change(label: string, value: string) {
+  testing.fireEvent.change(testing.screen.getByLabelText(label), { target: { value } });
+}
+test("exact financial and gated states, signed chart table and workflow links", async () => {
+  render();
+  const s = testing.screen;
+  await s.findByText("-₦90,071,992,547,409,931.23");
+  s.getByText("Unavailable");
+  s.getByText("No paid orders");
+  s.getByText("In progress", { exact: false });
+  assert.ok(s.getAllByText("Zero baseline").length >= 2);
+  assert.equal(s.getAllByRole("img").length, 2);
+  s.getByText("-₦0.01");
+  s.getByText("₦0.00");
+  s.getByText("Out Of Stock");
+  assert.equal(s.getByRole("link", { name: "AU-01" }).getAttribute("href"), "/orders/AU-01");
+  assert.equal(s.getByRole("link", { name: "Silk dress" }).getAttribute("href"), "/products/dress");
+  assert.equal(s.getByRole("link", { name: "Open fulfilment" }).getAttribute("href"), "/fulfilment");
+  assert.ok(!document.body.textContent?.includes("0%"));
+  assert.equal(naira("-9"), "-₦0.09");
+});
+test("period, grain and ranking requests stay scoped and ignore late success", async () => {
+  let finish!: (response: Response) => void;
+  render((section, url) =>
+    section === "overview" && url.endsWith("last_30_days")
+      ? new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+      : undefined,
+  );
+  await testing.screen.findByText("Shopper");
+  assert.equal(calls.length, 5);
+  change("Reporting period", "today");
+  await testing.screen.findByText("Unavailable");
+  change("Rank products by", "units");
+  change("Trend interval", "week");
+  await testing.act(async () =>
+    finish(Response.json({ data: { ...overview, metrics: { ...overview.metrics, paidOrders: metric(9999) } } })),
+  );
+  assert.equal(testing.screen.queryByText("9,999"), null);
+  assert.deepEqual(
+    calls.slice(5).sort(),
+    [
+      "overview?period=today",
+      "products?period=today&sort=revenue&limit=5",
+      "products?period=today&sort=units&limit=5",
+      "trends?period=today",
+      "trends?period=today&grain=week",
+    ].map((p) => "/api/admin/analytics/" + p),
+  );
+});
+test("custom dates enforce inclusive bounds and reset incompatible grain", async () => {
+  assert.equal(customDays("2024-01-01", "2024-12-31"), 366);
+  for (const [a, b] of [
+    ["2025-02-29", "2025-03-01"],
+    ["2025-02-02", "2025-02-01"],
+    ["2099-02-01", "2099-02-01"],
+  ])
+    assert.equal(customDays(a!, b!), null);
+  const previous = globalThis.FormData;
+  try {
+    globalThis.FormData = window.FormData;
+    render();
+    await testing.screen.findByText("Shopper");
+    change("Trend interval", "day");
+    change("Reporting period", "custom");
+    change("From", "2024-01-01");
+    change("To (inclusive)", "2025-01-01");
+    const apply = testing.screen.getByText("Apply dates");
+    testing.fireEvent.click(apply);
+    testing.screen.getByRole("alert");
+    assert.equal(calls.length, 6);
+    change("To (inclusive)", "2024-12-31");
+    testing.fireEvent.click(apply);
+    await testing.screen.findByText("Unavailable");
+    assert.ok(calls.includes("/api/admin/analytics/trends?from=2024-01-01&to=2024-12-31"));
+    assert.equal((testing.screen.getByRole("option", { name: "Weekly" }) as HTMLOptionElement).disabled, true);
+  } finally {
+    globalThis.FormData = previous;
+  }
+});
+test("section retry is isolated and empty data is distinct from failure", async () => {
+  let failed = false;
+  render((section) => {
+    if (section === "inventory" && !failed) {
+      failed = true;
+      return new Response(null, { status: 503 });
+    }
+    if (section === "overview")
+      return Response.json({
+        data: {
+          ...overview,
+          customers: {
+            state: "available",
+            purchasingCustomers: { ...metric(3), previous: 2, changePercent: 50, changeReason: null },
+            firstTimeCustomers: metric(1),
+            returningCustomers: metric(2),
+            unlinkedPaidOrders: metric(0),
+          },
+        },
+      });
+    return Response.json({
+      data: { data: [], buckets: [], alerts: [], lowStockThreshold: 5, outOfStockCount: 0, lowStockCount: 0 },
+    });
+  });
+  await testing.screen.findByText("Could not load inventory");
+  testing.screen.getByText("+50%");
+  testing.screen.getByText("Returning");
+  testing.screen.getByText("No orders yet.");
+  testing.screen.getByText("No trend data in this period.");
+  testing.screen.getByText("No paid products in this period.");
+  testing.fireEvent.click(testing.screen.getByText("Retry"));
+  await testing.screen.findByText("No current stock alerts.");
+  assert.deepEqual(calls.slice(5), ["/api/admin/analytics/inventory?limit=5"]);
+});

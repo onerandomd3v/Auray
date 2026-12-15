@@ -7,7 +7,8 @@ import type { CatalogueAdapter } from "../src/catalogue/adapter";
 import { ActionMenu } from "../src/components/action-menu";
 import { BareShell, testing, validCategory, validSubcategory, validProduct, validProductPage } from "./interaction-test-setup";
 
-test("dashboard quick action and catalogue rows are clear, full-row links", () => {
+test("dashboard quick actions stay available while analytics load", (context) => {
+  context.mock.method(globalThis, "fetch", () => new Promise<Response>(() => {}));
   testing.render(<AdminHomePage Shell={BareShell} />);
   assert.equal((testing.screen.getByRole("link", { name: "Add product" }) as HTMLAnchorElement).getAttribute("href"), "/products/new");
   assert.equal((testing.screen.getByRole("link", { name: "Products" }) as HTMLAnchorElement).getAttribute("href"), "/products");
