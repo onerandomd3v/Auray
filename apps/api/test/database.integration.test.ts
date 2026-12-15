@@ -22,6 +22,8 @@ import { RefundService } from "../src/commerce/refund.service.js";
 import { FulfilmentService } from "../src/commerce/fulfilment.service.js";
 import { AdminOrdersService } from "../src/commerce/admin-orders.service.js";
 import { OperationsAnalyticsService } from "../src/analytics/queries/operations-analytics.service.js";
+import { FinancialAnalyticsService } from "../src/analytics/queries/financial-analytics.service.js";
+import { parseReportingPeriod } from "../src/analytics/reporting-period.js";
 import { CustomersService } from "../src/customers/customers.service.js";
 import { lockCustomerIdentityContacts, normalizeCustomerIdentity } from "../src/customers/customer-identity.js";
 import { financialFactsSql, type FinancialFactRow } from "../src/reporting/financial-facts.js";
@@ -3730,8 +3732,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           }
         };
         await makeFinancialOrder("paid", {confirmedAt:"2026-11-15T00:00:00.000Z"});
-        await makeFinancialOrder("partial"); await addRefund("partial",1000,"9.00",{confirmedAt:"2026-11-20T00:00:00.000Z"});
-        await makeFinancialOrder("full"); await addRefund("full",2500,"25.00",{confirmedAt:"2026-11-21T00:00:00.000Z"});
+        await makeFinancialOrder("partial", {confirmedAt:"2026-11-16T00:00:00.000Z"}); await addRefund("partial",1000,"9.00",{confirmedAt:"2026-11-20T00:00:00.000Z"});
+        await makeFinancialOrder("full", {confirmedAt:"2026-11-17T00:00:00.000Z"}); await addRefund("full",2500,"25.00",{confirmedAt:"2026-11-21T00:00:00.000Z"});
         await makeFinancialOrder("pending-refund"); await addRefund("pending-refund",500,"0.00",{requestStatus:"pending"});
         const disputed = await makeFinancialOrder("disputed");
         await pool.query("update payment_attempts set status='disputed' where id=$1", [disputed.paymentId]);
@@ -3794,6 +3796,29 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const fullRefundFact=refundFacts.find((fact)=>fact.orderId===financeOrders.get("full")!.id)!;
         assert.equal(fullRefundFact.refundedAmountKobo,"2500");
         assert.equal(fullRefundFact.refundConfirmedAt?.toISOString(),"2026-11-21T00:00:00.000Z");
+
+        const captureDay=parseReportingPeriod({from:"2026-11-15",to:"2026-11-15"},new Date("2026-11-16T12:00:00.000Z"));
+        const refundDay=parseReportingPeriod({from:"2026-11-20",to:"2026-11-21"},new Date("2026-11-22T12:00:00.000Z"));
+        const financialAnalytics=new FinancialAnalyticsService(pool);
+        const analyticsCapture=await financialAnalytics.getOverview(captureDay);
+        assert.deepEqual(analyticsCapture.current,{grossSalesKobo:"2500",confirmedRefundsKobo:"0",netRevenueKobo:"2500",paidOrders:1},"capture confirmation is attributed independently from future refunds");
+        const analyticsRefund=await financialAnalytics.getOverview(refundDay);
+        assert.deepEqual(analyticsRefund.current,{grossSalesKobo:"0",confirmedRefundsKobo:"3400",netRevenueKobo:"-3400",paidOrders:0},"confirmed refunds for fully and partially refunded purchases land in their own interval");
+        const trendRange=parseReportingPeriod({from:"2026-11-15",to:"2026-11-21"},new Date("2026-11-22T12:00:00.000Z"));
+        const analyticsTrend=await financialAnalytics.getTrends(trendRange,"day");
+        assert.equal(analyticsTrend.length,7);
+        assert.deepEqual(analyticsTrend.map((bucket)=>[bucket.label,bucket.grossSalesKobo,bucket.confirmedRefundsKobo,bucket.paidOrders]),[
+          ["2026-11-15","2500","0",1],["2026-11-16","2500","0",1],["2026-11-17","2500","0",1],
+          ["2026-11-18","0","0",0],["2026-11-19","0","0",0],["2026-11-20","0","900",0],["2026-11-21","0","2500",0],
+        ],"trends retain the capture date, refund dates, and empty zero-filled buckets");
+        const financeQueryPlan=await pool.query<{"QUERY PLAN":string}>(
+          `explain (format text) with facts as (${financialFactsSql}), selected_facts as (
+             select * from facts f where (f."factType"='capture' and ((f."capturedAt">=$1 and f."capturedAt"<$2) or (f."capturedAt">=$3 and f."capturedAt"<$4))) or
+               (f."factType"='confirmed_refund' and ((f."refundConfirmedAt">=$1 and f."refundConfirmedAt"<$2) or (f."refundConfirmedAt">=$3 and f."refundConfirmedAt"<$4)))
+           ) select coalesce(sum(f."capturedPrincipalKobo"::numeric) filter(where f."factType"='capture' and f."capturedAt">=$1 and f."capturedAt"<$2),0)
+             from selected_facts f`,
+          [captureDay.from,captureDay.to,captureDay.comparison.from,captureDay.comparison.to]);
+        assert.ok(financeQueryPlan.rows.some((row)=>/Aggregate/.test(row["QUERY PLAN"])),"synthetic PostgreSQL plan should show an aggregate over eligible financial facts");
 
         const financialCustomerId = (await pool.query<{id:string}>("select customer_id as id from orders where id=$1", [financeOrders.get("paid")!.id])).rows[0]!.id;
         const financialDetail = await customers.detail(financialCustomerId,1,50);
@@ -5525,6 +5550,65 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(noBff.status, 401);
       const noSession = await send("/admin/policies/draft", "GET", undefined, { authorization: "" });
       assert.equal(noSession.status, 401);
+      for (const path of [
+        "/admin/analytics/overview?period=today", "/admin/analytics/trends?period=today",
+        "/admin/analytics/products?period=today", "/admin/analytics/inventory", "/admin/analytics/recent-orders",
+      ]) {
+        const analyticsNoSession = await send(path, "GET", undefined, { authorization: "" });
+        assert.equal(analyticsNoSession.status, 401, `${path} requires owner authentication`);
+        assert.deepEqual(await analyticsNoSession.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in to view analytics." } });
+        assert.equal(analyticsNoSession.headers.get("cache-control"), "no-store");
+        assert.equal(analyticsNoSession.headers.get("referrer-policy"), "no-referrer");
+      }
+      const analyticsInvalidSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${randomBytes(32).toString("base64url")}` });
+      assert.equal(analyticsInvalidSession.status, 401, "a valid BFF credential and malformed owner session cannot access analytics");
+      const expiredAnalyticsToken = randomBytes(32).toString("base64url");
+      await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at)
+        values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')`,
+      [createHash("sha256").update(expiredAnalyticsToken).digest("hex"), createHash("sha256").update(randomBytes(32)).digest("hex")]);
+      const analyticsExpiredSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${expiredAnalyticsToken}` });
+      assert.equal(analyticsExpiredSession.status, 401, "expired owner sessions are rejected");
+      const revokedAnalyticsToken = randomBytes(32).toString("base64url");
+      await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,expires_at,revoked_at)
+        values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()+interval '1 hour',clock_timestamp())`,
+      [createHash("sha256").update(revokedAnalyticsToken).digest("hex"), createHash("sha256").update(randomBytes(32)).digest("hex")]);
+      const analyticsRevokedSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${revokedAnalyticsToken}` });
+      assert.equal(analyticsRevokedSession.status, 401, "revoked owner sessions are rejected");
+      for (const path of [
+        "/admin/analytics/overview?period=today", "/admin/analytics/trends?period=today",
+        "/admin/analytics/products?period=today&sort=revenue&limit=10", "/admin/analytics/inventory", "/admin/analytics/recent-orders",
+      ]) {
+        const authorizedAnalytics = await send(path);
+        assert.equal(authorizedAnalytics.status, 200, `${path} accepts an authenticated owner`);
+        assert.equal(authorizedAnalytics.headers.get("cache-control"), "no-store");
+        assert.equal(authorizedAnalytics.headers.get("referrer-policy"), "no-referrer");
+        const payload = await authorizedAnalytics.json() as { data?: Record<string, unknown> };
+        assert.ok(payload.data, `${path} uses the documented data envelope`);
+        if (path.includes("/overview")) {
+          assert.ok(payload.data.period && payload.data.comparison && payload.data.metrics && payload.data.operations);
+          const customers = payload.data.customers as { state?: string; reason?: string };
+          assert.ok(customers.state === "available" || customers.state === "unavailable");
+          if (customers.state === "unavailable") assert.equal(customers.reason, "CUSTOMER_READS_DISABLED");
+        } else if (path.includes("/trends")) {
+          assert.ok(payload.data.period && payload.data.comparison && Array.isArray(payload.data.buckets));
+          const customers = payload.data.customers as { state?: string; buckets?: unknown[] };
+          assert.ok(customers.state === "available" || customers.state === "unavailable");
+          if (customers.state === "available") assert.ok(Array.isArray(customers.buckets));
+        } else if (path.includes("/products")) {
+          assert.ok(payload.data.period && payload.data.comparison && Array.isArray(payload.data.data));
+          assert.equal(payload.data.sort, "revenue");
+        } else if (path.includes("/inventory")) {
+          assert.equal(typeof payload.data.lowStockThreshold, "number");
+          assert.ok(Array.isArray(payload.data.alerts));
+        } else assert.ok(Array.isArray(payload.data.data));
+      }
+      const analyticsInvalidPeriod = await send("/admin/analytics/overview?period=not-a-period");
+      assert.equal(analyticsInvalidPeriod.status, 422);
+      assert.deepEqual(await analyticsInvalidPeriod.json(), { error: { code: "VALIDATION_FAILED", message: "The analytics query is invalid." } });
+      const analyticsDuplicatePeriod = await send("/admin/analytics/overview?period=today&period=this_week");
+      assert.equal(analyticsDuplicatePeriod.status, 422, "duplicate period query parameters are rejected");
+      const analyticsInvalidProductSort = await send("/admin/analytics/products?period=today&sort=profit");
+      assert.equal(analyticsInvalidProductSort.status, 422, "unsupported product sort is rejected");
       const noCsrf = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { "x-csrf-token": "" });
       assert.equal(noCsrf.status, 403);
       const wrongOrigin = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { origin: "https://wrong.example.invalid" });

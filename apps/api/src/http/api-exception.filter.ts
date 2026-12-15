@@ -141,6 +141,20 @@ export class ApiExceptionFilter implements ExceptionFilter {
       : typeof body.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(body.code) ? body.code
         : status === 500 ? "INTERNAL_ERROR"
           : isValidation ? "VALIDATION_FAILED" : statusCodes[status] ?? "HTTP_ERROR";
+    if (/^\/(?:v1\/)?admin\/analytics(?:\/|$)/.test(requestPath)) {
+      const safeCode = status === 422 ? "VALIDATION_FAILED"
+        : status === 401 ? "OWNER_SESSION_REQUIRED"
+          : status === 403 ? "OWNER_ACCESS_DENIED"
+            : status >= 500 ? "ANALYTICS_UNAVAILABLE" : code;
+      const message = status === 422 ? "The analytics query is invalid."
+        : status === 401 ? "Sign in to view analytics."
+          : status === 403 ? "You are not authorized to view analytics."
+            : status >= 500 ? "Analytics data is temporarily unavailable."
+              : "The analytics request could not be completed.";
+      response.setHeader("X-Correlation-ID", correlationId);
+      response.type("application/json").status(status).json({ error: { code: safeCode, message } });
+      return;
+    }
     const title = status === 500 ? "Internal Server Error" : statusTitles[status] ?? "Request Failed";
     const problem: Problem = {
       type: "about:blank",
