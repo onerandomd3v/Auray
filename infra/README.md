@@ -133,7 +133,7 @@ Migrations are reviewed, checked-in Drizzle SQL. The API never applies them at s
 docker compose --env-file infra/.env -f infra/compose.production.yml --profile operations run --rm migrate
 ```
 
-Wait for successful completion before rolling out the API image. Do not scale migration jobs or run this command concurrently. Use forward fixes for deployed schema changes; do not blindly reverse commerce migrations. The command talks to PostgreSQL over the private `data` network.
+Wait for successful completion before rolling out the API image. Do not scale migration jobs or run this command concurrently. For a release that changes the Admin/API settings contract, pause owner settings writes before either app changes revision and keep them paused while the services run mixed revisions. Deploy the compatible Admin and API image tags together, verify both services are healthy, and complete an owner settings save before reopening writes. Use forward fixes for deployed schema changes; do not blindly reverse commerce migrations. The command talks to PostgreSQL over the private `data` network.
 
 The named `postgres_data` volume survives container replacement and normal `down`/`up` cycles. Do not delete it during image rollback. Database restore and schema compatibility must be planned independently from application image rollback.
 
@@ -162,7 +162,7 @@ done
 
 Replace the example hosts and IP with the deployment values. A matching fingerprint confirms that the expected leaf certificate is being served for every hostname; it does not verify Cloudflare DNS or Full (strict) behavior through Cloudflare.
 
-Build and tag immutable images for the approved revision, run the migration job if required, and update only affected services. For example: `docker compose ... up -d --no-deps storefront` after loading its new immutable image. Keep the prior image tag available. To roll an app back, set `AURAY_IMAGE_TAG` to the prior compatible tag and recreate only that app. A database migration may require a forward fix or verified database restore; an application image rollback alone does not reverse schema changes.
+Build and tag immutable images for the approved revision, run the migration job if required, and update affected services. For example: `docker compose ... up -d --no-deps storefront` after loading its new immutable image. Keep the prior image tags available. For Admin/API releases that change the settings contract, upgrade or roll back both images together; pause owner settings writes before the change and through any mixed-revision period, then verify an owner settings save before reopening writes. Do not roll back only one of those services. A database migration may require a forward fix or verified database restore; an application image rollback alone does not reverse schema changes.
 
 Use `docker compose restart <service>` for a process restart. Use `docker compose logs --since=10m <service>` for recent diagnostics. Check container health, API `/ready`, disk and volume capacity, certificate expiry, DNS/proxy state, and database connectivity before escalating. Never use `docker compose down -v` on a deployment database.
 

@@ -204,6 +204,13 @@
       "when": 1797070100000,
       "tag": "0028_customer_records",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797070200000,
+      "tag": "0029_inventory_low_stock_threshold",
+      "breakpoints": true
     }
   ]
 }

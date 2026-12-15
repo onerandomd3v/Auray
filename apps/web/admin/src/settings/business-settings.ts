@@ -6,6 +6,7 @@ export type BusinessSettings = Readonly<{
   supportPhone: string | null;
   whatsappUrl: string | null;
   businessAddress: string | null;
+  lowStockThreshold: number;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -18,6 +19,7 @@ export type BusinessSettingsInput = Readonly<{
   supportPhone: string | null;
   whatsappUrl: string | null;
   businessAddress: string | null;
+  lowStockThreshold: number;
 }>;
 
 export interface BusinessSettingsAdapter {
@@ -46,6 +48,9 @@ export function validateBusinessSettings(values: Readonly<Record<keyof Omit<Busi
   const supportPhone = values.supportPhone.trim();
   const whatsappUrl = values.whatsappUrl.trim();
   if (!values.businessName.trim()) return "Enter a business display name.";
+  if (!values.lowStockThreshold.trim()) return "Enter a whole number from 0 to 100,000 for the low-stock warning.";
+  const threshold = Number(values.lowStockThreshold);
+  if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100000) return "Enter a whole number from 0 to 100,000 for the low-stock warning.";
   if ([values.businessName, values.supportEmail, values.supportPhone, values.whatsappUrl, values.businessAddress].some(hasControlCharacter)) return "Remove control characters from the settings.";
   if (codePointLength(values.businessName.trim()) > 200 || codePointLength(supportEmail) > 320 ||
       codePointLength(supportPhone) > 16 || codePointLength(whatsappUrl) > 2048 || codePointLength(values.businessAddress.trim()) > 500)

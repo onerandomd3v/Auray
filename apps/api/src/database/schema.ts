@@ -825,6 +825,7 @@ export const storeSettings = pgTable(
     whatsappUrl: varchar("whatsapp_url", { length: 2048 }),
     businessAddress: text("support_address"),
     supportHours: text("support_hours"),
+    lowStockThreshold: integer("low_stock_threshold").notNull().default(5),
     version: integer("version").notNull().default(1),
     createdAt: createdAt(),
     updatedBy: smallint("updated_by").references(() => adminUsers.id, { onDelete: "restrict" }),
@@ -833,6 +834,7 @@ export const storeSettings = pgTable(
   (table) => [
     check("store_settings_singleton_id", sql`${table.id} = 1`),
     check("store_settings_version_positive", sql`${table.version} > 0`),
+    check("store_settings_low_stock_threshold_range", sql`${table.lowStockThreshold} between 0 and 100000`),
     check("store_settings_business_name_nonempty", sql`length(btrim(${table.businessName})) > 0`),
   ],
 );

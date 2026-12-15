@@ -1,7 +1,7 @@
 import { adminError, adminJson, callAdminApi, isAdminApiResult, readJsonObject, refreshAdminSessionCookies, type AdminBffDependencies } from "./admin-bff";
 
 const settingsPath = "/v1/admin/settings/business";
-const settingsKeys = ["expectedVersion", "businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress"] as const;
+const settingsKeys = ["expectedVersion", "businessName", "supportEmail", "supportPhone", "whatsappUrl", "businessAddress", "lowStockThreshold"] as const;
 
 export async function businessSettingsRoute(request: Request, dependencies: AdminBffDependencies = {}): Promise<Response> {
   if (request.method === "GET") {
@@ -18,7 +18,8 @@ export async function businessSettingsRoute(request: Request, dependencies: Admi
       !(body.supportEmail === null || typeof body.supportEmail === "string") ||
       !(body.supportPhone === null || typeof body.supportPhone === "string") ||
       !(body.whatsappUrl === null || typeof body.whatsappUrl === "string") ||
-      !(body.businessAddress === null || typeof body.businessAddress === "string"))
+      !(body.businessAddress === null || typeof body.businessAddress === "string") ||
+      !Number.isInteger(body.lowStockThreshold) || Number(body.lowStockThreshold) < 0 || Number(body.lowStockThreshold) > 100000)
     return adminError(400, "BUSINESS_SETTINGS_INPUT_INVALID", "Review the store information and try again.");
   const result = await callAdminApi(request, settingsPath, "PUT", "session", body, dependencies);
   if (!isAdminApiResult(result)) return result;

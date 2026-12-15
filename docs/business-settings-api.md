@@ -22,11 +22,12 @@ The upstream API routes are `/v1/admin/settings/business`. They require the exis
   "supportEmail": "support@example.test",
   "supportPhone": "+2348012345678",
   "whatsappUrl": "https://wa.me/2348012345678",
-  "businessAddress": "Lagos, Nigeria"
+  "businessAddress": "Lagos, Nigeria",
+  "lowStockThreshold": 5
 }
 ```
 
-Use `expectedVersion: null` only to initialize an empty store. For later updates, send the version returned by the preceding read or update. Successful owner responses include the public contact fields plus `version`, `createdAt`, and `updatedAt`:
+`lowStockThreshold` is a global integer from 0 through 100,000 available units. Existing settings resolve to 5 after migration, and new stores default to 5. Use `expectedVersion: null` only to initialize an empty store. For later updates, send the version returned by the preceding read or update. Successful owner responses include the customer-facing fields, `lowStockThreshold`, plus `version`, `createdAt`, and `updatedAt`:
 
 ```json
 {
@@ -36,6 +37,7 @@ Use `expectedVersion: null` only to initialize an empty store. For later updates
     "supportPhone": "+2348012345678",
     "whatsappUrl": "https://wa.me/2348012345678",
     "businessAddress": "Lagos, Nigeria",
+    "lowStockThreshold": 5,
     "version": 1,
     "createdAt": "2026-11-19T10:00:00.000Z",
     "updatedAt": "2026-11-19T10:00:00.000Z"

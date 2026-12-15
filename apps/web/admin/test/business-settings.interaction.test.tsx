@@ -7,19 +7,20 @@ import { validateBusinessSettings, type BusinessSettings, type BusinessSettingsA
 import { BareShell, deferred, testing } from "./interaction-test-setup";
 
 function record(overrides: Partial<BusinessSettings> = {}): BusinessSettings {
-  return { businessName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348012345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "Lagos", version: 3, createdAt: "2026-11-19T10:00:00.000Z", updatedAt: "2026-11-19T10:00:00.000Z", ...overrides };
+  return { businessName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348012345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "Lagos", lowStockThreshold: 5, version: 3, createdAt: "2026-11-19T10:00:00.000Z", updatedAt: "2026-11-19T10:00:00.000Z", ...overrides };
 }
 
 function render(adapter: BusinessSettingsAdapter) {
   return testing.render(<BusinessSettingsPage adapter={adapter} Shell={BareShell} />);
 }
 
-test("loads current settings into labeled, responsive owner form", async () => {
+test("loads current settings and low-stock threshold into the owner form", async () => {
   const adapter: BusinessSettingsAdapter = { async get() { return record(); }, async save() { throw new Error("not expected"); } };
   const { container } = render(adapter);
   assert.equal((await testing.screen.findByLabelText(/^Business display name/) as HTMLInputElement).value, "Auray");
   assert.equal((testing.screen.getByLabelText("Customer support email") as HTMLInputElement).value, "help@example.test");
   assert.equal(container.querySelector("form")?.className.includes("max-w-2xl"), true);
+  assert.equal((testing.screen.getByLabelText("Low-stock warning threshold") as HTMLInputElement).value, "5");
   assert.equal(testing.screen.getByRole("button", { name: "Save settings" }).hasAttribute("disabled"), false);
 });
 
@@ -34,7 +35,7 @@ test("uninitialized settings send expectedVersion null and normalize blank optio
   testing.fireEvent.change(testing.screen.getByLabelText(/^Business display name/), { target: { value: "Auray Atelier" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
   await testing.screen.findByRole("status");
-  assert.deepEqual(saved, { expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null });
+  assert.deepEqual(saved, { expectedVersion: null, businessName: "Auray Atelier", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null, lowStockThreshold: 5 });
 });
 
 test("rejects invalid values before sending a write", async () => {
@@ -46,11 +47,11 @@ test("rejects invalid values before sending a write", async () => {
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
   assert.equal(await testing.screen.findByRole("alert").then((node) => node.textContent), "Enter a business display name.");
   assert.equal(writes, 0);
-  assert.match(validateBusinessSettings({ businessName: "Auray", supportEmail: "bad", supportPhone: "", whatsappUrl: "", businessAddress: "" }), /valid support email/);
+  assert.match(validateBusinessSettings({ businessName: "Auray", supportEmail: "bad", supportPhone: "", whatsappUrl: "", businessAddress: "", lowStockThreshold: "5" }), /valid support email/);
 });
 
 test("validates Unicode lengths, E.164 contacts, and the COD-432 WhatsApp URL forms", () => {
-  const values = { businessName: "🌸".repeat(200), supportEmail: "support+owner@example.test", supportPhone: "+12345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "🏠".repeat(500) };
+  const values = { businessName: "🌸".repeat(200), supportEmail: "support+owner@example.test", supportPhone: "+12345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "🏠".repeat(500), lowStockThreshold: "5" };
   assert.equal(validateBusinessSettings(values), "");
   assert.match(validateBusinessSettings({ ...values, businessName: `${values.businessName}🌸` }), /supported length/);
   assert.match(validateBusinessSettings({ ...values, businessAddress: `${values.businessAddress}🏠` }), /supported length/);
@@ -60,6 +61,27 @@ test("validates Unicode lengths, E.164 contacts, and the COD-432 WhatsApp URL fo
   assert.match(validateBusinessSettings({ ...values, whatsappUrl: "https://user@wa.me/2348012345678" }), /WhatsApp/);
   assert.equal(validateBusinessSettings({ ...values, whatsappUrl: "https://api.whatsapp.com/send?phone=2348012345678" }), "");
   assert.match(validateBusinessSettings({ ...values, businessAddress: `Lagos${String.fromCodePoint(0x85)}` }), /control characters/);
+});
+
+test("validates low-stock threshold as a bounded integer", () => {
+  const values = { businessName: "Auray", supportEmail: "", supportPhone: "", whatsappUrl: "", businessAddress: "", lowStockThreshold: "5" };
+  assert.equal(validateBusinessSettings(values), "");
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "" }), /whole number from 0 to 100,000/);
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: " \t " }), /whole number from 0 to 100,000/);
+  assert.equal(validateBusinessSettings({ ...values, lowStockThreshold: "0" }), "");
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "1.5" }), /whole number from 0 to 100,000/);
+  assert.match(validateBusinessSettings({ ...values, lowStockThreshold: "100001" }), /whole number from 0 to 100,000/);
+});
+
+test("clearing the low-stock threshold rejects the save before any settings write", async () => {
+  let writes = 0;
+  const adapter: BusinessSettingsAdapter = { async get() { return record(); }, async save() { writes += 1; return record(); } };
+  render(adapter);
+  const threshold = await testing.screen.findByLabelText("Low-stock warning threshold");
+  testing.fireEvent.change(threshold, { target: { value: "" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save settings" }));
+  assert.match((await testing.screen.findByRole("alert")).textContent ?? "", /whole number from 0 to 100,000/);
+  assert.equal(writes, 0);
 });
 
 test("version conflicts preserve edits until explicit reload of current values", async () => {
