@@ -20,7 +20,7 @@ const metric = (value: string | number | null) => ({
 });
 const overview = {
   asOf: to,
-  period: { from, to, complete: false },
+  period: { key: "last_30_days", from, to, complete: false },
   comparison: { from, to },
   metrics: {
     netProductRevenueKobo: metric("-9007199254740993123"),
@@ -90,8 +90,13 @@ test("exact financial and gated states, signed chart table and workflow links", 
   await s.findByText("-₦90,071,992,547,409,931.23");
   s.getByText("Unavailable");
   s.getByText("No paid orders");
-  s.getByText("In progress", { exact: false });
-  assert.ok(s.getAllByText("Zero baseline").length >= 2);
+  s.getByText("Compared with previous 30 days");
+  s.getByText("In progress");
+  s.getByText("Payment attention");
+  s.getByText("Order outcomes");
+  assert.ok(s.getAllByText("No change").length >= 1);
+  assert.equal(s.queryByText(/end exclusive|observed through/), null);
+  assert.equal(s.getAllByText("Zero baseline").length, 1);
   assert.equal(s.getAllByRole("img").length, 2);
   testing.fireEvent.click(s.getByRole("button", { name: /View exact figures/ }));
   const figures = s.getByRole("dialog", { name: "Sales trend figures" });

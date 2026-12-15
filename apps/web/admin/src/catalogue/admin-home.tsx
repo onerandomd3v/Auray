@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState, type ComponentType, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
@@ -17,7 +16,6 @@ import {
   RecentOrders,
   Stock,
   Summary,
-  link,
   panel,
 } from "../dashboard/sections";
 import { SalesTrends } from "../dashboard/trends";
@@ -116,30 +114,27 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
         <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
           <section className={panel}>
             <Heading title="Best-selling products">
-              <FilterSelect
-                id="product-sort"
-                label="Rank products by"
-                value={sort}
-                onChange={setSort}
-                options={[
-                  { value: "revenue", label: "Gross sales" },
-                  { value: "units", label: "Purchased units" },
-                ]}
-              />
+              <div className="flex flex-1 items-center justify-end gap-2">
+                <span className="text-small text-text-muted">Sort by:</span>
+                <FilterSelect
+                  id="product-sort"
+                  label="Rank products by"
+                  labelClassName="sr-only"
+                  triggerClassName="!w-36 !min-h-10 !justify-start !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
+                  value={sort}
+                  onChange={setSort}
+                  options={[
+                    { value: "revenue", label: "Gross sales" },
+                    { value: "units", label: "Purchased units" },
+                  ]}
+                />
+              </div>
             </Heading>
             <Rankings key={productQuery} query={productQuery} />
           </section>
           <Stock />
         </div>
         <RecentOrders />
-        <nav aria-label="Catalogue management" className="flex gap-5">
-          <Link className={link} href="/products">
-            Products
-          </Link>
-          <Link className={link} href="/categories">
-            Categories
-          </Link>
-        </nav>
       </div>
     </Shell>
   );

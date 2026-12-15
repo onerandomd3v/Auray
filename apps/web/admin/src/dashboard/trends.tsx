@@ -131,7 +131,7 @@ export function SalesTrends({
           id="trend-grain"
           label="Trend interval"
           labelClassName="sr-only"
-          triggerClassName="min-h-10 rounded-lg px-3 py-1 text-small"
+          triggerClassName="!w-36 !min-h-10 !justify-start !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
           value={grain}
           onChange={onGrainChange}
           options={[
