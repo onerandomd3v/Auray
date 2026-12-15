@@ -47,7 +47,7 @@ export class ProductAnalyticsService {
     const executor = queryable ?? this.requirePool();
     const orderBy = options.sort === "revenue"
       ? "t.gross_sales_kobo::numeric desc,t.purchased_units::numeric desc"
-      : "t.purchased_units::numeric desc,t.gross_sales_kobo::numeric desc";
+      : "t.purchased_units::numeric desc";
     const result = await executor.query<RankingRow>(`
       with facts as (${financialFactsSql}),
       eligible_orders as (

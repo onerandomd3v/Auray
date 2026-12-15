@@ -127,6 +127,10 @@ test("product ranking validates bounds, uses fixed numeric ordering, and preserv
   assert.doesNotMatch(sql, /order by .*\$\d/);
   assert.deepEqual(values, [period.from, period.to, 10]);
 
+  await service.getTopProducts(period, { sort: "units", limit: 10 }, executor);
+  assert.match(sql, /order by t\.purchased_units::numeric desc,t\.product_id asc,t\.variant_id asc/);
+  assert.doesNotMatch(sql, /order by t\.purchased_units::numeric desc,t\.gross_sales_kobo/);
+
   await assert.rejects(service.getTopProducts(period, { sort: "profit" as "revenue", limit: 10 }, executor),
     (error: unknown) => typeof error === "object" && error !== null && "getStatus" in error && typeof error.getStatus === "function" && error.getStatus() === 400);
   await assert.rejects(service.getTopProducts(period, { sort: "units", limit: 11 }, executor),

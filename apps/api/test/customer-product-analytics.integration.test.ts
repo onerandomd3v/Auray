@@ -187,11 +187,11 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
   });
   const currentD = await makePurchase({
     customerId: d, capturedAt: "2026-07-05T10:00:00.000Z",
-    items: [item(ids.productD, ids.variantD, "D Product", "D-SKU", "S", "Black", 1000n, 2)],
+    items: [item(ids.productD, ids.variantD, "D Product", "D-SKU", "S", "Black", 900n, 2)],
   });
   const currentUnlinked = await makePurchase({
     customerId: null, capturedAt: "2026-07-06T10:00:00.000Z",
-    items: [item(ids.productE, ids.variantE, "E Product", "E-SKU", "S", "Black", 1000n, 2)],
+    items: [item(ids.productE, ids.variantE, "E Product", "E-SKU", "S", "Black", 1100n, 2)],
   });
   assert.ok([historicalFullyRefundedA, historicalFullyRefundedC, comparisonA, comparisonD, currentA, currentALabel, currentB, currentC, currentD, currentUnlinked].every(Boolean));
 
@@ -241,7 +241,7 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
   const productAnalytics = new ProductAnalyticsService(undefined);
   const byRevenue = await productAnalytics.getTopProducts(currentPeriod, { sort: "revenue", limit: 10 }, executor);
   assert.deepEqual(byRevenue.data.map((row) => [row.productId, row.variantId]), [
-    [ids.productA, ids.variantA], [ids.productB, ids.variantB], [ids.productD, ids.variantD], [ids.productE, ids.variantE], [ids.productA, ids.variantA2],
+    [ids.productA, ids.variantA], [ids.productB, ids.variantB], [ids.productE, ids.variantE], [ids.productD, ids.variantD], [ids.productA, ids.variantA2],
   ]);
   assert.equal(byRevenue.data[0]?.grossSalesKobo, (exactLargeKobo + 700n).toString(), "gross kobo is exact beyond Number.MAX_SAFE_INTEGER and ignores refund allocation");
   assert.equal(byRevenue.data[0]?.purchasedUnits, 4, "duplicate evidence and refund facts do not multiply item quantity");
@@ -251,12 +251,14 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
     ["12000", 3, "B July Newest", "B-NEWEST"], "multiple orders aggregate once per item while current catalogue labels and prices are ignored");
   assert.deepEqual([byRevenue.data[4]?.grossSalesKobo, byRevenue.data[4]?.purchasedUnits], ["300", 1],
     "multiple item snapshots in one eligible order retain separate variant rankings");
-  assert.deepEqual(byRevenue.data.slice(2, 4).map((row) => row.productId), [ids.productD, ids.productE], "equal revenue and unit totals use stable product ID ordering");
+  assert.deepEqual(byRevenue.data.slice(2, 4).map((row) => row.productId), [ids.productE, ids.productD], "revenue sort prioritizes gross sales when units tie");
 
   const byUnits = await productAnalytics.getTopProducts(currentPeriod, { sort: "units", limit: 10 }, executor);
   assert.deepEqual(byUnits.data.map((row) => [row.productId, row.purchasedUnits]), [
     [ids.productA, 4], [ids.productB, 3], [ids.productD, 2], [ids.productE, 2], [ids.productA, 1],
   ]);
+  assert.deepEqual(byUnits.data.slice(2, 4).map((row) => [row.productId, row.grossSalesKobo]), [[ids.productD, "900"], [ids.productE, "1100"]],
+    "units sort ignores conflicting revenue and applies stable product IDs after purchased units");
   const limited = await productAnalytics.getTopProducts(currentPeriod, { sort: "units", limit: 1 }, executor);
   assert.equal(limited.data.length, 1);
   assert.equal(limited.data[0]?.productId, ids.productA);
