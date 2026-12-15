@@ -64,3 +64,44 @@ test("current inventory and recent-order integrations receive no reporting perio
   assert.deepEqual(recent.data, [{ limit: 3 }]);
   assert.deepEqual(asOfValues, [asOf]);
 });
+
+test("overview discards a client when rollback fails and propagates the original query error", async () => {
+  const originalError = new Error("financial query failed");
+  const rollbackError = new Error("rollback failed");
+  const statements: string[] = [];
+  let releasedWith: unknown;
+  const client = {
+    async query(text: string) {
+      statements.push(text);
+      if (text === "rollback") throw rollbackError;
+      return { rows: [] };
+    },
+    release(error?: Error) { releasedWith = error; },
+  } as unknown as PoolClient;
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const financial = { async getOverview() { throw originalError; } };
+  const operations = { async getCurrentOperations() { return { asOf: asOf.toISOString() }; } };
+  const service = new AnalyticsService(pool, undefined,
+    financial as unknown as FinancialAnalyticsService, operations as unknown as OperationsAnalyticsService);
+  await assert.rejects(service.getOverview(parseReportingPeriod({ period: "today" }, asOf), asOf), (error: unknown) => error === originalError);
+  assert.deepEqual(statements, ["begin isolation level repeatable read read only", "rollback"]);
+  assert.equal(releasedWith, rollbackError, "an uncertain transaction connection is discarded from the pool");
+});
+
+test("overview releases a normally rolled back client after query failure", async () => {
+  const originalError = new Error("operations query failed");
+  const statements: string[] = [];
+  let releaseCount = 0;
+  const client = {
+    async query(text: string) { statements.push(text); return { rows: [] }; },
+    release(error?: Error) { assert.equal(error, undefined); releaseCount += 1; },
+  } as unknown as PoolClient;
+  const pool = { async connect() { return client; } } as unknown as Pool;
+  const financial = { async getOverview() { return { current: { grossSalesKobo: "0", confirmedRefundsKobo: "0", netRevenueKobo: "0", paidOrders: 0 }, previous: { grossSalesKobo: "0", confirmedRefundsKobo: "0", netRevenueKobo: "0", paidOrders: 0 } }; } };
+  const operations = { async getCurrentOperations() { throw originalError; } };
+  const service = new AnalyticsService(pool, undefined,
+    financial as unknown as FinancialAnalyticsService, operations as unknown as OperationsAnalyticsService);
+  await assert.rejects(service.getOverview(parseReportingPeriod({ period: "today" }, asOf), asOf), (error: unknown) => error === originalError);
+  assert.deepEqual(statements, ["begin isolation level repeatable read read only", "rollback"]);
+  assert.equal(releaseCount, 1);
+});

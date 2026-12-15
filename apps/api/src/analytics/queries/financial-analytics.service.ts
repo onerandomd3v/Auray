@@ -2,9 +2,9 @@ import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common"
 import { DATABASE_POOL } from "../../database/readiness.js";
 import { financialFactsSql } from "../../reporting/financial-facts.js";
 import { reportingBuckets, type ReportingPeriod, type TrendGrain } from "../reporting-period.js";
-import type { Pool, PoolClient } from "pg";
+import type { Pool } from "pg";
+import type { AnalyticsQueryable } from "./operations-analytics.service.js";
 
-type Queryable = Pick<Pool | PoolClient, "query">;
 type SummaryRow = { gross: string; refunds: string; paidOrders: string; previousGross: string; previousRefunds: string; previousPaidOrders: string };
 type TrendRow = { bucketIndex: number; gross: string; refunds: string; paidOrders: string };
 
@@ -17,7 +17,7 @@ export type FinancialTrendBucket = Readonly<{
 export class FinancialAnalyticsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
-  async getOverview(period: ReportingPeriod, queryable: Queryable = this.requirePool()) {
+  async getOverview(period: ReportingPeriod, queryable: AnalyticsQueryable = this.requirePool()) {
     const result = await queryable.query<SummaryRow>(`
       with facts as (${financialFactsSql}),
       selected_facts as (
@@ -40,7 +40,7 @@ export class FinancialAnalyticsService {
     return { current, previous };
   }
 
-  async getTrends(period: ReportingPeriod, grain: TrendGrain, queryable: Queryable = this.requirePool()) {
+  async getTrends(period: ReportingPeriod, grain: TrendGrain, queryable: AnalyticsQueryable = this.requirePool()) {
     const buckets = reportingBuckets(period, grain);
     const descriptor = JSON.stringify(buckets.map((bucket, bucketIndex) => ({ bucketIndex, from: bucket.from.toISOString(), to: bucket.to.toISOString() })));
     const result = await queryable.query<TrendRow>(`
@@ -82,8 +82,20 @@ function totals(grossValue: string, refundsValue: string, countValue: string): F
 function invalidData(): ServiceUnavailableException { return new ServiceUnavailableException({ code: "ANALYTICS_DATA_INVALID" }); }
 
 export function percentageChange(current: string | number, previous: string | number): number | null {
-  const previousNumber = typeof previous === "string" ? Number(previous) : previous;
-  const currentNumber = typeof current === "string" ? Number(current) : current;
+  if (typeof current === "string" && typeof previous === "string" && /^-?\d+$/.test(current) && /^-?\d+$/.test(previous)) {
+    const currentExact = BigInt(current);
+    const previousExact = BigInt(previous);
+    if (previousExact === 0n) return null;
+    const scale = 10n ** 30n;
+    const scaledPercent = ((currentExact - previousExact) * 100n * scale) / (previousExact < 0n ? -previousExact : previousExact);
+    const negative = scaledPercent < 0n;
+    const digits = (negative ? -scaledPercent : scaledPercent).toString().padStart(31, "0");
+    const decimal = `${negative ? "-" : ""}${digits.slice(0, -30)}.${digits.slice(-30)}`;
+    const result = Number(decimal);
+    return Number.isFinite(result) ? result : null;
+  }
+  const previousNumber = typeof previous === "number" ? previous : Number.NaN;
+  const currentNumber = typeof current === "number" ? current : Number.NaN;
   if (!Number.isFinite(currentNumber) || !Number.isFinite(previousNumber) || previousNumber === 0) return null;
   return ((currentNumber - previousNumber) / Math.abs(previousNumber)) * 100;
 }

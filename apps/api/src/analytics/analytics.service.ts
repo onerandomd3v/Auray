@@ -20,6 +20,7 @@ export class AnalyticsService {
   async getOverview(period: ReportingPeriod, asOf: Date): Promise<OverviewAnalyticsDto> {
     const pool = this.requirePool();
     const client = await pool.connect();
+    let released = false;
     try {
       await client.query("begin isolation level repeatable read read only");
       const [finance, operations] = await Promise.all([
@@ -48,10 +49,16 @@ export class AnalyticsService {
         operations,
       };
     } catch (error) {
-      await client.query("rollback").catch(() => undefined);
+      try {
+        await client.query("rollback");
+      } catch (rollbackError) {
+        const discardReason = rollbackError instanceof Error ? rollbackError : new Error("Analytics transaction rollback failed.");
+        client.release(discardReason);
+        released = true;
+      }
       throw error;
     } finally {
-      client.release();
+      if (!released) client.release();
     }
   }
 

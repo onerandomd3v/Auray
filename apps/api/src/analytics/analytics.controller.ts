@@ -1,17 +1,24 @@
 import { Controller, Get, Header, Inject, Query, Req, UnprocessableEntityException, UseGuards } from "@nestjs/common";
 import { AdminBffGuard } from "../admin-auth/admin-bff.guard.js";
+import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { AnalyticsService } from "./analytics.service.js";
 import { parseReportingPeriod } from "./reporting-period.js";
+
+type AnalyticsRequest = AuthRequest & { originalUrl?: string };
 
 @Controller("admin/analytics")
 @UseGuards(AdminBffGuard)
 export class AnalyticsController {
-  constructor(@Inject(AnalyticsService) private readonly analytics: AnalyticsService) {}
+  constructor(
+    @Inject(AnalyticsService) private readonly analytics: AnalyticsService,
+    @Inject(AdminAuthService) private readonly auth: AdminAuthService,
+  ) {}
 
   @Get("overview")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
-  async overview(@Query() _query: unknown, @Req() request: { originalUrl?: string }) {
+  async overview(@Query() _query: unknown, @Req() request: AnalyticsRequest) {
+    await this.authorizeOwner(request);
     const asOf = new Date();
     const params = strictQuery(request, ["period", "from", "to"]);
     const period = parseReportingPeriod(params, asOf);
@@ -21,7 +28,8 @@ export class AnalyticsController {
   @Get("trends")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
-  async trends(@Query() _query: unknown, @Req() request: { originalUrl?: string }) {
+  async trends(@Query() _query: unknown, @Req() request: AnalyticsRequest) {
+    await this.authorizeOwner(request);
     const asOf = new Date();
     const params = strictQuery(request, ["period", "from", "to", "grain"]);
     const period = parseReportingPeriod(params, asOf);
@@ -31,7 +39,8 @@ export class AnalyticsController {
   @Get("inventory")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
-  async inventory(@Query() _query: unknown, @Req() request: { originalUrl?: string }) {
+  async inventory(@Query() _query: unknown, @Req() request: AnalyticsRequest) {
+    await this.authorizeOwner(request);
     const asOf = new Date();
     const params = strictQuery(request, ["limit"]);
     return { data: await this.analytics.getInventory(parseLimit(params.limit), asOf) };
@@ -40,10 +49,16 @@ export class AnalyticsController {
   @Get("recent-orders")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
-  async recentOrders(@Query() _query: unknown, @Req() request: { originalUrl?: string }) {
+  async recentOrders(@Query() _query: unknown, @Req() request: AnalyticsRequest) {
+    await this.authorizeOwner(request);
     const asOf = new Date();
     const params = strictQuery(request, ["limit"]);
     return { data: await this.analytics.getRecentOrders(parseLimit(params.limit), asOf) };
+  }
+
+  /** Call this before adding future owner-only analytics endpoints, including products. */
+  private async authorizeOwner(request: AnalyticsRequest): Promise<void> {
+    await this.auth.authenticate(request, false);
   }
 }
 

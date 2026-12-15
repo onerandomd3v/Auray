@@ -38,10 +38,11 @@ export function parseReportingPeriod(query: Readonly<Record<string, unknown>>, a
   if (hasFrom && hasTo) {
     const startDate = parseDate(query.from);
     const endDate = parseDate(query.to);
+    const today = { year: localNow.year, month: localNow.month, day: localNow.day };
     const startDay = utcDay(startDate);
     const endDay = utcDay(endDate);
     const count = Math.round((endDay - startDay) / DAY_MS) + 1;
-    if (count < 1 || count > 366) throw invalid();
+    if (count < 1 || count > 366 || endDay >= utcDay(today)) throw invalid();
     from = localMidnight(startDate);
     to = localMidnight(addDays(endDate, 1));
     key = "custom";
@@ -88,6 +89,7 @@ export function resolveTrendGrain(period: ReportingPeriod, requested?: unknown):
 export type ReportingBucket = Readonly<{ label: string; from: Date; to: Date }>;
 export function reportingBuckets(period: ReportingPeriod, grain: TrendGrain): ReportingBucket[] {
   const buckets: ReportingBucket[] = [];
+  if (period.from.getTime() === period.to.getTime()) return buckets;
   let cursor = period.from;
   while (cursor < period.to) {
     const local = zonedParts(cursor);
@@ -166,6 +168,7 @@ function zonedParts(value: Date): WallParts {
   return { year: parts.year!, month: parts.month!, day: parts.day!, hour: parts.hour!, minute: parts.minute!, second: parts.second!, millisecond: value.getUTCMilliseconds() };
 }
 function localCalendarDayCount(from: Date, to: Date): number {
+  if (from.getTime() === to.getTime()) return 1;
   const a = zonedParts(from); const last = zonedParts(new Date(to.getTime() - 1));
   return Math.floor((utcDay(last) - utcDay(a)) / DAY_MS) + 1;
 }

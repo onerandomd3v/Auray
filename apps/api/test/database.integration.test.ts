@@ -5552,6 +5552,32 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(noSession.status, 401);
       const analyticsNoSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: "" });
       assert.equal(analyticsNoSession.status, 401, "analytics routes remain behind owner authentication");
+      assert.deepEqual(await analyticsNoSession.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in to view analytics." } });
+      assert.equal(analyticsNoSession.headers.get("cache-control"), "no-store");
+      assert.equal(analyticsNoSession.headers.get("referrer-policy"), "no-referrer");
+      const analyticsInvalidSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${randomBytes(32).toString("base64url")}` });
+      assert.equal(analyticsInvalidSession.status, 401, "a valid BFF credential and malformed owner session cannot access analytics");
+      const expiredAnalyticsToken = randomBytes(32).toString("base64url");
+      await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,created_at,expires_at)
+        values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')`,
+      [createHash("sha256").update(expiredAnalyticsToken).digest("hex"), createHash("sha256").update(randomBytes(32)).digest("hex")]);
+      const analyticsExpiredSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${expiredAnalyticsToken}` });
+      assert.equal(analyticsExpiredSession.status, 401, "expired owner sessions are rejected");
+      const revokedAnalyticsToken = randomBytes(32).toString("base64url");
+      await pool.query(`insert into admin_sessions(admin_user_id,token_hash,csrf_token_hash,credential_version,expires_at,revoked_at)
+        values(1,$1,$2,(select credential_version from admin_users where id=1),clock_timestamp()+interval '1 hour',clock_timestamp())`,
+      [createHash("sha256").update(revokedAnalyticsToken).digest("hex"), createHash("sha256").update(randomBytes(32)).digest("hex")]);
+      const analyticsRevokedSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${revokedAnalyticsToken}` });
+      assert.equal(analyticsRevokedSession.status, 401, "revoked owner sessions are rejected");
+      for (const path of [
+        "/admin/analytics/overview?period=today", "/admin/analytics/trends?period=today",
+        "/admin/analytics/inventory", "/admin/analytics/recent-orders",
+      ]) {
+        const authorizedAnalytics = await send(path);
+        assert.equal(authorizedAnalytics.status, 200, `${path} accepts an authenticated owner`);
+        assert.equal(authorizedAnalytics.headers.get("cache-control"), "no-store");
+        assert.equal(authorizedAnalytics.headers.get("referrer-policy"), "no-referrer");
+      }
       const analyticsInvalidPeriod = await send("/admin/analytics/overview?period=not-a-period");
       assert.equal(analyticsInvalidPeriod.status, 422);
       assert.deepEqual(await analyticsInvalidPeriod.json(), { error: { code: "VALIDATION_FAILED", message: "The analytics query is invalid." } });

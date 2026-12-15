@@ -4,9 +4,9 @@ COD-485 contributes query components only: `CustomerAnalyticsService` and `Produ
 
 ## Shared query executor and overview snapshot
 
-`AnalyticsQueryable` is exported from `operations-analytics.service.ts` and is structurally compatible with both COD-485 queryable types. The central overview opens one PostgreSQL `repeatable read read only` transaction and passes the same `PoolClient` to financial, operational, and customer current/comparison reads. Commit after all three complete. Customer gate unavailability is a returned result and must not reject or roll back financial or operations data.
+`AnalyticsQueryable` is exported from `operations-analytics.service.ts` and is structurally compatible with `CustomerAnalyticsQueryable` and `ProductAnalyticsQueryable` from COD-485. The central overview opens one PostgreSQL `repeatable read read only` transaction and passes the same `PoolClient` to financial, operational, and customer current/comparison reads. Commit after all three complete. Customer gate unavailability is a returned result and must not reject or roll back financial or operations data.
 
-COD-483 periods use `Date` bounds, while COD-485 period types use ISO strings. Before calling the customer overview service, pass:
+COD-483 periods use `Date` bounds, while COD-485 `CustomerAnalyticsPeriod` and `ProductAnalyticsPeriod` use ISO strings. Before calling the customer overview service, pass:
 
 ```ts
 {
@@ -19,11 +19,11 @@ COD-483 periods use `Date` bounds, while COD-485 period types use ISO strings. B
 }
 ```
 
-`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` returns either `state: "available"` with `current` and `previous` cohort values, or `state: "unavailable"` with `reason: "CUSTOMER_READS_DISABLED"`. The central service maps available cohort counts into its metric envelope and returns the unavailable state unchanged. Do not fabricate zeros for unavailable data.
+`CustomerAnalyticsService.getPeriodCustomers(period, queryable?)` returns either `state: "available"` with `current` and `previous` cohort values (`purchasingCustomers`, `firstTimeCustomers`, `returningCustomers`, and `unlinkedPaidOrders`), or `state: "unavailable"` with `reason: "CUSTOMER_READS_DISABLED"`. The central service maps available cohort counts into its metric envelope and returns the unavailable state unchanged. Do not fabricate zeros for unavailable data.
 
 ## Customer trends
 
-`CustomerAnalyticsService.getCustomerTrends(buckets, queryable?)` accepts the resolved trend buckets, each with a label and ISO-string half-open bounds. Pass `reportingBuckets(period, grain).map(bucket => ({ label: bucket.label, from: bucket.from.toISOString(), to: bucket.to.toISOString() }))`. Use the same bucket set as financial trends; do not duplicate period, grain, or bucket logic. The service returns a zero-filled result for each provided bucket or the independent `CUSTOMER_READS_DISABLED` unavailable state.
+`CustomerAnalyticsService.getCustomerTrends(buckets, queryable?)` accepts `CustomerAnalyticsBucket[]`, each with a label and ISO-string half-open bounds. Pass `reportingBuckets(period, grain).map(bucket => ({ label: bucket.label, from: bucket.from.toISOString(), to: bucket.to.toISOString() }))`. Use the same bucket set as financial trends; do not duplicate period, grain, or bucket logic. The service returns a zero-filled result for each provided bucket or the independent `CUSTOMER_READS_DISABLED` unavailable state. Customer trends are period scoped and do not participate in the overview snapshot.
 
 ## Product rankings and route ownership
 

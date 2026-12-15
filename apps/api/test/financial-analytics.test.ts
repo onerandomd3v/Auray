@@ -5,7 +5,7 @@ import { parseReportingPeriod } from "../src/analytics/reporting-period.js";
 import { financialFactsSql } from "../src/reporting/financial-facts.js";
 import type { Pool } from "pg";
 
-const asOf = new Date("2026-12-15T12:00:00.000Z");
+const asOf = new Date("2026-12-16T12:00:00.000Z");
 const reportPeriod = parseReportingPeriod({ from: "2026-12-01", to: "2026-12-15" }, asOf);
 
 test("financial summary consumes shared financial facts and attributes captures and refunds by their own times", async () => {
@@ -47,4 +47,12 @@ test("exact AOV rounds half up, preserves large kobo integers, and returns null 
   assert.equal(grossAovKobo("123", 0), null);
   assert.deepEqual(metric("-150", "-100"), { value: "-150", previous: "-100", changePercent: -50, changeReason: null });
   assert.deepEqual(metric("100", "0"), { value: "100", previous: "0", changePercent: null, changeReason: "zero_baseline" });
+});
+
+test("percentage changes subtract and divide exact large monetary values before serialization", () => {
+  const baseline = "9007199254740992";
+  assert.equal(metric("9007199254740993", baseline).changePercent, 100 / Number(baseline));
+  assert.equal(metric("9007199254740991", baseline).changePercent, -100 / Number(baseline));
+  assert.equal(metric("-9007199254740993", "-9007199254740992").changePercent, -100 / Number("9007199254740992"));
+  assert.equal(metric("9007199254740993", "9007199254740993").changePercent, 0);
 });

@@ -46,8 +46,26 @@ test("custom inclusive dates validate leap days and use local midnight exclusive
   for (const invalid of [
     { from: "2023-02-29", to: "2023-03-01" }, { from: "2024-03-02", to: "2024-03-01" },
     { from: "2024-01-01", to: "2025-01-01" }, { period: "unknown" },
+    { from: "2026-12-15", to: "2026-12-15" }, { from: "2026-12-16", to: "2026-12-16" },
     { period: "today", from: "2024-01-01", to: "2024-01-02" }, { from: "2024-01-01" },
   ]) assert.throws(() => parseReportingPeriod(invalid, new Date("2026-12-15T12:00:00.000Z")));
+});
+
+test("midnight Lagos presets keep valid incomplete metadata and produce no zero-duration buckets", () => {
+  const cases = [
+    { period: "today", asOf: "2026-12-14T23:00:00.000Z", start: "2026-12-14T23:00:00.000Z" },
+    { period: "this_week", asOf: "2026-12-13T23:00:00.000Z", start: "2026-12-13T23:00:00.000Z" },
+    { period: "this_month", asOf: "2026-11-30T23:00:00.000Z", start: "2026-11-30T23:00:00.000Z" },
+  ];
+  for (const item of cases) {
+    const selected = period({ period: item.period }, item.asOf);
+    assert.equal(selected.from.toISOString(), item.start);
+    assert.equal(selected.to.toISOString(), item.asOf);
+    assert.equal(selected.complete, false);
+    assert.equal(selected.calendarDays, 1);
+    assert.equal(selected.comparison.from.toISOString(), selected.comparison.to.toISOString());
+    assert.deepEqual(reportingBuckets(selected, resolveTrendGrain(selected)), []);
+  }
 });
 
 test("default bucket grains and partial calendar buckets are ordered and bounded", () => {
