@@ -7,7 +7,11 @@ import { createConnection } from "node:net";
 const key = randomBytes(32);
 process.env.ADMIN_TRUSTED_PROXY_HMAC_KEY = key.toString("base64url");
 process.env.ADMIN_PROXY_TRUSTED_CADDY_PEER = "127.0.0.1";
-const { createAdminProxy, canonicalAddress } = await import("./server.mjs");
+const { createAdminProxy, canonicalAddress, ADMIN_UPSTREAM_TIMEOUT_MS } = await import("./server.mjs");
+
+test("Admin proxy deadline leaves time for the 30-second BFF request", () => {
+  assert.equal(ADMIN_UPSTREAM_TIMEOUT_MS, 35_000);
+});
 
 function httpRequest(port, { headers = {}, localAddress = "127.0.0.1", path = "/" } = {}) {
   return new Promise((resolve, reject) => {

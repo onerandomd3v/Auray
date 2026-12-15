@@ -95,7 +95,6 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
         </section>
         <section aria-label="Sales trends" className="min-w-0">
           <SalesTrends
-            key={trendQuery}
             query={trendQuery}
             grain={grain}
             onGrainChange={setGrain}
@@ -111,7 +110,7 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
                   id="product-sort"
                   label="Rank products by"
                   labelClassName="sr-only"
-                  triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
+                  triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-text"
                   value={sort}
                   onChange={setSort}
                   options={[

@@ -8,6 +8,7 @@ const publicOrigin = new URL(process.env.ADMIN_PUBLIC_ORIGIN ?? "https://admin.e
 const trustedCaddyPeer = canonicalAddress(process.env.ADMIN_PROXY_TRUSTED_CADDY_PEER ?? "");
 const keyText = process.env.ADMIN_TRUSTED_PROXY_HMAC_KEY ?? "";
 const key = Buffer.from(keyText, "base64url");
+export const ADMIN_UPSTREAM_TIMEOUT_MS = 35_000;
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
 if (target.protocol !== "http:" || !target.hostname || target.pathname !== "/") throw new Error("Invalid ADMIN_ORIGIN");
@@ -89,7 +90,7 @@ export function createAdminProxy({
       outgoing.writeHead(response.statusCode ?? 502, response.headers);
       response.pipe(outgoing);
     });
-    upstream.setTimeout(25_000, () => upstream.destroy(new Error("Admin upstream timeout")));
+    upstream.setTimeout(ADMIN_UPSTREAM_TIMEOUT_MS, () => upstream.destroy(new Error("Admin upstream timeout")));
     upstream.on("error", () => {
       if (!outgoing.headersSent) outgoing.writeHead(503, { "cache-control": "no-store" });
       outgoing.end();

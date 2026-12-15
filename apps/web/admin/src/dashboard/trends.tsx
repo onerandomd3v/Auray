@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TableProperties, X } from "lucide-react";
 import { Dialog } from "../components/dialog";
 import { FilterSelect } from "../components/filter-select";
@@ -113,6 +113,7 @@ export function SalesTrends({
 }) {
   const request = useAnalytics("trends", query);
   const [showFigures, setShowFigures] = useState(false);
+  useEffect(() => setShowFigures(false), [query]);
   const buckets = request.data?.buckets;
   const controls = (
     <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -133,7 +134,7 @@ export function SalesTrends({
           id="trend-grain"
           label="Trend interval"
           labelClassName="sr-only"
-          triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!shadow-none"
+          triggerClassName="!w-auto !min-h-10 !justify-end !gap-2 !border-0 !bg-transparent !px-1 !py-1 rounded-none text-small hover:!border-transparent focus-visible:!border-transparent focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-text focus-visible:!shadow-none"
           value={grain}
           onChange={onGrainChange}
           options={[

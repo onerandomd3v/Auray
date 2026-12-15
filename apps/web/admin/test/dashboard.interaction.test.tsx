@@ -87,18 +87,26 @@ function render(respond?: (section: string, url: string) => Response | Promise<R
 test("exact financial and gated states, signed chart table and workflow links", async () => {
   render();
   const s = testing.screen;
-  assert.equal((await s.findAllByText("-₦90,071,992,547,409,931.23")).length, 2);
+  await s.findAllByText("-₦90,071,992,547,409,931.23");
+  const revenueTrigger = s.getByRole("button", { name: "View Net product revenue details" });
+  testing.within(revenueTrigger).getByText("-₦90,071,992,547,409,931.23");
   s.getByText("Unavailable");
   s.getByText("No paid orders");
-  assert.equal(s.queryByText(/Compared with/), null);
+  assert.equal(s.queryByText("Compared with previous 30 days"), null);
   s.getByText("3 Jan 2025");
   assert.equal(s.queryByText("In progress"), null);
   s.getByText("Payment attention");
   s.getByText("Order outcomes");
   assert.ok(s.getAllByText("No change").length >= 1);
-  assert.equal(s.queryByText(/end exclusive|observed through/), null);
+  assert.ok(s.queryAllByText(/end exclusive|observed through/).every((element) => element.closest("dialog") !== null));
   assert.equal(s.getAllByText("Zero baseline").length, 1);
   assert.equal(s.getAllByRole("img").length, 2);
+  testing.fireEvent.click(revenueTrigger);
+  const revenueDialog = s.getByRole("dialog", { name: "Net product revenue" });
+  testing.within(revenueDialog).getByText(/Report in progress/);
+  testing.within(revenueDialog).getByText(/Compared with/);
+  assert.match(revenueDialog.textContent ?? "", /Compared with 2 Jan 2025, 00:00 – 3 Jan 2025, 00:00/);
+  testing.fireEvent.click(s.getByRole("button", { name: "Close Net product revenue details" }));
   testing.fireEvent.click(s.getByRole("button", { name: /View exact figures/ }));
   const figures = s.getByRole("dialog", { name: "Sales trend figures" });
   assert.equal(figures.getAttribute("aria-modal"), "true");
@@ -135,8 +143,12 @@ test("period, grain and ranking requests stay scoped and ignore late success", a
   await testing.screen.findByText("Unavailable");
   testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Rank products by" }));
   testing.fireEvent.click(testing.screen.getByRole("option", { name: "Purchased units" }));
-  testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Trend interval" }));
+  const trendInterval = testing.screen.getByRole("combobox", { name: "Trend interval" });
+  assert.match(trendInterval.className, /focus-visible:!outline-2/);
+  assert.match(testing.screen.getByRole("combobox", { name: "Rank products by" }).className, /focus-visible:!outline-2/);
+  testing.fireEvent.click(trendInterval);
   testing.fireEvent.click(testing.screen.getByRole("option", { name: "Weekly" }));
+  assert.equal(document.activeElement, trendInterval, "changing interval keeps focus on the selector");
   await testing.act(async () =>
     finish(Response.json({ data: { ...overview, metrics: { ...overview.metrics, paidOrders: metric(9999) } } })),
   );
@@ -152,7 +164,8 @@ test("period, grain and ranking requests stay scoped and ignore late success", a
     ].map((p) => "/api/admin/analytics/" + p),
   );
 });
-test("custom dates enforce inclusive bounds and reset incompatible grain", async () => {
+test("custom dates enforce inclusive bounds and reset incompatible grain", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T12:00:00.000Z") });
   assert.equal(customDays("2024-01-01", "2024-12-31"), 366);
   for (const [a, b] of [
     ["2025-02-29", "2025-03-01"],
@@ -216,4 +229,18 @@ test("section retry is isolated and empty data is distinct from failure", async 
   testing.fireEvent.click(testing.screen.getByText("Retry"));
   await testing.screen.findByText("No current stock alerts.");
   assert.deepEqual(calls.slice(5), ["/api/admin/analytics/inventory?limit=5"]);
+});
+
+test("information tooltips close on scroll and resize", async () => {
+  render();
+  await testing.screen.findByText("Threshold 5");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "More about Low-stock threshold" }));
+  testing.screen.getByRole("tooltip");
+  testing.fireEvent.scroll(window);
+  assert.equal(testing.screen.queryByRole("tooltip"), null);
+
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "More about Low-stock threshold" }));
+  testing.screen.getByRole("tooltip");
+  testing.fireEvent.resize(window);
+  assert.equal(testing.screen.queryByRole("tooltip"), null);
 });

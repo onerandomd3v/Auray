@@ -40,7 +40,13 @@ export function Pending({ name, request }: { name: string; request: { failed: bo
 function value(v: Metric["value"]) {
   return v === null ? "—" : typeof v === "string" ? naira(v) : v.toLocaleString("en-NG");
 }
-function Card({ label, metric, help, details }: { label: string; metric?: Metric; help: ReactNode; details?: ReactNode }) {
+function Card({ label, metric, help, details, reporting }: {
+  label: string;
+  metric?: Metric;
+  help: ReactNode;
+  details?: ReactNode;
+  reporting: Pick<Overview, "period" | "comparison">;
+}) {
   const [open, setOpen] = useState(false);
   const titleId = useId();
   const unchanged = metric?.previous !== null && metric?.previous === metric?.value;
@@ -134,6 +140,11 @@ function Card({ label, metric, help, details }: { label: string; metric?: Metric
             </button>
           </div>
           <div className="mt-5">{details}</div>
+          <p className="mt-4 mb-0 border-t border-border pt-3 text-xs text-text-muted">
+            {reporting.period.complete ? "Complete report" : "Report in progress"}. Reporting window {lagos(reporting.period.from)} – {lagos(reporting.period.to)} (end exclusive).
+            <br />
+            Compared with {lagos(reporting.comparison.from)} – {lagos(reporting.comparison.to)}.
+          </p>
         </Dialog>
       )}
     </div>
@@ -142,12 +153,14 @@ function Card({ label, metric, help, details }: { label: string; metric?: Metric
 
 export function Summary({ overview }: { overview: Overview }) {
   const { metrics, customers } = overview;
+  const reporting = { period: overview.period, comparison: overview.comparison };
   return (
     <>
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
         <Card
           label="Net product revenue"
           metric={metrics.netProductRevenueKobo}
+          reporting={reporting}
           help="Gross product sales − confirmed refunds."
           details={
             <>
@@ -168,6 +181,7 @@ export function Summary({ overview }: { overview: Overview }) {
         <Card
           label="Orders paid"
           metric={metrics.paidOrders}
+          reporting={reporting}
           help="Orders with a confirmed payment."
           details={
             <>
@@ -189,6 +203,7 @@ export function Summary({ overview }: { overview: Overview }) {
         <Card
           label="Purchasing customers"
           metric={customers.state === "available" ? customers.purchasingCustomers : undefined}
+          reporting={reporting}
           help="Distinct customer profiles linked to paid orders."
           details={
             customers.state === "available" ? (
@@ -215,6 +230,7 @@ export function Summary({ overview }: { overview: Overview }) {
         <Card
           label="Gross average order value"
           metric={metrics.grossAverageOrderValueKobo}
+          reporting={reporting}
           help={<p className="m-0">Average product sales per paid order before refunds.</p>}
           details={
             <>

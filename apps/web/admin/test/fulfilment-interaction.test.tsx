@@ -131,6 +131,40 @@ test("delivery quote amount is validated as NGN and confirmation protects creati
   } finally { globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
+test("an unconfirmed quote write requires an authoritative reload before another quote can be created", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = provideCsrfCookie();
+  let quoteCommitted = false;
+  let quoteWrites = 0;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input); const method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST") {
+      quoteWrites += 1;
+      quoteCommitted = true;
+      return new Response(JSON.stringify({ error: { code: "ADMIN_SERVICE_UNAVAILABLE", message: "The owner service is temporarily unavailable." } }), { status: 503 });
+    }
+    if (url.endsWith("/fulfilment")) return response(initialFulfilment);
+    if (url.endsWith("/delivery-quotes")) return response(quoteCommitted ? [quote] : []);
+    if (url.endsWith("/fulfilment/history")) return response([]);
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
+  try {
+    testing.render(<FulfilmentPanel order={order()} />);
+    await testing.screen.findByText("No delivery quotes have been recorded.");
+    testing.fireEvent.change(testing.screen.getByLabelText("Amount (NGN)"), { target: { value: "2500" } });
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create delivery quote" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create quote" }));
+    await testing.screen.findByText(/could not confirm whether this quote was saved/i);
+    assert.equal((testing.screen.getByRole("button", { name: "Create delivery quote" }) as HTMLButtonElement).disabled, true);
+    assert.equal(quoteWrites, 1, "an uncertain write is never retried automatically");
+
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Reload records" }));
+    await testing.screen.findByText(/₦2,500/);
+    assert.equal((testing.screen.getByRole("button", { name: "Create delivery quote" }) as HTMLButtonElement).disabled, false);
+    assert.equal(quoteWrites, 1);
+  } finally { globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
 test("accepted current quote scopes manually recorded delivery payment without product-payment writes", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = provideCsrfCookie();

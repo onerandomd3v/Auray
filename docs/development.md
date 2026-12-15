@@ -15,6 +15,12 @@ docker compose -p auray-local-db --env-file apps/api/.env.local -f infra/compose
 
 The Compose service creates the persistent `auray_dev` database and publishes PostgreSQL only on loopback port `5433` (`127.0.0.1:5433` on Windows, `5432` inside the container). It uses the separate `auray_local_db_data` volume and does not start the production-like stack. `auray_test` is reserved for destructive integration tests; the test harness clears application tables there. Never point tests at the persistent development database.
 
+## Admin and database timeout hierarchy
+
+Admin BFF requests allow 30 seconds for an API response. On the self-hosted Caddy path, the Admin proxy waits up to 35 seconds for Next.js so the BFF can finish and return its response. The Vercel Admin API route functions have a 40-second maximum duration. These outer deadlines leave time for response handling after the BFF's API request deadline.
+
+The API's PostgreSQL pool uses a 20-second `connectionTimeoutMillis` to bound connection establishment/acquisition. This is separate from SQL execution time. The readiness probe has a 10-second `query_timeout` for its `select 1`; that probe timeout does not set a general timeout on commerce or analytics SQL statements. A request may therefore spend time acquiring a connection and then execute SQL within the BFF's remaining 30-second budget. None of these limits triggers an automatic write retry.
+
 For a new development database, verify `DATABASE_URL` targets `auray_dev`, then apply schema migrations and manually activate the pinned initial policy before testing checkout:
 
 ```powershell

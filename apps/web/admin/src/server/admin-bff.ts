@@ -8,7 +8,7 @@ export const adminCookieNames = {
   csrf: "__Host-auray-admin-csrf",
 } as const;
 export const ADMIN_SESSION_IDLE_TIMEOUT_SECONDS = 12 * 60 * 60;
-export const ADMIN_API_REQUEST_TIMEOUT_MS = 20_000;
+export const ADMIN_API_REQUEST_TIMEOUT_MS = 30_000;
 
 export type AdminCredentialKind = "none" | "challenge" | "session" | "recovery";
 export type AdminBffDependencies = Readonly<{

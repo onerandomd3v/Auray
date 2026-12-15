@@ -20,11 +20,16 @@ export function InfoTip({ label, children }: { label: string; children: ReactNod
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setPosition(null);
     };
+    const closeOnViewportChange = () => setPosition(null);
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("scroll", closeOnViewportChange, true);
+    window.addEventListener("resize", closeOnViewportChange);
     return () => {
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("scroll", closeOnViewportChange, true);
+      window.removeEventListener("resize", closeOnViewportChange);
     };
   }, [position]);
 
