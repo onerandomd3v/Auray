@@ -21,6 +21,14 @@ Admin BFF requests allow 30 seconds for an API response. On the self-hosted Cadd
 
 The API's PostgreSQL pool uses a 20-second `connectionTimeoutMillis` to bound connection establishment/acquisition. This is separate from SQL execution time. The readiness probe has a 10-second `query_timeout` for its `select 1`; that probe timeout does not set a general timeout on commerce or analytics SQL statements. A request may therefore spend time acquiring a connection and then execute SQL within the BFF's remaining 30-second budget. None of these limits triggers an automatic write retry.
 
+## Admin analytics release checks
+
+The Admin Business Overview depends on the authenticated analytics routes being available in both the Admin BFF and API. Deploy compatible Admin and API builds together; an older API without these routes will leave dashboard sections in their retryable error state. Before release, verify the environment has applied the reviewed migrations required by the deployed application, including `0028_customer_records` and `0029_inventory_low_stock_threshold` where those features are in use. Do not run migrations against a live database as part of a code review or preview walkthrough.
+
+Customer analytics remain unavailable unless the API environment sets `CUSTOMERS_READS_ENABLED` to the exact string `true`. Keep reads disabled until customer associations have been reconciled and the owner/operator has approved enabling them; with the gate disabled, the dashboard reports unavailable rather than zero. The inventory warning threshold defaults to 5 and is editable in Admin Settings.
+
+Passing CI and synthetic PostgreSQL integration tests establish automated code evidence only. They do not verify deployment compatibility, current environment configuration, live database migration state, production query performance, or owner acceptance. Use the [Admin owner guide](admin-owner-guide.md) for the manual preview checklist and record its result against the specific deployed build.
+
 For a new development database, verify `DATABASE_URL` targets `auray_dev`, then apply schema migrations and manually activate the pinned initial policy before testing checkout:
 
 ```powershell
