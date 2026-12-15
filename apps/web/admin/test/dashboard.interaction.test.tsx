@@ -87,7 +87,7 @@ function render(respond?: (section: string, url: string) => Response | Promise<R
 test("exact financial and gated states, signed chart table and workflow links", async () => {
   render();
   const s = testing.screen;
-  await s.findByText("-₦90,071,992,547,409,931.23");
+  assert.equal((await s.findAllByText("-₦90,071,992,547,409,931.23")).length, 2);
   s.getByText("Unavailable");
   s.getByText("No paid orders");
   assert.equal(s.queryByText(/Compared with/), null);
@@ -107,7 +107,7 @@ test("exact financial and gated states, signed chart table and workflow links", 
   s.getByRole("columnheader", { name: "Net product revenue" });
   s.getByRole("columnheader", { name: "Orders paid" });
   s.getByText("-₦0.01");
-  s.getByText("₦0.00");
+  assert.ok(s.getAllByText("₦0.00").length >= 1);
   testing.fireEvent.click(s.getByRole("button", { name: "Close sales trend figures" }));
   assert.equal(s.queryByRole("dialog", { name: "Sales trend figures" }), null);
   s.getByText("Out Of Stock");

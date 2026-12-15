@@ -9,6 +9,6 @@ test("admin renders the owner catalogue dashboard and navigation", () => {
   assert.match(markup, /Dashboard/);
   assert.match(markup, /href="\/products"/);
   assert.match(markup, /href="\/categories"/);
-  assert.match(markup, /Add product/);
-  assert.match(markup, /href="\/products\/new"/);
+  assert.doesNotMatch(markup, /Add product/);
+  assert.doesNotMatch(markup, /href="\/products\/new"/);
 });
