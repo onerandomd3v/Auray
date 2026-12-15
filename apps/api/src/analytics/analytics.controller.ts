@@ -36,6 +36,19 @@ export class AnalyticsController {
     return { data: await this.analytics.getTrends(period, params.grain, asOf) };
   }
 
+  @Get("products")
+  @Header("Cache-Control", "no-store")
+  @Header("Referrer-Policy", "no-referrer")
+  async products(@Query() _query: unknown, @Req() request: AnalyticsRequest) {
+    await this.authorizeOwner(request);
+    const asOf = new Date();
+    const params = strictQuery(request, ["period", "from", "to", "sort", "limit"]);
+    const period = parseReportingPeriod(params, asOf);
+    const sort = params.sort ?? "revenue";
+    if (sort !== "revenue" && sort !== "units") throw invalid();
+    return { data: await this.analytics.getProducts(period, sort, parseLimit(params.limit), asOf) };
+  }
+
   @Get("inventory")
   @Header("Cache-Control", "no-store")
   @Header("Referrer-Policy", "no-referrer")
@@ -56,7 +69,6 @@ export class AnalyticsController {
     return { data: await this.analytics.getRecentOrders(parseLimit(params.limit), asOf) };
   }
 
-  /** Call this before adding future owner-only analytics endpoints, including products. */
   private async authorizeOwner(request: AnalyticsRequest): Promise<void> {
     await this.auth.authenticate(request, false);
   }

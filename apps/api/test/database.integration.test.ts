@@ -5571,18 +5571,39 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(analyticsRevokedSession.status, 401, "revoked owner sessions are rejected");
       for (const path of [
         "/admin/analytics/overview?period=today", "/admin/analytics/trends?period=today",
-        "/admin/analytics/inventory", "/admin/analytics/recent-orders",
+        "/admin/analytics/products?period=today&sort=revenue&limit=10", "/admin/analytics/inventory", "/admin/analytics/recent-orders",
       ]) {
         const authorizedAnalytics = await send(path);
         assert.equal(authorizedAnalytics.status, 200, `${path} accepts an authenticated owner`);
         assert.equal(authorizedAnalytics.headers.get("cache-control"), "no-store");
         assert.equal(authorizedAnalytics.headers.get("referrer-policy"), "no-referrer");
+        const payload = await authorizedAnalytics.json() as { data?: Record<string, unknown> };
+        assert.ok(payload.data, `${path} uses the documented data envelope`);
+        if (path.includes("/overview")) {
+          assert.ok(payload.data.period && payload.data.comparison && payload.data.metrics && payload.data.operations);
+          const customers = payload.data.customers as { state?: string; reason?: string };
+          assert.ok(customers.state === "available" || customers.state === "unavailable");
+          if (customers.state === "unavailable") assert.equal(customers.reason, "CUSTOMER_READS_DISABLED");
+        } else if (path.includes("/trends")) {
+          assert.ok(payload.data.period && payload.data.comparison && Array.isArray(payload.data.buckets));
+          const customers = payload.data.customers as { state?: string; buckets?: unknown[] };
+          assert.ok(customers.state === "available" || customers.state === "unavailable");
+          if (customers.state === "available") assert.ok(Array.isArray(customers.buckets));
+        } else if (path.includes("/products")) {
+          assert.ok(payload.data.period && payload.data.comparison && Array.isArray(payload.data.data));
+          assert.equal(payload.data.sort, "revenue");
+        } else if (path.includes("/inventory")) {
+          assert.equal(typeof payload.data.lowStockThreshold, "number");
+          assert.ok(Array.isArray(payload.data.alerts));
+        } else assert.ok(Array.isArray(payload.data.data));
       }
       const analyticsInvalidPeriod = await send("/admin/analytics/overview?period=not-a-period");
       assert.equal(analyticsInvalidPeriod.status, 422);
       assert.deepEqual(await analyticsInvalidPeriod.json(), { error: { code: "VALIDATION_FAILED", message: "The analytics query is invalid." } });
       const analyticsDuplicatePeriod = await send("/admin/analytics/overview?period=today&period=this_week");
       assert.equal(analyticsDuplicatePeriod.status, 422, "duplicate period query parameters are rejected");
+      const analyticsInvalidProductSort = await send("/admin/analytics/products?period=today&sort=profit");
+      assert.equal(analyticsInvalidProductSort.status, 422, "unsupported product sort is rejected");
       const noCsrf = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { "x-csrf-token": "" });
       assert.equal(noCsrf.status, 403);
       const wrongOrigin = await send("/admin/policies/draft", "PUT", { content: "Private draft", expectedRevision: null }, { origin: "https://wrong.example.invalid" });

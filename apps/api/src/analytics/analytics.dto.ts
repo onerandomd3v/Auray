@@ -1,6 +1,8 @@
 import type { InventoryAnalytics } from "./queries/inventory-analytics.js";
 import type { FinancialTrendBucket } from "./queries/financial-analytics.service.js";
 import type { OperationsCounts, RecentOrder } from "./queries/operations-analytics.service.js";
+import type { CustomerTrendResult, UnavailableCustomerCohort } from "./queries/customer-analytics.service.js";
+import type { ProductRanking } from "./queries/product-analytics.service.js";
 import type { ReportingPeriod, TrendGrain } from "./reporting-period.js";
 
 export type AnalyticsMetricDto<Value extends string | number | null> = Readonly<{
@@ -22,12 +24,25 @@ export type OverviewAnalyticsDto = AnalyticsPeriodDto & Readonly<{
     paidOrders: AnalyticsMetricDto<number>;
     grossAverageOrderValueKobo: AnalyticsMetricDto<string | null> & Readonly<{ grossSalesKobo: string; paidOrderCount: number }>;
   }>;
+  customers: UnavailableCustomerCohort | Readonly<{
+    state: "available";
+    purchasingCustomers: AnalyticsMetricDto<number>;
+    firstTimeCustomers: AnalyticsMetricDto<number>;
+    returningCustomers: AnalyticsMetricDto<number>;
+    unlinkedPaidOrders: AnalyticsMetricDto<number>;
+  }>;
   operations: Readonly<{ asOf: string } & OperationsCounts>;
 }>;
 export type TrendsAnalyticsDto = AnalyticsPeriodDto & Readonly<{
   asOf: string;
   grain: TrendGrain;
   buckets: readonly FinancialTrendBucket[];
+  customers: CustomerTrendResult;
+}>;
+export type ProductsAnalyticsDto = AnalyticsPeriodDto & Readonly<{
+  asOf: string;
+  sort: "revenue" | "units";
+  data: readonly ProductRanking[];
 }>;
 export type InventoryAnalyticsDto = InventoryAnalytics;
 export type RecentOrdersAnalyticsDto = Readonly<{ asOf: string; data: readonly RecentOrder[] }>;

@@ -6,12 +6,15 @@ import { isAllowedAdminApiPath } from "../src/server/admin-bff";
 test("BFF allows only the fixed analytics API routes and endpoint query keys", () => {
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?period=last_30_days"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/trends?from=2024-02-29&to=2024-03-01&grain=day"), true);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/products?period=this_month&sort=units&limit=5"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/inventory?limit=10"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/recent-orders"), true);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?period=today&period=this_week"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?url=https://evil.test"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview/anything"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/inventory?limit=11"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/products?sort=profit"), false);
+  assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/products?limit=11"), false);
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?from=2024-02-30&to=2024-03-01"), false);
 });
 
@@ -38,9 +41,11 @@ test("analytics BFF rejects invalid, conflicting, duplicate, and unbounded filte
     "http://admin.test/api/admin/analytics/overview?period=today&from=2024-01-01&to=2024-01-02",
     "http://admin.test/api/admin/analytics/trends?from=2024-01-01&to=2024-01-03&grain=hour",
     "http://admin.test/api/admin/analytics/inventory?limit=0",
+    "http://admin.test/api/admin/analytics/products?sort=profit",
+    "http://admin.test/api/admin/analytics/products?period=today&limit=11",
     "http://admin.test/api/admin/analytics/overview?period=today&period=this_week",
   ]) {
-    const response = await analyticsRoute(new Request(url), new URL(url).pathname.split("/").at(-1) as "overview" | "trends" | "inventory" | "recent-orders");
+    const response = await analyticsRoute(new Request(url), new URL(url).pathname.split("/").at(-1) as "overview" | "trends" | "products" | "inventory" | "recent-orders");
     assert.equal(response.status, 422);
     assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal(response.headers.get("referrer-policy"), "no-referrer");
@@ -80,7 +85,7 @@ test("analytics BFF requires the owner session and keeps upstream failures safe 
   assert.ok(fetchOptions?.signal instanceof AbortSignal);
 });
 
-test("analytics BFF forwards a successful owner request to its fixed GET upstream and preserves the safe response", async () => {
+test("products BFF forwards a successful owner request to its fixed GET upstream and preserves the safe response", async () => {
   const token = "A".repeat(43);
   const env = {
     NODE_ENV: "test", ADMIN_API_ORIGIN: "http://api.test", ADMIN_PUBLIC_ORIGIN: "http://admin.test",
@@ -89,9 +94,9 @@ test("analytics BFF forwards a successful owner request to its fixed GET upstrea
   let upstreamUrl = "";
   let upstreamInit: RequestInit | undefined;
   const upstreamBody = { data: { report: "trend-results", asOf: "2026-12-15T12:00:00.000Z" } };
-  const response = await analyticsRoute(new Request("http://admin.test/api/admin/analytics/trends?period=this_month&grain=day", {
+  const response = await analyticsRoute(new Request("http://admin.test/api/admin/analytics/products?period=this_month&sort=units&limit=5", {
     headers: { cookie: `__Host-auray-admin=${token}` },
-  }), "trends", {
+  }), "products", {
     env,
     fetcher: async (input, init) => {
       upstreamUrl = String(input);
@@ -99,7 +104,7 @@ test("analytics BFF forwards a successful owner request to its fixed GET upstrea
       return new Response(JSON.stringify(upstreamBody), { status: 200, headers: { "content-type": "application/json" } });
     },
   });
-  assert.equal(upstreamUrl, "http://api.test/v1/admin/analytics/trends?period=this_month&grain=day");
+  assert.equal(upstreamUrl, "http://api.test/v1/admin/analytics/products?period=this_month&sort=units&limit=5");
   assert.equal(upstreamInit?.method, "GET");
   assert.equal(new Headers(upstreamInit?.headers).get("authorization"), `Bearer ${token}`);
   assert.equal(new Headers(upstreamInit?.headers).get("x-auray-bff-key-id"), "current");

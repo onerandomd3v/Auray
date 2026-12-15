@@ -32,7 +32,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/customers$/i,
   /^\/v1\/admin\/customers\/correction-targets$/i,
   /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i,
-  /^\/v1\/admin\/analytics\/(?:overview|trends|inventory|recent-orders)$/i,
+  /^\/v1\/admin\/analytics\/(?:overview|trends|products|inventory|recent-orders)$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/customer-association\/correction$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
@@ -70,8 +70,8 @@ export function isAllowedAdminApiPath(path: string): boolean {
         ? new Set(["page", "pageSize", "q", "orderStatus", "productPaymentStatus"])
       : pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" || /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i.test(pathname)
         ? new Set(["page", "pageSize", ...(pathname === "/v1/admin/customers" || pathname === "/v1/admin/customers/correction-targets" ? ["q"] : []), ...(pathname === "/v1/admin/customers/correction-targets" ? ["excludeCustomerId"] : [])])
-      : /^\/v1\/admin\/analytics\/(?:overview|trends)$/.test(pathname)
-        ? new Set(pathname.endsWith("/trends") ? ["period", "from", "to", "grain"] : ["period", "from", "to"])
+      : /^\/v1\/admin\/analytics\/(?:overview|trends|products)$/.test(pathname)
+        ? new Set(pathname.endsWith("/trends") ? ["period", "from", "to", "grain"] : pathname.endsWith("/products") ? ["period", "from", "to", "sort", "limit"] : ["period", "from", "to"])
       : /^\/v1\/admin\/analytics\/(?:inventory|recent-orders)$/.test(pathname)
         ? new Set(["limit"])
       : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
@@ -80,12 +80,19 @@ export function isAllowedAdminApiPath(path: string): boolean {
   const keys = [...params.keys()];
   const uniqueAllowed = keys.every((key, index) => allowed.has(key) && params.getAll(key).length === 1 && keys.indexOf(key) === index);
   if (!uniqueAllowed) return false;
-  if (/^\/v1\/admin\/analytics\/(?:overview|trends)$/.test(pathname)) {
+  if (/^\/v1\/admin\/analytics\/(?:overview|trends|products)$/.test(pathname)) {
     const hasPeriod = params.has("period"); const hasFrom = params.has("from"); const hasTo = params.has("to");
     if (hasPeriod && (hasFrom || hasTo) || hasFrom !== hasTo) return false;
     if (hasPeriod && !["today", "this_week", "this_month", "last_7_days", "last_30_days"].includes(params.get("period") ?? "")) return false;
     if (hasFrom && (!validLocalDate(params.get("from")) || !validLocalDate(params.get("to")) || !withinDateRange(params.get("from")!, params.get("to")!) || !isTodayOrEarlierInLagos(params.get("to")!))) return false;
-    if (params.has("grain") && !["day", "week", "month"].includes(params.get("grain") ?? "")) return false;
+    if (pathname.endsWith("/trends") && params.has("grain") && !["day", "week", "month"].includes(params.get("grain") ?? "")) return false;
+    if (pathname.endsWith("/products") && params.has("sort") && !["revenue", "units"].includes(params.get("sort") ?? "")) return false;
+    if (pathname.endsWith("/products") && params.has("limit") && (!/^[1-9]\d?$/.test(params.get("limit") ?? "") || Number(params.get("limit")) > 10)) return false;
+    if (pathname.endsWith("/trends") && params.has("grain") && hasFrom) {
+      const days = (Date.parse(`${params.get("to")}T00:00:00.000Z`) - Date.parse(`${params.get("from")}T00:00:00.000Z`)) / 86_400_000 + 1;
+      const grain = params.get("grain");
+      if (grain === "day" && days > 62 || grain === "week" && days > 180) return false;
+    }
     return true;
   }
   if (/^\/v1\/admin\/analytics\/(?:inventory|recent-orders)$/.test(pathname))
