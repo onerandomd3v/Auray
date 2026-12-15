@@ -104,24 +104,13 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
           )}
         </section>
         <section aria-label="Sales trends" className="min-w-0">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="m-0 text-base font-semibold">Sales trends</h2>
-            <FilterSelect
-              id="trend-grain"
-              label="Trend interval"
-              value={grain}
-              onChange={setGrain}
-              options={[
-                { value: "", label: "Automatic" },
-                { value: "day", label: "Daily" },
-                { value: "week", label: "Weekly" },
-                { value: "month", label: "Monthly" },
-              ]
-                .filter((option) => option.value !== "day" || range.days <= 62)
-                .filter((option) => option.value !== "week" || range.days <= 180)}
-            />
-          </div>
-          <SalesTrends key={trendQuery} query={trendQuery} />
+          <SalesTrends
+            key={trendQuery}
+            query={trendQuery}
+            grain={grain}
+            onGrainChange={setGrain}
+            periodDays={range.days}
+          />
         </section>
         {overview.data && <Operations counts={overview.data.operations} />}
         <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">

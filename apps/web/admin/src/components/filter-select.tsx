@@ -13,6 +13,8 @@ export function FilterSelect({
   options,
   onChange,
   mobileIcon,
+  triggerClassName = "",
+  labelClassName = "",
 }: {
   id: string;
   label: string;
@@ -20,6 +22,8 @@ export function FilterSelect({
   options: FilterSelectOption[];
   onChange: (value: string) => void;
   mobileIcon?: ReactNode;
+  triggerClassName?: string;
+  labelClassName?: string;
 }) {
   const listId = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -126,7 +130,7 @@ export function FilterSelect({
   }
 
   return <div ref={root} className="grid min-w-0 content-start gap-1">
-    <label className={`text-caption text-text ${mobileIcon ? "max-sm:sr-only" : ""}`} htmlFor={id}>{label}</label>
+    <label className={`text-caption text-text ${mobileIcon ? "max-sm:sr-only" : ""} ${labelClassName}`} htmlFor={id}>{label}</label>
     <div className="relative">
       <button
         ref={trigger}
@@ -140,7 +144,7 @@ export function FilterSelect({
         aria-activedescendant={open ? `${listId}-${isSmallScreen && mobileIcon ? "mobile" : "desktop"}-option-${activeIndex}` : undefined}
         onClick={() => { setActiveIndex(selectedIndex); setOpen((current) => !current); }}
         onKeyDown={handleKeyDown}
-        className={`flex min-h-12 w-full items-center justify-between gap-3 border border-border-strong bg-surface-raised px-3 py-2 text-left text-body-lg text-text hover:border-text focus-visible:border-text focus-visible:shadow-[inset_0_0_0_1px_var(--color-text)] focus-visible:outline-none ${mobileIcon ? "max-sm:size-11 max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center max-sm:px-0" : ""}`}
+        className={`flex min-h-12 w-full items-center justify-between gap-3 border border-border-strong bg-surface-raised px-3 py-2 text-left text-body-lg text-text hover:border-text focus-visible:border-text focus-visible:shadow-[inset_0_0_0_1px_var(--color-text)] focus-visible:outline-none ${mobileIcon ? "max-sm:size-11 max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center max-sm:px-0" : ""} ${triggerClassName}`}
       >
         {mobileIcon && <span className="hidden max-sm:block">{mobileIcon}</span>}
         <span className={mobileIcon ? "max-sm:sr-only" : ""}>{selected?.label ?? "Select an option"}</span>

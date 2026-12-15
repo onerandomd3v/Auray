@@ -66,7 +66,7 @@ export function DateRangePicker({
   function apply() {
     const days = customDays(from, to);
     if (!days) {
-      setError("Choose an ordered range of up to 366 days ending today or earlier in Lagos.");
+      setError("Choose an ordered range of up to 366 days ending today or earlier.");
       return;
     }
     onApply({ from, to }, days);
@@ -92,7 +92,7 @@ export function DateRangePicker({
             <h2 id={titleId} className="m-0 text-lg font-semibold">
               Custom date range
             </h2>
-            <p className="mt-1 text-small text-text-muted">Dates use Africa/Lagos reporting days.</p>
+            <p className="mt-1 text-small text-text-muted">Choose a start and end date.</p>
           </div>
           <Button variant="quiet" className="rounded-md px-3" onClick={() => setOpen(false)}>
             Close

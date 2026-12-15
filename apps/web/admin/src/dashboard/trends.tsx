@@ -2,8 +2,9 @@ import { useState } from "react";
 import { TableProperties } from "lucide-react";
 import { Button } from "../components/button";
 import { Dialog } from "../components/dialog";
+import { FilterSelect } from "../components/filter-select";
 import { lagos, naira, useAnalytics, type Trends } from "./analytics";
-import { Pending, Table, link, panel } from "./sections";
+import { Pending, Table, panel } from "./sections";
 
 function Chart({ buckets, revenue = false }: { buckets: Trends["buckets"]; revenue?: boolean }) {
   const title = revenue ? "Net product revenue" : "Paid orders";
@@ -99,28 +100,72 @@ function Chart({ buckets, revenue = false }: { buckets: Trends["buckets"]; reven
   );
 }
 
-export function SalesTrends({ query }: { query: string }) {
+export function SalesTrends({
+  query,
+  grain,
+  onGrainChange,
+  periodDays,
+}: {
+  query: string;
+  grain: string;
+  onGrainChange: (grain: string) => void;
+  periodDays: number;
+}) {
   const request = useAnalytics("trends", query);
   const [showFigures, setShowFigures] = useState(false);
-  if (!request.data) return <Pending name="sales trends" request={request} />;
-  const { buckets, grain } = request.data;
-  if (!buckets.length) return <p>No trend data in this period.</p>;
+  const buckets = request.data?.buckets;
+  const controls = (
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <h2 className="m-0 text-base font-semibold">Sales trends</h2>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          aria-label="View exact figures"
+          disabled={!buckets?.length}
+          onClick={() => setShowFigures(true)}
+          className="inline-flex size-10 items-center justify-center rounded-lg text-text hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <TableProperties aria-hidden="true" size={17} />
+        </button>
+        <FilterSelect
+          id="trend-grain"
+          label="Trend interval"
+          labelClassName="sr-only"
+          triggerClassName="min-h-10 rounded-lg px-3 py-1 text-small"
+          value={grain}
+          onChange={onGrainChange}
+          options={[
+            { value: "", label: "Automatic" },
+            { value: "day", label: "Daily" },
+            { value: "week", label: "Weekly" },
+            { value: "month", label: "Monthly" },
+          ]
+            .filter((option) => option.value !== "day" || periodDays <= 62)
+            .filter((option) => option.value !== "week" || periodDays <= 180)}
+        />
+      </div>
+    </div>
+  );
+  if (!request.data)
+    return (
+      <>
+        {controls}
+        <Pending name="sales trends" request={request} />
+      </>
+    );
+  if (!buckets?.length)
+    return (
+      <>
+        {controls}
+        <p>No trend data in this period.</p>
+      </>
+    );
   return (
     <>
+      {controls}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Chart buckets={buckets} revenue />
         <Chart buckets={buckets} />
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-text-muted">
-        <button
-          type="button"
-          onClick={() => setShowFigures(true)}
-          className="inline-flex min-h-10 items-center gap-2 rounded-md px-2 text-text hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
-        >
-          <TableProperties aria-hidden="true" size={16} />
-          <span className={link}>View exact figures</span>
-        </button>
-        <span>By {grain} · Lagos time</span>
       </div>
       <Dialog
         open={showFigures}
@@ -133,14 +178,13 @@ export function SalesTrends({ query }: { query: string }) {
             <h2 id="trend-figures-title" className="m-0 text-lg font-semibold">
               Sales trend figures
             </h2>
-            <p className="mt-1 text-small text-text-muted">By {grain} · Africa/Lagos time</p>
           </div>
           <Button variant="secondary" className="rounded-md px-3" onClick={() => setShowFigures(false)}>
             Close
           </Button>
         </div>
         <Table
-          caption="Sales trends in Lagos time"
+          caption="Sales trend figures"
           headers={["From", "Until (exclusive)", "Net product revenue", "Paid orders"]}
         >
           {buckets.map((b) => (

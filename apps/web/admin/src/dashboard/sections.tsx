@@ -80,7 +80,7 @@ export function Summary({ overview }: { overview: Overview }) {
           <strong>
             {lagos(period.from)} – {lagos(period.to)}
           </strong>{" "}
-          (end exclusive, Lagos){!period.complete && <> · In progress, observed through {lagos(asOf)}</>}
+          (end exclusive){!period.complete && <> · In progress, observed through {lagos(asOf)}</>}
         </div>
         <div className="text-text-muted">
           Compared with {lagos(comparison.from)} – {lagos(comparison.to)}
@@ -128,7 +128,7 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
           Open fulfilment
         </Link>
       </Heading>
-      <div className="mb-3 text-xs text-text-muted">As of {lagos(c.asOf)} Lagos · All dates</div>
+      <div className="mb-3 text-xs text-text-muted">As of {lagos(c.asOf)}</div>
       <dl className="m-0 grid grid-cols-2 gap-4 md:grid-cols-4">
         {(
           [
@@ -301,7 +301,7 @@ export function RecentOrders() {
                 </div>
                 <div className="flex flex-wrap justify-between gap-x-2 text-text-muted">
                   <span>{o.customerName}</span>
-                  <span>{lagos(o.createdAt)} Lagos</span>
+                  <span>{lagos(o.createdAt)}</span>
                 </div>
                 <div className="flex flex-wrap gap-4">
                   <span>
@@ -317,7 +317,7 @@ export function RecentOrders() {
           <div className="hidden md:block">
             <Table
               caption="Latest orders across all dates"
-              headers={["Order", "Customer", "Created (Lagos)", "Product total", "Payment", "Fulfilment"]}
+              headers={["Order", "Customer", "Created", "Product total", "Payment", "Fulfilment"]}
             >
               {orders.map((o) => (
                 <tr key={o.orderReference}>
