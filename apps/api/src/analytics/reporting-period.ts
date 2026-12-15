@@ -42,11 +42,11 @@ export function parseReportingPeriod(query: Readonly<Record<string, unknown>>, a
     const startDay = utcDay(startDate);
     const endDay = utcDay(endDate);
     const count = Math.round((endDay - startDay) / DAY_MS) + 1;
-    if (count < 1 || count > 366 || endDay >= utcDay(today)) throw invalid();
+    if (count < 1 || count > 366 || endDay > utcDay(today)) throw invalid();
     from = localMidnight(startDate);
     to = localMidnight(addDays(endDate, 1));
     key = "custom";
-    complete = true;
+    complete = to.getTime() <= asOf.getTime();
     comparisonTo = new Date(from.getTime());
   } else {
     const rawPreset = hasPeriod ? query.period : "last_30_days";

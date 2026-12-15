@@ -1,4 +1,4 @@
-import { adminError, adminJson, callAdminApi, isAdminApiResult, refreshAdminSessionCookies, type AdminBffDependencies } from "./admin-bff";
+import { adminError, adminJson, callAdminApi, isAdminApiResult, isTodayOrEarlierInLagos, refreshAdminSessionCookies, type AdminBffDependencies } from "./admin-bff";
 
 const presets = new Set(["today", "this_week", "this_month", "last_7_days", "last_30_days"]);
 
@@ -10,7 +10,7 @@ export async function analyticsRoute(request: Request, section: "overview" | "tr
   if (section === "overview" || section === "trends") {
     const hasPeriod = params.has("period"); const hasFrom = params.has("from"); const hasTo = params.has("to");
     if (hasPeriod && (hasFrom || hasTo) || hasFrom !== hasTo || hasPeriod && !presets.has(params.get("period") ?? "")) return invalid();
-    if (hasFrom && (!validDate(params.get("from")) || !validDate(params.get("to")) || dateCount(params.get("from")!, params.get("to")!) > 366 || dateCount(params.get("from")!, params.get("to")!) < 1)) return invalid();
+    if (hasFrom && (!validDate(params.get("from")) || !validDate(params.get("to")) || dateCount(params.get("from")!, params.get("to")!) > 366 || dateCount(params.get("from")!, params.get("to")!) < 1 || !isTodayOrEarlierInLagos(params.get("to")!))) return invalid();
     if (section === "trends" && params.has("grain")) {
       const grain = params.get("grain");
       if (grain !== "day" && grain !== "week" && grain !== "month") return invalid();

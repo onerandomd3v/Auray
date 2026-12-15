@@ -15,6 +15,23 @@ test("BFF allows only the fixed analytics API routes and endpoint query keys", (
   assert.equal(isAllowedAdminApiPath("/v1/admin/analytics/overview?from=2024-02-30&to=2024-03-01"), false);
 });
 
+test("custom analytics BFF dates allow Lagos today and reject future local dates", async () => {
+  const today = lagosToday();
+  const tomorrowDate = new Date(`${today}T00:00:00.000Z`);
+  tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+  const tomorrow = tomorrowDate.toISOString().slice(0, 10);
+  assert.equal(isAllowedAdminApiPath(`/v1/admin/analytics/overview?from=${today}&to=${today}`), true);
+  assert.equal(isAllowedAdminApiPath(`/v1/admin/analytics/overview?from=${today}&to=${tomorrow}`), false);
+  let forwarded = false;
+  const response = await analyticsRoute(new Request(`http://admin.test/api/admin/analytics/overview?from=${today}&to=${tomorrow}`), "overview", {
+    fetcher: async () => { forwarded = true; return new Response("{}", { status: 200 }); },
+  });
+  assert.equal(response.status, 422);
+  assert.equal(forwarded, false);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+});
+
 test("analytics BFF rejects invalid, conflicting, duplicate, and unbounded filters without forwarding", async () => {
   for (const url of [
     "http://admin.test/api/admin/analytics/overview?period=unknown",
@@ -62,3 +79,43 @@ test("analytics BFF requires the owner session and keeps upstream failures safe 
   assert.equal(fetchOptions?.redirect, "manual");
   assert.ok(fetchOptions?.signal instanceof AbortSignal);
 });
+
+test("analytics BFF forwards a successful owner request to its fixed GET upstream and preserves the safe response", async () => {
+  const token = "A".repeat(43);
+  const env = {
+    NODE_ENV: "test", ADMIN_API_ORIGIN: "http://api.test", ADMIN_PUBLIC_ORIGIN: "http://admin.test",
+    ADMIN_BFF_KEY_ID: "current", ADMIN_BFF_KEY: token, ADMIN_CLIENT_ID_HMAC_KEY: token,
+  } as NodeJS.ProcessEnv;
+  let upstreamUrl = "";
+  let upstreamInit: RequestInit | undefined;
+  const upstreamBody = { data: { report: "trend-results", asOf: "2026-12-15T12:00:00.000Z" } };
+  const response = await analyticsRoute(new Request("http://admin.test/api/admin/analytics/trends?period=this_month&grain=day", {
+    headers: { cookie: `__Host-auray-admin=${token}` },
+  }), "trends", {
+    env,
+    fetcher: async (input, init) => {
+      upstreamUrl = String(input);
+      upstreamInit = init;
+      return new Response(JSON.stringify(upstreamBody), { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(upstreamUrl, "http://api.test/v1/admin/analytics/trends?period=this_month&grain=day");
+  assert.equal(upstreamInit?.method, "GET");
+  assert.equal(new Headers(upstreamInit?.headers).get("authorization"), `Bearer ${token}`);
+  assert.equal(new Headers(upstreamInit?.headers).get("x-auray-bff-key-id"), "current");
+  assert.equal(new Headers(upstreamInit?.headers).get("x-auray-bff-key"), token);
+  assert.equal(upstreamInit?.cache, "no-store");
+  assert.equal(upstreamInit?.redirect, "manual");
+  assert.ok(upstreamInit?.signal instanceof AbortSignal);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), upstreamBody);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+});
+
+function lagosToday(): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}

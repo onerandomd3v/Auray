@@ -84,7 +84,7 @@ export function isAllowedAdminApiPath(path: string): boolean {
     const hasPeriod = params.has("period"); const hasFrom = params.has("from"); const hasTo = params.has("to");
     if (hasPeriod && (hasFrom || hasTo) || hasFrom !== hasTo) return false;
     if (hasPeriod && !["today", "this_week", "this_month", "last_7_days", "last_30_days"].includes(params.get("period") ?? "")) return false;
-    if (hasFrom && (!validLocalDate(params.get("from")) || !validLocalDate(params.get("to")) || !withinDateRange(params.get("from")!, params.get("to")!))) return false;
+    if (hasFrom && (!validLocalDate(params.get("from")) || !validLocalDate(params.get("to")) || !withinDateRange(params.get("from")!, params.get("to")!) || !isTodayOrEarlierInLagos(params.get("to")!))) return false;
     if (params.has("grain") && !["day", "week", "month"].includes(params.get("grain") ?? "")) return false;
     return true;
   }
@@ -132,6 +132,12 @@ function validLocalDate(value: string | null): boolean {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+export function isTodayOrEarlierInLagos(value: string): boolean {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Lagos", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date()).map(({ type, value: part }) => [type, part]));
+  return value <= `${parts.year}-${parts.month}-${parts.day}`;
 }
 function withinDateRange(from: string, to: string): boolean {
   const days = (Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000 + 1;

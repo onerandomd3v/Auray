@@ -46,9 +46,24 @@ test("custom inclusive dates validate leap days and use local midnight exclusive
   for (const invalid of [
     { from: "2023-02-29", to: "2023-03-01" }, { from: "2024-03-02", to: "2024-03-01" },
     { from: "2024-01-01", to: "2025-01-01" }, { period: "unknown" },
-    { from: "2026-12-15", to: "2026-12-15" }, { from: "2026-12-16", to: "2026-12-16" },
+    { from: "2026-12-16", to: "2026-12-16" },
     { period: "today", from: "2024-01-01", to: "2024-01-02" }, { from: "2024-01-01" },
   ]) assert.throws(() => parseReportingPeriod(invalid, new Date("2026-12-15T12:00:00.000Z")));
+});
+
+test("custom ranges may include today but stay incomplete until the exclusive Lagos midnight", () => {
+  const ongoing = period({ from: "2026-12-01", to: "2026-12-15" }, "2026-12-15T12:00:00.000Z");
+  assert.equal(ongoing.from.toISOString(), "2026-11-30T23:00:00.000Z");
+  assert.equal(ongoing.to.toISOString(), "2026-12-15T23:00:00.000Z");
+  assert.equal(ongoing.complete, false);
+  assert.equal(ongoing.calendarDays, 15);
+  assert.equal(ongoing.comparison.to.toISOString(), ongoing.from.toISOString());
+  assert.equal(ongoing.comparison.from.toISOString(), "2026-11-15T23:00:00.000Z");
+  assert.equal(ongoing.comparison.to.getTime() - ongoing.comparison.from.getTime(), ongoing.to.getTime() - ongoing.from.getTime());
+
+  const closed = period({ from: "2026-12-01", to: "2026-12-15" }, "2026-12-15T23:00:00.000Z");
+  assert.equal(closed.to.toISOString(), "2026-12-15T23:00:00.000Z");
+  assert.equal(closed.complete, true);
 });
 
 test("midnight Lagos presets keep valid incomplete metadata and produce no zero-duration buckets", () => {
