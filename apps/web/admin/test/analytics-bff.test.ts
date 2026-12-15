@@ -58,11 +58,13 @@ test("analytics BFF requires the owner session and keeps upstream failures safe 
     NODE_ENV: "test", ADMIN_API_ORIGIN: "http://api.test", ADMIN_PUBLIC_ORIGIN: "http://admin.test",
     ADMIN_BFF_KEY_ID: "current", ADMIN_BFF_KEY: "A".repeat(43), ADMIN_CLIENT_ID_HMAC_KEY: "A".repeat(43),
   } as NodeJS.ProcessEnv;
-  const unauthenticated = await analyticsRoute(new Request("http://admin.test/api/admin/analytics/overview"), "overview", { env });
-  assert.equal(unauthenticated.status, 401);
-  assert.deepEqual(await unauthenticated.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in again to continue." } });
-  assert.equal(unauthenticated.headers.get("cache-control"), "no-store");
-  assert.equal(unauthenticated.headers.get("referrer-policy"), "no-referrer");
+  for (const section of ["overview", "trends", "products", "inventory", "recent-orders"] as const) {
+    const unauthenticated = await analyticsRoute(new Request(`http://admin.test/api/admin/analytics/${section}`), section, { env });
+    assert.equal(unauthenticated.status, 401, `${section} requires an owner session`);
+    assert.deepEqual(await unauthenticated.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in again to continue." } });
+    assert.equal(unauthenticated.headers.get("cache-control"), "no-store");
+    assert.equal(unauthenticated.headers.get("referrer-policy"), "no-referrer");
+  }
 
   let fetchOptions: RequestInit | undefined;
   const failedUpstream = await analyticsRoute(new Request("http://admin.test/api/admin/analytics/overview", {

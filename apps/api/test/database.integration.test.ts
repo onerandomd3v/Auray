@@ -5550,11 +5550,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(noBff.status, 401);
       const noSession = await send("/admin/policies/draft", "GET", undefined, { authorization: "" });
       assert.equal(noSession.status, 401);
-      const analyticsNoSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: "" });
-      assert.equal(analyticsNoSession.status, 401, "analytics routes remain behind owner authentication");
-      assert.deepEqual(await analyticsNoSession.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in to view analytics." } });
-      assert.equal(analyticsNoSession.headers.get("cache-control"), "no-store");
-      assert.equal(analyticsNoSession.headers.get("referrer-policy"), "no-referrer");
+      for (const path of [
+        "/admin/analytics/overview?period=today", "/admin/analytics/trends?period=today",
+        "/admin/analytics/products?period=today", "/admin/analytics/inventory", "/admin/analytics/recent-orders",
+      ]) {
+        const analyticsNoSession = await send(path, "GET", undefined, { authorization: "" });
+        assert.equal(analyticsNoSession.status, 401, `${path} requires owner authentication`);
+        assert.deepEqual(await analyticsNoSession.json(), { error: { code: "OWNER_SESSION_REQUIRED", message: "Sign in to view analytics." } });
+        assert.equal(analyticsNoSession.headers.get("cache-control"), "no-store");
+        assert.equal(analyticsNoSession.headers.get("referrer-policy"), "no-referrer");
+      }
       const analyticsInvalidSession = await send("/admin/analytics/overview?period=today", "GET", undefined, { authorization: `Bearer ${randomBytes(32).toString("base64url")}` });
       assert.equal(analyticsInvalidSession.status, 401, "a valid BFF credential and malformed owner session cannot access analytics");
       const expiredAnalyticsToken = randomBytes(32).toString("base64url");
