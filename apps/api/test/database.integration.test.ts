@@ -25,6 +25,7 @@ import { OperationsAnalyticsService } from "../src/analytics/queries/operations-
 import { CustomersService } from "../src/customers/customers.service.js";
 import { lockCustomerIdentityContacts, normalizeCustomerIdentity } from "../src/customers/customer-identity.js";
 import { financialFactsSql, type FinancialFactRow } from "../src/reporting/financial-facts.js";
+import { FinancialAnalyticsService } from "../src/analytics/queries/financial-analytics.js";
 import { ProviderError, type EmailSender } from "../src/providers/contracts.js";
 import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
@@ -3794,6 +3795,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const fullRefundFact=refundFacts.find((fact)=>fact.orderId===financeOrders.get("full")!.id)!;
         assert.equal(fullRefundFact.refundedAmountKobo,"2500");
         assert.equal(fullRefundFact.refundConfirmedAt?.toISOString(),"2026-11-21T00:00:00.000Z");
+
+        const analytics = new FinancialAnalyticsService(pool);
+        const paidDay = await analytics.overview({key:"custom",timezone:"Africa/Lagos",from:"2026-11-14T23:00:00.000Z",to:"2026-11-15T23:00:00.000Z",complete:true,comparison:{from:"2026-11-13T23:00:00.000Z",to:"2026-11-14T23:00:00.000Z"}});
+        assert.equal(paidDay.metrics.grossSalesKobo.value,"2500","capture confirmation time places sales in the selected interval");
+        assert.equal(paidDay.metrics.paidOrders.value,1,"financial paid-order count is distinct by eligible order");
+        assert.equal(paidDay.metrics.grossAverageOrderValueKobo.value,"2500","gross AOV includes a fully eligible paid order");
+        const refundDay = await analytics.trends({key:"custom",timezone:"Africa/Lagos",from:"2026-11-19T23:00:00.000Z",to:"2026-11-22T23:00:00.000Z",complete:true,comparison:{from:"2026-11-16T23:00:00.000Z",to:"2026-11-19T23:00:00.000Z"}});
+        assert.equal(refundDay.data.length,3,"trends zero-fill every local calendar bucket");
+        assert.equal(refundDay.data[0]?.confirmedRefundsKobo,"900","refund confirmation time is independent of capture time");
+        assert.equal(refundDay.data[0]?.netRevenueKobo,"-900","refund-only periods preserve negative net revenue");
+        assert.equal(refundDay.data[1]?.grossSalesKobo,"0","empty trend periods are explicit zero buckets");
 
         const financialCustomerId = (await pool.query<{id:string}>("select customer_id as id from orders where id=$1", [financeOrders.get("paid")!.id])).rows[0]!.id;
         const financialDetail = await customers.detail(financialCustomerId,1,50);

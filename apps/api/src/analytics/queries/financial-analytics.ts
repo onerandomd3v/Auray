@@ -5,6 +5,7 @@ import { financialFactsSql } from "../../reporting/financial-facts.js";
 import type { ReportingPeriod } from "../reporting-period.js";
 
 type Totals = { gross: string; refunds: string; orders: string };
+type PeriodTotals = { current_gross:string; current_refunds:string; current_orders:string; previous_gross:string; previous_refunds:string; previous_orders:string };
 type BucketRow = { bucket_from: Date; bucket_to: Date; gross: string; refunds: string; orders: number };
 export type Metric = { value: string | number | null; previous: string | number | null; changePercent: number | null; changeReason: "zero_baseline" | null };
 
@@ -13,8 +14,19 @@ export class FinancialAnalyticsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
   async overview(period: ReportingPeriod) {
-    const current = await this.totals(period.from, period.to);
-    const previous = await this.totals(period.comparison.from, period.comparison.to);
+    const result=await this.requirePool().query<PeriodTotals>(`with facts as (${financialFactsSql}), bounds as (
+      select $1::timestamptz cf,$2::timestamptz ct,$3::timestamptz pf,$4::timestamptz pt)
+      select coalesce(sum(f."capturedPrincipalKobo"::numeric) filter(where f."factType"='capture' and f."capturedAt">=b.cf and f."capturedAt"<b.ct),0)::text current_gross,
+        coalesce(sum(f."refundedAmountKobo"::numeric) filter(where f."factType"='confirmed_refund' and f."refundConfirmedAt">=b.cf and f."refundConfirmedAt"<b.ct),0)::text current_refunds,
+        count(distinct f."orderId") filter(where f."factType"='capture' and f."capturedAt">=b.cf and f."capturedAt"<b.ct)::text current_orders,
+        coalesce(sum(f."capturedPrincipalKobo"::numeric) filter(where f."factType"='capture' and f."capturedAt">=b.pf and f."capturedAt"<b.pt),0)::text previous_gross,
+        coalesce(sum(f."refundedAmountKobo"::numeric) filter(where f."factType"='confirmed_refund' and f."refundConfirmedAt">=b.pf and f."refundConfirmedAt"<b.pt),0)::text previous_refunds,
+        count(distinct f."orderId") filter(where f."factType"='capture' and f."capturedAt">=b.pf and f."capturedAt"<b.pt)::text previous_orders
+      from facts f cross join bounds b`,[period.from,period.to,period.comparison.from,period.comparison.to]);
+    const row=result.rows[0];
+    if(!row)throw new ServiceUnavailableException({code:"ANALYTICS_DATA_INVALID"});
+    const current:Totals={gross:row.current_gross,refunds:row.current_refunds,orders:row.current_orders};
+    const previous:Totals={gross:row.previous_gross,refunds:row.previous_refunds,orders:row.previous_orders};
     const gross = BigInt(current.gross), refunds = BigInt(current.refunds), prevGross = BigInt(previous.gross), prevRefunds = BigInt(previous.refunds);
     const net = gross - refunds, prevNet = prevGross - prevRefunds;
     const orders = Number(current.orders), prevOrders = Number(previous.orders);
@@ -55,15 +67,6 @@ export class FinancialAnalyticsService {
     return { period, grain: unit, data: resultBuckets };
   }
 
-  private async totals(from: string, to: string): Promise<Totals> {
-    const result = await this.requirePool().query<Totals>(`with facts as (${financialFactsSql}) select
-      coalesce(sum("capturedPrincipalKobo"::numeric) filter(where "factType"='capture'),0)::text gross,
-      coalesce(sum("refundedAmountKobo"::numeric) filter(where "factType"='confirmed_refund'),0)::text refunds,
-      count(distinct "orderId") filter(where "factType"='capture')::text orders
-      from facts where ("factType"='capture' and "capturedAt">=$1 and "capturedAt"<$2) or ("factType"='confirmed_refund' and "refundConfirmedAt">=$1 and "refundConfirmedAt"<$2)`, [from,to]);
-    if (!result.rows[0]) throw new ServiceUnavailableException({ code:"ANALYTICS_DATA_INVALID" });
-    return result.rows[0];
-  }
   private requirePool(): Pool { if (!this.pool) throw new ServiceUnavailableException({ code:"DATABASE_UNAVAILABLE" }); return this.pool; }
 }
 function metric(value: string|number|null, previous: string|number|null): Metric {

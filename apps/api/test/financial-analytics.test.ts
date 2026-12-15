@@ -5,8 +5,8 @@ import type { ReportingPeriod } from "../src/analytics/reporting-period.js";
 
 const period:ReportingPeriod={key:"custom",timezone:"Africa/Lagos",from:"2026-01-01T00:00:00.000Z",to:"2026-01-03T00:00:00.000Z",complete:true,comparison:{from:"2025-12-30T00:00:00.000Z",to:"2026-01-01T00:00:00.000Z"}};
 test("financial overview uses exact kobo AOV half-up rounding and signed net change",async()=>{
-  const replies=[{gross:"5",refunds:"8",orders:"2"},{gross:"3",refunds:"0",orders:"1"}];
-  const pool={query:async()=>({rows:[replies.shift()]})};
+  const row={current_gross:"5",current_refunds:"8",current_orders:"2",previous_gross:"3",previous_refunds:"0",previous_orders:"1"};
+  const pool={query:async()=>({rows:[row]})};
   const service=new FinancialAnalyticsService(pool as never);
   const result=await service.overview(period);
   assert.equal(result.metrics.grossAverageOrderValueKobo.value,"3");
@@ -16,8 +16,8 @@ test("financial overview uses exact kobo AOV half-up rounding and signed net cha
 });
 
 test("financial overview distinguishes zero baselines and missing AOV denominator",async()=>{
-  const replies=[{gross:"0",refunds:"9",orders:"0"},{gross:"0",refunds:"0",orders:"0"}];
-  const service=new FinancialAnalyticsService({query:async()=>({rows:[replies.shift()]})} as never);
+  const row={current_gross:"0",current_refunds:"9",current_orders:"0",previous_gross:"0",previous_refunds:"0",previous_orders:"0"};
+  const service=new FinancialAnalyticsService({query:async()=>({rows:[row]})} as never);
   const {metrics}=await service.overview(period);
   assert.equal(metrics.grossAverageOrderValueKobo.value,null);
   assert.equal(metrics.grossAverageOrderValueKobo.changeReason,null);
