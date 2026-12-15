@@ -1,5 +1,5 @@
 import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { DATABASE_POOL } from "../../database/readiness.js";
 import { financialFactsSql } from "../../reporting/financial-facts.js";
 import type { ReportingPeriod } from "../reporting-period.js";
@@ -13,8 +13,8 @@ export type Metric = { value: string | number | null; previous: string | number 
 export class FinancialAnalyticsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
-  async overview(period: ReportingPeriod) {
-    const result=await this.requirePool().query<PeriodTotals>(`with facts as (${financialFactsSql}), bounds as (
+  async overview(period: ReportingPeriod, executor: Pick<Pool|PoolClient,"query"> = this.requirePool()) {
+    const result=await executor.query<PeriodTotals>(`with facts as (${financialFactsSql}), bounds as (
       select $1::timestamptz cf,$2::timestamptz ct,$3::timestamptz pf,$4::timestamptz pt)
       select coalesce(sum(f."capturedPrincipalKobo"::numeric) filter(where f."factType"='capture' and f."capturedAt">=b.cf and f."capturedAt"<b.ct),0)::text current_gross,
         coalesce(sum(f."refundedAmountKobo"::numeric) filter(where f."factType"='confirmed_refund' and f."refundConfirmedAt">=b.cf and f."refundConfirmedAt"<b.ct),0)::text current_refunds,

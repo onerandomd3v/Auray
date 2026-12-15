@@ -2,7 +2,7 @@ import { BadRequestException, Inject, Injectable, ServiceUnavailableException } 
 import { DATABASE_POOL } from "../../database/readiness.js";
 import { fulfilmentEligibilityCtesSql } from "../../commerce/fulfilment-eligibility.sql.js";
 import { adminOrderPaymentStateSql } from "../../commerce/order-payment-state.sql.js";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 export const RECENT_ORDERS_DEFAULT_LIMIT = 10;
 export const RECENT_ORDERS_MIN_LIMIT = 1;
@@ -51,10 +51,9 @@ type RecentOrderRow = {
 export class OperationsAnalyticsService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
-  async getCurrentOperations(asOf: Date = new Date()): Promise<{ asOf: string } & OperationsCounts> {
+  async getCurrentOperations(asOf: Date = new Date(), executor: Pick<Pool|PoolClient,"query"> = this.requirePool()): Promise<{ asOf: string } & OperationsCounts> {
     const asOfIso = formatAsOf(asOf);
-    const pool = this.requirePool();
-    const result = await pool.query<CountRow>(`
+    const result = await executor.query<CountRow>(`
       with ${fulfilmentEligibilityCtesSql}
       select
         (select count(*)::text from fulfilment_eligible where fulfilment_status='unfulfilled') as unfulfilled,
