@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { useState, type ComponentType, type ReactNode } from "react";
-import { Package } from "lucide-react";
+import { Plus } from "lucide-react";
 import { AdminShell } from "../components/admin-shell";
-import { Button, ButtonLink } from "../components/button";
+import { ButtonLink } from "../components/button";
+import { FilterSelect } from "../components/filter-select";
 import { PageHeader } from "../components/page-header";
-import { customDays, today, useAnalytics } from "../dashboard/analytics";
+import { useAnalytics } from "../dashboard/analytics";
+import { DateRangePicker } from "../dashboard/date-range-picker";
 import {
   Heading,
   Operations,
@@ -15,7 +17,6 @@ import {
   RecentOrders,
   Stock,
   Summary,
-  control,
   link,
   panel,
 } from "../dashboard/sections";
@@ -28,65 +29,46 @@ const periods = {
   this_month: "This month",
   last_7_days: "Last 7 days",
   last_30_days: "Last 30 days",
-  custom: "Custom date range",
+  custom: "Custom",
 };
 function PeriodPicker({ apply }: { apply: (range: Range) => void }) {
   const [choice, setChoice] = useState("last_30_days");
-  const [error, setError] = useState(false);
+  const [customRange, setCustomRange] = useState<{ from: string; to: string } | null>(null);
   return (
-    <form
-      className="flex flex-wrap items-end gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (choice !== "custom") return;
-        const form = new FormData(event.currentTarget);
-        const from = String(form.get("from")),
-          to = String(form.get("to"));
-        const days = customDays(from, to);
-        setError(!days);
-        if (days) apply({ query: "from=" + from + "&to=" + to, days });
-      }}
-    >
-      <label className="grid gap-1">
-        Reporting period
-        <select
-          className={control}
-          value={choice}
-          onChange={(e) => {
-            const key = e.target.value;
-            setChoice(key);
-            setError(false);
-            if (key !== "custom") apply({ query: "period=" + key, days: 31 });
-          }}
-        >
-          {Object.entries(periods).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
+    <div className="flex flex-wrap items-center gap-3">
+      <fieldset className="m-0 grid w-full min-w-0 grid-cols-3 gap-2 border-0 p-0 md:grid-cols-6">
+        <legend className="sr-only">Reporting period</legend>
+        {Object.entries(periods).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={choice === key}
+            onClick={() => {
+              setChoice(key);
+              if (key !== "custom") apply({ query: "period=" + key, days: 31 });
+            }}
+            className={`flex min-h-11 items-center justify-center rounded-md border px-1 text-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text ${choice === key ? "border-action bg-action font-semibold text-text-inverse" : "border-border bg-white hover:border-action"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </fieldset>
       {choice === "custom" && (
         <>
-          <label className="grid min-w-0 gap-1">
-            From
-            <input className={control} type="date" name="from" required max={today()} />
-          </label>
-          <label className="grid min-w-0 gap-1">
-            To (inclusive)
-            <input className={control} type="date" name="to" required max={today()} />
-          </label>
-          <Button type="submit" variant="secondary">
-            Apply dates
-          </Button>
-          {error && (
-            <span role="alert" className="text-danger">
-              Choose up to 366 days in order, ending no later than today in Lagos.
+          <DateRangePicker
+            onApply={({ from, to }, days) => {
+              setCustomRange({ from, to });
+              apply({ query: "from=" + from + "&to=" + to, days });
+            }}
+          />
+          {customRange && (
+            <span className="text-xs text-text-muted">
+              {customRange.from} – {customRange.to}
             </span>
           )}
         </>
       )}
-    </form>
+    </div>
   );
 }
 
@@ -100,17 +82,17 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
   return (
     <Shell>
       <PageHeader
-        eyebrow="Your store"
+        showDivider={false}
         title="Business overview"
-        description="Track product sales and customer activity. Delivery charges are excluded."
+        description="Monitor your store's performance"
         actions={
-          <ButtonLink href="/products/new">
-            <Package aria-hidden="true" size={16} />
+          <ButtonLink href="/products/new" className="rounded-md">
+            <Plus aria-hidden="true" size={16} />
             Add product
           </ButtonLink>
         }
       />
-      <div className="grid min-w-0 gap-5 text-small">
+      <div className="grid min-w-0 grid-cols-1 gap-4 text-small">
         <PeriodPicker
           apply={(next) => {
             setRange(next);
@@ -124,41 +106,40 @@ export function AdminHomePage({ Shell = AdminShell }: { Shell?: ComponentType<{ 
             <Pending name="overview and current orders" request={overview} />
           )}
         </section>
-        <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-          <section className={panel}>
-            <Heading title="Sales trends">
-              <select
-                className={control}
-                aria-label="Trend interval"
-                value={grain}
-                onChange={(e) => setGrain(e.target.value)}
-              >
-                <option value="">Automatic</option>
-                <option value="day" disabled={range.days > 62}>
-                  Daily
-                </option>
-                <option value="week" disabled={range.days > 180}>
-                  Weekly
-                </option>
-                <option value="month">Monthly</option>
-              </select>
-            </Heading>
-            <SalesTrends key={trendQuery} query={trendQuery} />
-          </section>
-          {overview.data && <Operations counts={overview.data.operations} />}
-        </div>
-        <div className="grid min-w-0 gap-5 xl:grid-cols-2">
+        <section aria-label="Sales trends" className="min-w-0">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 text-base font-semibold">Sales trends</h2>
+            <FilterSelect
+              id="trend-grain"
+              label="Trend interval"
+              value={grain}
+              onChange={setGrain}
+              options={[
+                { value: "", label: "Automatic" },
+                { value: "day", label: "Daily" },
+                { value: "week", label: "Weekly" },
+                { value: "month", label: "Monthly" },
+              ]
+                .filter((option) => option.value !== "day" || range.days <= 62)
+                .filter((option) => option.value !== "week" || range.days <= 180)}
+            />
+          </div>
+          <SalesTrends key={trendQuery} query={trendQuery} />
+        </section>
+        {overview.data && <Operations counts={overview.data.operations} />}
+        <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
           <section className={panel}>
             <Heading title="Best-selling products">
-              <select
-                className={control}
-                aria-label="Rank products by"
+              <FilterSelect
+                id="product-sort"
+                label="Rank products by"
                 value={sort}
-                onChange={(e) => setSort(e.target.value)}
-              >
-                <option value="revenue">Gross sales</option>
-                <option value="units">Purchased units</option>
-              </select>
+                onChange={setSort}
+                options={[
+                  { value: "revenue", label: "Gross sales" },
+                  { value: "units", label: "Purchased units" },
+                ]}
+              />
             </Heading>
             <Rankings key={productQuery} query={productQuery} />
           </section>

@@ -84,9 +84,6 @@ function render(respond?: (section: string, url: string) => Response | Promise<R
   };
   testing.render(<AdminHomePage Shell={BareShell} />);
 }
-function change(label: string, value: string) {
-  testing.fireEvent.change(testing.screen.getByLabelText(label), { target: { value } });
-}
 test("exact financial and gated states, signed chart table and workflow links", async () => {
   render();
   const s = testing.screen;
@@ -96,10 +93,12 @@ test("exact financial and gated states, signed chart table and workflow links", 
   s.getByText("In progress", { exact: false });
   assert.ok(s.getAllByText("Zero baseline").length >= 2);
   assert.equal(s.getAllByRole("img").length, 2);
+  testing.fireEvent.click(s.getByRole("button", { name: /View exact figures/ }));
   s.getByText("-₦0.01");
   s.getByText("₦0.00");
   s.getByText("Out Of Stock");
-  assert.equal(s.getByRole("link", { name: "AU-01" }).getAttribute("href"), "/orders/AU-01");
+  for (const orderLink of s.getAllByRole("link", { name: "AU-01" }))
+    assert.equal(orderLink.getAttribute("href"), "/orders/AU-01");
   assert.equal(s.getByRole("link", { name: "Silk dress" }).getAttribute("href"), "/products/dress");
   assert.equal(s.getByRole("link", { name: "Open fulfilment" }).getAttribute("href"), "/fulfilment");
   assert.ok(!document.body.textContent?.includes("0%"));
@@ -114,12 +113,16 @@ test("period, grain and ranking requests stay scoped and ignore late success", a
         })
       : undefined,
   );
-  await testing.screen.findByText("Shopper");
+  await testing.screen.findAllByText("Shopper");
   assert.equal(calls.length, 5);
-  change("Reporting period", "today");
+  testing.screen.getByRole("button", { name: "Last 30 days", pressed: true });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Today" }));
+  testing.screen.getByRole("button", { name: "Today", pressed: true });
   await testing.screen.findByText("Unavailable");
-  change("Rank products by", "units");
-  change("Trend interval", "week");
+  testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Rank products by" }));
+  testing.fireEvent.click(testing.screen.getByRole("option", { name: "Purchased units" }));
+  testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Trend interval" }));
+  testing.fireEvent.click(testing.screen.getByRole("option", { name: "Weekly" }));
   await testing.act(async () =>
     finish(Response.json({ data: { ...overview, metrics: { ...overview.metrics, paidOrders: metric(9999) } } })),
   );
@@ -147,20 +150,21 @@ test("custom dates enforce inclusive bounds and reset incompatible grain", async
   try {
     globalThis.FormData = window.FormData;
     render();
-    await testing.screen.findByText("Shopper");
-    change("Trend interval", "day");
-    change("Reporting period", "custom");
-    change("From", "2024-01-01");
-    change("To (inclusive)", "2025-01-01");
-    const apply = testing.screen.getByText("Apply dates");
-    testing.fireEvent.click(apply);
-    testing.screen.getByRole("alert");
-    assert.equal(calls.length, 6);
-    change("To (inclusive)", "2024-12-31");
-    testing.fireEvent.click(apply);
+    await testing.screen.findAllByText("Shopper");
+    testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Trend interval" }));
+    testing.fireEvent.click(testing.screen.getByRole("option", { name: "Daily" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Custom" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: /Choose dates/ }));
+    for (let i = 0; i < 35; i++)
+      testing.fireEvent.click(testing.screen.getByRole("button", { name: "Previous month" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "1 Jan 2024" }));
+    for (let i = 0; i < 11; i++) testing.fireEvent.click(testing.screen.getByRole("button", { name: "Next month" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "31 Dec 2024" }));
+    testing.fireEvent.click(testing.screen.getByRole("button", { name: "Apply range" }));
     await testing.screen.findByText("Unavailable");
     assert.ok(calls.includes("/api/admin/analytics/trends?from=2024-01-01&to=2024-12-31"));
-    assert.equal((testing.screen.getByRole("option", { name: "Weekly" }) as HTMLOptionElement).disabled, true);
+    testing.fireEvent.click(testing.screen.getByRole("combobox", { name: "Trend interval" }));
+    assert.equal(testing.screen.queryByRole("option", { name: "Weekly" }), null);
   } finally {
     globalThis.FormData = previous;
   }

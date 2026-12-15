@@ -7,14 +7,14 @@ import { badgeTone, statusLabel } from "../orders/presentation";
 import { lagos, naira, useAnalytics, type Overview, type Metric } from "./analytics";
 
 export const control =
-  "min-h-11 min-w-0 max-w-full border border-border-strong bg-surface-raised px-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text";
-export const panel = "min-w-0 border border-border bg-surface-raised p-4 sm:p-5";
+  "min-h-10 min-w-0 max-w-full rounded-md border border-border bg-white px-3 text-small focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text";
+export const panel = "min-w-0 rounded-lg border border-border bg-white p-4 sm:p-5";
 export const link =
   "underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text";
 export function Heading({ title, children }: { title: string; children?: ReactNode }) {
   return (
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <h2 className="m-0 font-display text-2xl font-normal">{title}</h2>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <h2 className="m-0 text-base font-semibold">{title}</h2>
       {children}
     </div>
   );
@@ -36,20 +36,21 @@ export function Pending({ name, request }: { name: string; request: { failed: bo
 function value(v: Metric["value"]) {
   return v === null ? "—" : typeof v === "string" ? naira(v) : v.toLocaleString("en-NG");
 }
-function Card({ label, metric, primary = false }: { label: string; metric?: Metric; primary?: boolean }) {
+function Card({ label, metric }: { label: string; metric?: Metric }) {
   return (
-    <div
-      className={
-        "flex flex-col gap-2 p-4 [overflow-wrap:anywhere] " +
-        (primary ? "bg-surface-brand text-text-inverse" : "bg-surface-raised")
-      }
-    >
-      <span>{label}</span>
-      <strong className="text-xl tabular-nums xl:text-2xl">{metric ? value(metric.value) : "Unavailable"}</strong>
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-white p-3 [overflow-wrap:anywhere] sm:p-4">
+      <span className="text-text-muted max-sm:min-h-[2lh]">{label}</span>
+      <strong className="text-lg font-semibold leading-tight tabular-nums sm:text-2xl">
+        {metric ? value(metric.value) : "Unavailable"}
+      </strong>
       {metric ? (
-        <div className="mt-auto">
+        <div className="mt-auto flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted max-sm:flex-col">
           {metric.changePercent !== null ? (
-            <b>
+            <b
+              className={
+                metric.changePercent < 0 ? "text-danger" : metric.changePercent > 0 ? "text-success" : "text-text-muted"
+              }
+            >
               {metric.changePercent.toLocaleString("en-NG", { signDisplay: "exceptZero", maximumFractionDigits: 2 })}%
             </b>
           ) : metric.changeReason === "no_eligible_orders" ? (
@@ -74,7 +75,7 @@ export function Summary({ overview }: { overview: Overview }) {
   const { period, comparison, metrics, customers, asOf } = overview;
   return (
     <>
-      <div className="mb-4 space-y-1">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-text-muted">
         <div>
           <strong>
             {lagos(period.from)} – {lagos(period.to)}
@@ -85,8 +86,8 @@ export function Summary({ overview }: { overview: Overview }) {
           Compared with {lagos(comparison.from)} – {lagos(comparison.to)}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-px border border-border bg-border sm:grid-cols-2 xl:grid-cols-4">
-        <Card label="Net product revenue" metric={metrics.netProductRevenueKobo} primary />
+      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+        <Card label="Net product revenue" metric={metrics.netProductRevenueKobo} />
         <Card label="Paid orders" metric={metrics.paidOrders} />
         <Card
           label="Purchasing customers"
@@ -94,7 +95,7 @@ export function Summary({ overview }: { overview: Overview }) {
         />
         <Card label="Gross average order value" metric={metrics.grossAverageOrderValueKobo} />
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-border py-4 [overflow-wrap:anywhere]">
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-text-muted [overflow-wrap:anywhere] [&_b]:ml-1 [&_b]:text-text">
         <span>
           Gross product sales <b>{value(metrics.grossSalesKobo.value)}</b>
         </span>
@@ -127,8 +128,8 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
           Open fulfilment
         </Link>
       </Heading>
-      <div className="mb-3 text-text-muted">As of {lagos(c.asOf)} Lagos · All dates</div>
-      <dl className="m-0 grid grid-cols-2 gap-3">
+      <div className="mb-3 text-xs text-text-muted">As of {lagos(c.asOf)} Lagos · All dates</div>
+      <dl className="m-0 grid grid-cols-2 gap-4 md:grid-cols-4">
         {(
           [
             ["Awaiting processing", c.unfulfilled],
@@ -137,13 +138,13 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
             ["Payment review", c.paymentReviewOrders],
           ] as const
         ).map(([label, count]) => (
-          <div className="bg-surface-sunken p-3" key={label}>
+          <div className="text-text-muted" key={label}>
             <dt>{label}</dt>
-            <dd className="m-0 text-xl font-bold">{count}</dd>
+            <dd className="m-0 text-xl font-semibold text-text">{count}</dd>
           </div>
         ))}
       </dl>
-      <dl className="my-4 divide-y divide-border">
+      <dl className="my-3 flex flex-wrap gap-x-5 gap-y-2 border-y border-border py-3">
         {Object.entries({
           "Pending payments": c.pendingPayments,
           "Failed payments": c.failedPayments,
@@ -152,13 +153,13 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
           Returned: c.returned,
           Cancelled: c.cancelled,
         }).map(([label, count]) => (
-          <div key={label} className="flex justify-between py-2">
+          <div key={label} className="flex gap-2 text-text-muted">
             <dt>{label}</dt>
-            <dd>{count}</dd>
+            <dd className="m-0 font-semibold text-text">{count}</dd>
           </div>
         ))}
       </dl>
-      <div className="flex gap-5">
+      <div className="flex flex-wrap gap-5">
         <Link className={link} href="/orders">
           View orders
         </Link>
@@ -211,7 +212,7 @@ export function Stock() {
         <Pending name="inventory" request={request} />
       ) : (
         <>
-          <div className="flex flex-wrap gap-x-4 gap-y-2">
+          <div className="flex min-h-10 flex-wrap items-center gap-x-4 gap-y-2 text-text-muted">
             <b>Out of stock {stock.outOfStockCount}</b>
             <b>Low stock {stock.lowStockCount}</b>
             <span>Threshold {stock.lowStockThreshold}</span>
@@ -285,29 +286,60 @@ export function RecentOrders() {
       ) : !orders.length ? (
         <p>No orders yet.</p>
       ) : (
-        <Table
-          caption="Latest orders across all dates"
-          headers={["Order", "Customer", "Created (Lagos)", "Product total", "Payment", "Fulfilment"]}
-        >
-          {orders.map((o) => (
-            <tr key={o.orderReference}>
-              <td>
-                <Link className={link} href={"/orders/" + encodeURIComponent(o.orderReference)}>
-                  {o.orderReference}
-                </Link>
-              </td>
-              <td>{o.customerName}</td>
-              <td>{lagos(o.createdAt)}</td>
-              <td>{naira(o.productTotalKobo)}</td>
-              <td>
-                <Badge tone={badgeTone(o.paymentStatus)}>{statusLabel(o.paymentStatus)}</Badge>
-              </td>
-              <td>
-                <Badge tone={badgeTone(o.fulfilmentStatus)}>{statusLabel(o.fulfilmentStatus)}</Badge>
-              </td>
-            </tr>
-          ))}
-        </Table>
+        <>
+          <ul className="m-0 list-none divide-y divide-border p-0 md:hidden">
+            {orders.map((o) => (
+              <li className="space-y-2 py-3 [overflow-wrap:anywhere]" key={o.orderReference}>
+                <div className="flex flex-wrap justify-between gap-2 font-semibold">
+                  <Link className={link} href={"/orders/" + encodeURIComponent(o.orderReference)}>
+                    {o.orderReference}
+                  </Link>
+                  <span>
+                    <span className="sr-only">Product total </span>
+                    {naira(o.productTotalKobo)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap justify-between gap-x-2 text-text-muted">
+                  <span>{o.customerName}</span>
+                  <span>{lagos(o.createdAt)} Lagos</span>
+                </div>
+                <div className="flex flex-wrap gap-4">
+                  <span>
+                    Payment <Badge tone={badgeTone(o.paymentStatus)}>{statusLabel(o.paymentStatus)}</Badge>
+                  </span>
+                  <span>
+                    Fulfilment <Badge tone={badgeTone(o.fulfilmentStatus)}>{statusLabel(o.fulfilmentStatus)}</Badge>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden md:block">
+            <Table
+              caption="Latest orders across all dates"
+              headers={["Order", "Customer", "Created (Lagos)", "Product total", "Payment", "Fulfilment"]}
+            >
+              {orders.map((o) => (
+                <tr key={o.orderReference}>
+                  <td>
+                    <Link className={link} href={"/orders/" + encodeURIComponent(o.orderReference)}>
+                      {o.orderReference}
+                    </Link>
+                  </td>
+                  <td>{o.customerName}</td>
+                  <td>{lagos(o.createdAt)}</td>
+                  <td>{naira(o.productTotalKobo)}</td>
+                  <td>
+                    <Badge tone={badgeTone(o.paymentStatus)}>{statusLabel(o.paymentStatus)}</Badge>
+                  </td>
+                  <td>
+                    <Badge tone={badgeTone(o.fulfilmentStatus)}>{statusLabel(o.fulfilmentStatus)}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </div>
+        </>
       )}
     </section>
   );
