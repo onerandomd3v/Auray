@@ -142,6 +142,16 @@ function wrongTotpCode(secret: string, timeMs = Date.now()): string {
   throw new Error("No invalid TOTP code exists for the test window.");
 }
 
+async function rollbackAndRelease(client: PoolClient): Promise<void> {
+  try {
+    await client.query("rollback");
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+  client.release();
+}
+
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
   assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for database integration tests");
@@ -372,17 +382,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const client = await pool.connect();
     const categoryId = randomUUID();
     const productId = "00000000-0000-4000-8000-000000000010";
+    const secondProductId = "00000000-0000-4000-8000-000000000020";
     const variants = [
-      { id: "00000000-0000-4000-8000-000000000001", onHand: 2, reserved: 2, active: true },
-      { id: "00000000-0000-4000-8000-000000000002", onHand: 5, reserved: 2, active: true },
-      { id: "00000000-0000-4000-8000-000000000003", onHand: 8, reserved: 3, active: true },
-      { id: "00000000-0000-4000-8000-000000000004", onHand: 9, reserved: 3, active: true },
-      { id: "00000000-0000-4000-8000-000000000005", onHand: 0, reserved: 0, active: false },
+      { id: "00000000-0000-4000-8000-000000000001", productId, onHand: 2, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000005", productId, onHand: 5, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000003", productId, onHand: 5, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000006", productId, onHand: 8, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000007", productId, onHand: 0, reserved: 0, active: false },
+      { id: "00000000-0000-4000-8000-000000000002", productId: secondProductId, onHand: 5, reserved: 2, active: true },
+      { id: "00000000-0000-4000-8000-000000000004", productId: secondProductId, onHand: 5, reserved: 2, active: true },
     ];
     try {
       await client.query("begin");
       await client.query("insert into product_categories(id,slug,name) values($1,$2,'Inventory analytics')", [categoryId, `inventory-analytics-${randomUUID()}`]);
       await client.query("insert into products(id,category_id,slug,name,status,published_at) values($1,$2,$3,'Eligible analytics product','published',now())", [productId, categoryId, `inventory-analytics-${randomUUID()}`]);
+      await client.query("insert into products(id,category_id,slug,name,status,published_at) values($1,$2,$3,'Second eligible analytics product','published',now())", [secondProductId, categoryId, `inventory-analytics-${randomUUID()}`]);
       const excluded = [
         { id: randomUUID(), slug: `draft-${randomUUID()}`, status: "draft", deletion: "active", archivedAt: null, publishedAt: null },
         { id: randomUUID(), slug: `archived-${randomUUID()}`, status: "archived", deletion: "active", archivedAt: new Date(), publishedAt: new Date() },
@@ -397,38 +411,44 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       }
       for (const [index, variant] of variants.entries()) {
         await client.query("insert into product_variants(id,product_id,sku,size,color,price_kobo,is_active) values($1,$2,$3,$4,'Blue',100,$5)",
-          [variant.id, productId, `INVENTORY-${index}`, `Size ${index}`, variant.active]);
+          [variant.id, variant.productId, `INVENTORY-${index}`, `Size ${index}`, variant.active]);
         await client.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,$2,$3)", [variant.id, variant.onHand, variant.reserved]);
       }
       const database = drizzle(client);
       const asOf = new Date("2026-12-15T12:00:00.000Z");
       const defaults = await queryInventoryAnalytics(database, { limit: 10, asOf });
       assert.equal(defaults.lowStockThreshold, 5, "an uninitialized settings row resolves to the default threshold");
-      assert.equal(defaults.lowStockCount, 2);
+      assert.equal(defaults.lowStockCount, 4);
       await client.query("insert into store_settings(id,business_name,low_stock_threshold) values(1,'Inventory test store',5)");
-      const limited = await queryInventoryAnalytics(database, { limit: 2, asOf });
+      const limited = await queryInventoryAnalytics(database, { limit: 4, asOf });
       assert.equal(limited.asOf, asOf.toISOString());
       assert.equal(limited.lowStockThreshold, 5);
       assert.equal(limited.outOfStockCount, 1);
-      assert.equal(limited.lowStockCount, 2, "both the lower quantity and exact threshold boundary are alerts");
-      assert.deepEqual(limited.alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id], "equal available stock follows stable product and variant IDs");
+      assert.equal(limited.lowStockCount, 4, "equal-quantity alerts span both variants and products");
+      assert.deepEqual(limited.alerts.map((row) => [row.productId, row.variantId]), [
+        [productId, variants[0]!.id],
+        [productId, variants[2]!.id],
+        [productId, variants[1]!.id],
+        [secondProductId, variants[5]!.id],
+      ], "limit cuts through equal quantities ordered by product ID, then variant ID");
       assert.deepEqual(limited.alerts.map((row) => [row.onHand, row.reserved, row.available, row.state]), [
         [2, 2, 0, "out_of_stock"],
+        [5, 2, 3, "low_stock"],
+        [5, 2, 3, "low_stock"],
         [5, 2, 3, "low_stock"],
       ]);
       await client.query("update store_settings set low_stock_threshold=3 where id=1");
       const configured = await queryInventoryAnalytics(database, { limit: 10, asOf });
       assert.equal(configured.lowStockThreshold, 3);
       assert.equal(configured.outOfStockCount, 1);
-      assert.equal(configured.lowStockCount, 1);
-      assert.deepEqual(configured.alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id]);
-      assert.equal((await queryInventoryAnalytics(database, { limit: 1, asOf })).lowStockCount, 1,
+      assert.equal(configured.lowStockCount, 4);
+      assert.deepEqual(configured.alerts.map((row) => row.variantId), [variants[0]!.id, variants[2]!.id, variants[1]!.id, variants[5]!.id, variants[6]!.id]);
+      assert.equal((await queryInventoryAnalytics(database, { limit: 1, asOf })).lowStockCount, 4,
         "summary counts do not depend on the bounded result limit");
-      assert.deepEqual((await queryInventoryAnalytics(database, { limit: 10, asOf })).alerts.map((row) => row.variantId), [variants[0]!.id, variants[1]!.id]);
+      assert.deepEqual((await queryInventoryAnalytics(database, { limit: 10, asOf })).alerts.map((row) => row.variantId), configured.alerts.map((row) => row.variantId));
       await assert.rejects(queryInventoryAnalytics(database, { limit: 11, asOf }), RangeError);
     } finally {
-      await client.query("rollback");
-      client.release();
+      await rollbackAndRelease(client);
     }
   });
 

@@ -43,6 +43,7 @@ export async function queryInventoryAnalytics(executor: QueryExecutor, options: 
   const limit = inventoryAnalyticsLimit(options.limit);
   const asOf = options.asOf ?? new Date();
   if (Number.isNaN(asOf.getTime())) throw new RangeError("Inventory analytics asOf must be a valid date.");
+  const asOfIso = asOf.toISOString();
 
   const result = await executor.execute(sql`
     with settings as (
@@ -110,7 +111,7 @@ export async function queryInventoryAnalytics(executor: QueryExecutor, options: 
   }));
 
   return {
-    asOf: asOf.toISOString(),
+    asOf: asOfIso,
     lowStockThreshold: Number(summary?.lowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD),
     outOfStockCount: Number(summary?.outOfStockCount ?? 0),
     lowStockCount: Number(summary?.lowStockCount ?? 0),
