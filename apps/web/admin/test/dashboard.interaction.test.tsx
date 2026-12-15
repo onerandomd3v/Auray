@@ -94,8 +94,16 @@ test("exact financial and gated states, signed chart table and workflow links", 
   assert.ok(s.getAllByText("Zero baseline").length >= 2);
   assert.equal(s.getAllByRole("img").length, 2);
   testing.fireEvent.click(s.getByRole("button", { name: /View exact figures/ }));
+  const figures = s.getByRole("dialog", { name: "Sales trend figures" });
+  assert.equal(figures.getAttribute("aria-modal"), "true");
+  s.getByRole("columnheader", { name: "From" });
+  s.getByRole("columnheader", { name: "Until (exclusive)" });
+  s.getByRole("columnheader", { name: "Net product revenue" });
+  s.getByRole("columnheader", { name: "Paid orders" });
   s.getByText("-₦0.01");
   s.getByText("₦0.00");
+  testing.fireEvent.click(s.getByRole("button", { name: "Close" }));
+  assert.equal(s.queryByRole("dialog", { name: "Sales trend figures" }), null);
   s.getByText("Out Of Stock");
   for (const orderLink of s.getAllByRole("link", { name: "AU-01" }))
     assert.equal(orderLink.getAttribute("href"), "/orders/AU-01");

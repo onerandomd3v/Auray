@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { TableProperties } from "lucide-react";
+import { Button } from "../components/button";
+import { Dialog } from "../components/dialog";
 import { lagos, naira, useAnalytics, type Trends } from "./analytics";
 import { Pending, Table, link, panel } from "./sections";
 
@@ -24,7 +26,7 @@ function Chart({ buckets, revenue = false }: { buckets: Trends["buckets"]; reven
       <div
         className="relative flex h-40 items-stretch sm:h-44"
         role="img"
-        aria-label={title + " by interval, exact values in the table below"}
+        aria-label={title + " by interval, exact values in the figures dialog"}
       >
         <svg
           aria-hidden="true"
@@ -109,36 +111,48 @@ export function SalesTrends({ query }: { query: string }) {
         <Chart buckets={buckets} revenue />
         <Chart buckets={buckets} />
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-text-muted">
         <button
           type="button"
-          aria-expanded={showFigures}
-          aria-controls="trend-figures"
-          onClick={() => setShowFigures((current) => !current)}
-          className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-text hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
+          onClick={() => setShowFigures(true)}
+          className="inline-flex min-h-10 items-center gap-2 rounded-md px-2 text-text hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
         >
-          <span className={link}>{showFigures ? "Hide exact figures" : "View exact figures"}</span>
-          <ChevronDown aria-hidden="true" size={16} className={showFigures ? "rotate-180" : ""} />
-        </button>{" "}
-        · By {grain} · Lagos time
+          <TableProperties aria-hidden="true" size={16} />
+          <span className={link}>View exact figures</span>
+        </button>
+        <span>By {grain} · Lagos time</span>
       </div>
-      {showFigures && (
-        <div id="trend-figures" className="mt-2">
-          <Table
-            caption="Sales trends in Lagos time"
-            headers={["From", "Until (exclusive)", "Net product revenue", "Paid orders"]}
-          >
-            {buckets.map((b) => (
-              <tr key={b.from}>
-                <td>{lagos(b.from)}</td>
-                <td>{lagos(b.to)}</td>
-                <td>{naira(b.netRevenueKobo)}</td>
-                <td>{b.paidOrders}</td>
-              </tr>
-            ))}
-          </Table>
+      <Dialog
+        open={showFigures}
+        labelledBy="trend-figures-title"
+        onCancel={() => setShowFigures(false)}
+        className="sm:max-h-[min(85vh,48rem)] sm:w-[min(58rem,calc(100vw-3rem))]"
+      >
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <h2 id="trend-figures-title" className="m-0 text-lg font-semibold">
+              Sales trend figures
+            </h2>
+            <p className="mt-1 text-small text-text-muted">By {grain} · Africa/Lagos time</p>
+          </div>
+          <Button variant="secondary" className="rounded-md px-3" onClick={() => setShowFigures(false)}>
+            Close
+          </Button>
         </div>
-      )}
+        <Table
+          caption="Sales trends in Lagos time"
+          headers={["From", "Until (exclusive)", "Net product revenue", "Paid orders"]}
+        >
+          {buckets.map((b) => (
+            <tr key={b.from}>
+              <td>{lagos(b.from)}</td>
+              <td>{lagos(b.to)}</td>
+              <td>{naira(b.netRevenueKobo)}</td>
+              <td>{b.paidOrders}</td>
+            </tr>
+          ))}
+        </Table>
+      </Dialog>
     </>
   );
 }
