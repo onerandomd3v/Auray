@@ -25,6 +25,7 @@ const allowedRoutes = [
   /^\/v1\/admin\/catalog\/media\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/policies\/(?:current|draft|draft\/preview|publish|history|history\/[0-9a-f-]{36})$/i,
   /^\/v1\/admin\/settings\/business$/i,
+  /^\/v1\/admin\/analytics\/(?:overview|trends|inventory|recent-orders)$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/(?:fulfilment(?:\/history)?|delivery-quotes(?:\/[0-9a-f-]{36}\/status)?|delivery-payment-events)$/i,
   /^\/v1\/admin\/orders$/i,
   /^\/v1\/admin\/orders\/fulfilment-queue$/i,
@@ -59,7 +60,9 @@ export function isAllowedAdminApiPath(path: string): boolean {
   if (query === undefined) return true;
   if (!query || query.length > 16_384) return false;
   const params = new URLSearchParams(query);
-  const allowed = pathname === "/v1/admin/catalog/products"
+  const allowed = pathname.startsWith("/v1/admin/analytics/")
+      ? new Set(["period", "from", "to", "grain", "limit"])
+    : pathname === "/v1/admin/catalog/products"
     ? new Set(["limit", "cursor", "q", "categoryId", "status"])
     : pathname === "/v1/admin/policies/history"
       ? new Set(["beforeVersion"])
