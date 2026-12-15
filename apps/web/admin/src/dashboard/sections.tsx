@@ -278,8 +278,13 @@ export function RecentOrders() {
   return (
     <section className={panel}>
       <Heading title="Recent orders">
-        <Link href="/orders" className={link}>
-          All orders
+        <Link
+          aria-label="All orders"
+          title="All orders"
+          href="/orders"
+          className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text"
+        >
+          <ShoppingBag aria-hidden="true" size={18} />
         </Link>
       </Heading>
       {!orders ? (
