@@ -55,4 +55,5 @@ test("percentage changes subtract and divide exact large monetary values before 
   assert.equal(metric("9007199254740991", baseline).changePercent, -100 / Number(baseline));
   assert.equal(metric("-9007199254740993", "-9007199254740992").changePercent, -100 / Number("9007199254740992"));
   assert.equal(metric("9007199254740993", "9007199254740993").changePercent, 0);
+  assert.equal(metric("9007199254740996", "9007199254740995").changePercent, 1.1102230246251562e-14);
 });

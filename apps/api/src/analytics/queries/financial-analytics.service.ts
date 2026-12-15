@@ -86,18 +86,35 @@ export function percentageChange(current: string | number, previous: string | nu
     const currentExact = BigInt(current);
     const previousExact = BigInt(previous);
     if (previousExact === 0n) return null;
-    const scale = 10n ** 30n;
-    const scaledPercent = ((currentExact - previousExact) * 100n * scale) / (previousExact < 0n ? -previousExact : previousExact);
-    const negative = scaledPercent < 0n;
-    const digits = (negative ? -scaledPercent : scaledPercent).toString().padStart(31, "0");
-    const decimal = `${negative ? "-" : ""}${digits.slice(0, -30)}.${digits.slice(-30)}`;
-    const result = Number(decimal);
+    const percentNumerator = (currentExact - previousExact) * 100n;
+    const percentDenominator = previousExact < 0n ? -previousExact : previousExact;
+    const result = exactRatioToNumber(percentNumerator, percentDenominator);
     return Number.isFinite(result) ? result : null;
   }
   const previousNumber = typeof previous === "number" ? previous : Number.NaN;
   const currentNumber = typeof current === "number" ? current : Number.NaN;
   if (!Number.isFinite(currentNumber) || !Number.isFinite(previousNumber) || previousNumber === 0) return null;
   return ((currentNumber - previousNumber) / Math.abs(previousNumber)) * 100;
+}
+
+/** Convert the exact integer ratio to a decimal with ample significant digits before JS rounds it to a Number. */
+function exactRatioToNumber(numerator: bigint, denominator: bigint): number {
+  if (numerator === 0n) return 0;
+  const negative = numerator < 0n;
+  const absoluteNumerator = negative ? -numerator : numerator;
+  const numeratorDigits = absoluteNumerator.toString().length;
+  const denominatorDigits = denominator.toString().length;
+  let exponent = numeratorDigits - denominatorDigits;
+  if (exponent >= 0) {
+    if (absoluteNumerator < denominator * (10n ** BigInt(exponent))) exponent -= 1;
+  } else if (absoluteNumerator * (10n ** BigInt(-exponent)) < denominator) exponent -= 1;
+
+  const precision = 100;
+  const shift = precision - 1 - exponent;
+  const scaledNumerator = shift >= 0 ? absoluteNumerator * (10n ** BigInt(shift)) : absoluteNumerator;
+  const scaledDenominator = shift < 0 ? denominator * (10n ** BigInt(-shift)) : denominator;
+  const digits = (scaledNumerator / scaledDenominator).toString().padStart(precision, "0");
+  return Number(`${negative ? "-" : ""}${digits[0]}.${digits.slice(1)}e${exponent}`);
 }
 
 export function grossAovKobo(grossKobo: string, paidOrders: number): string | null {
