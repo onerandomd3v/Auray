@@ -108,7 +108,7 @@ test("exact financial and gated states, signed chart table and workflow links", 
   for (const orderLink of s.getAllByRole("link", { name: "AU-01" }))
     assert.equal(orderLink.getAttribute("href"), "/orders/AU-01");
   assert.equal(s.getByRole("link", { name: "Silk dress" }).getAttribute("href"), "/products/dress");
-  assert.equal(s.getByRole("link", { name: "Open fulfilment" }).getAttribute("href"), "/fulfilment");
+  assert.equal(s.getByRole("link", { name: "Fulfilment" }).getAttribute("href"), "/fulfilment");
   assert.ok(!document.body.textContent?.includes("0%"));
   assert.equal(naira("-9"), "-₦0.09");
 });

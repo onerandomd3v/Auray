@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { RotateCcw, ShoppingBag, Truck } from "lucide-react";
 import { Badge, Feedback, LoadingState } from "../components/feedback";
 import { Button } from "../components/button";
 import { DataTable } from "../components/data-table";
@@ -124,9 +125,17 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
   return (
     <section className={panel}>
       <Heading title="Current orders">
-        <Link className={link} href="/fulfilment">
-          Open fulfilment
-        </Link>
+        <nav aria-label="Order shortcuts" className="flex items-center gap-2">
+          <Link aria-label="Orders" title="Orders" href="/orders" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <ShoppingBag aria-hidden="true" size={18} />
+          </Link>
+          <Link aria-label="Refunds" title="Refunds" href="/refunds" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <RotateCcw aria-hidden="true" size={18} />
+          </Link>
+          <Link aria-label="Fulfilment" title="Fulfilment" href="/fulfilment" className="inline-flex size-10 items-center justify-center rounded-md text-text-muted hover:bg-surface-sunken hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text">
+            <Truck aria-hidden="true" size={18} />
+          </Link>
+        </nav>
       </Heading>
       <div className="mb-3 text-xs text-text-muted">As of {lagos(c.asOf)}</div>
       <dl className="m-0 grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -159,14 +168,6 @@ export function Operations({ counts: c }: { counts: Overview["operations"] }) {
           </div>
         ))}
       </dl>
-      <div className="flex flex-wrap gap-5">
-        <Link className={link} href="/orders">
-          View orders
-        </Link>
-        <Link className={link} href="/refunds">
-          Review refunds
-        </Link>
-      </div>
     </section>
   );
 }
