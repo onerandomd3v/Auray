@@ -196,7 +196,7 @@ test("owner consent stores only selected read scopes and preserves the OAuth res
       client_id: "https://agent.example.test/mcp",
       redirect_uri: "http://127.0.0.1:43123/callback",
       code_challenge_method: "S256",
-      scope: "mcp:diagnostic analytics:read",
+      scope: "mcp:diagnostic analytics:read catalogue:write",
     },
     prompt: { name: "consent" },
     session: null,
@@ -255,7 +255,7 @@ test("owner consent stores only selected read scopes and preserves the OAuth res
   assert.equal(result.consent.grantId, "provider-grant-id");
   assert.deepEqual(savedGrants[0], {
     resources: { "https://api.example.test/mcp": "mcp:diagnostic" },
-    rejected: { resources: { "https://api.example.test/mcp": "analytics:read" } },
+    rejected: { resources: { "https://api.example.test/mcp": "analytics:read catalogue:write" } },
   });
   assert.equal(auditEvents.length, 1);
   await assert.rejects(service.completeInteraction(request, {
@@ -265,6 +265,13 @@ test("owner consent stores only selected read scopes and preserves the OAuth res
     password: "fresh-owner-password",
     code: "123456",
   }));
+  await assert.rejects(service.completeInteraction(request, {
+    uid: interaction.uid,
+    approve: true,
+    scopes: ["catalogue:write"],
+    password: "fresh-owner-password",
+    code: "123456",
+  }), { status: 400 });
 });
 
 test("MCP transport passes bounded JSON to the SDK after the live grant checks without requiring diagnostic scope", async (context) => {

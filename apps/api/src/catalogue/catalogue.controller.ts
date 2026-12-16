@@ -17,6 +17,7 @@ class CreateCategoryDto {
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 class UpdateCategoryDto {
+  @IsOptional() @IsInt() @Min(1) @Max(2_147_483_647) expectedRevision?: number;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(160) name?: string;
   @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(160) slug?: string;
   @IsOptional() @IsString() description?: string | null;
@@ -31,6 +32,7 @@ class CreateProductDto {
   @IsOptional() @IsString() description?: string | null;
 }
 class UpdateProductDto {
+  @IsOptional() @IsInt() @Min(1) @Max(2_147_483_647) expectedRevision?: number;
   @IsOptional() @IsUUID("all") categoryId?: string;
   @IsOptional() @IsString() @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/) @MaxLength(180) slug?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(240) name?: string;
@@ -38,8 +40,11 @@ class UpdateProductDto {
 }
 class ProductStatusDto {
   @IsString() @IsIn(["draft","published","archived"]) status!: string;
+  @IsOptional() @IsInt() @Min(1) @Max(2_147_483_647) expectedRevision?: number;
+  @IsOptional() @IsString() @IsIn(["draft","published","archived"]) expectedStatus?: string;
 }
 class CreateVariantDto {
+  @IsOptional() @IsInt() @Min(1) @Max(2_147_483_647) expectedProductRevision?: number;
   @IsString() @MinLength(1) @MaxLength(100) sku!: string;
   @IsString() @MinLength(1) @MaxLength(80) size!: string;
   @IsString() @MinLength(1) @MaxLength(100) color!: string;
@@ -47,6 +52,7 @@ class CreateVariantDto {
   @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER) priceKobo!: number;
 }
 class UpdateVariantDto {
+  @IsOptional() @IsInt() @Min(1) @Max(2_147_483_647) expectedRevision?: number;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(100) sku?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(80) size?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(100) color?: string;
@@ -100,13 +106,13 @@ export class AdminCatalogueController {
   @Get("categories/:id/subcategories") async subcategories(@Param("id") id: string) { return { data: await this.catalogue.adminSubcategories(requirePathUuid(id)) }; }
   @Post("categories") async createCategory(@Body(dtoBody(CreateCategoryDto)) body: CreateCategoryDto) { return { data: await this.catalogue.adminCategoryCreate(bodyRecord(body)) }; }
   @Get("categories/:id") async category(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminCategory(id) }; }
-  @Put("categories/:id") async updateCategory(@Param("id") id: string,@Body(dtoBody(UpdateCategoryDto)) body: UpdateCategoryDto) { return { data: await this.catalogue.adminCategoryUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Put("categories/:id") async updateCategory(@Param("id") id: string,@Body(dtoBody(UpdateCategoryDto)) body: UpdateCategoryDto) { const { expectedRevision, ...patch } = body; return { data: await this.catalogue.adminCategoryUpdate(requirePathUuid(id),bodyRecord(patch),expectedRevision) }; }
   @Delete("categories/:id") async deleteCategory(@Param("id") id: string, @Req() request: object) { const principal = getCatalogueOwnerPrincipal(request); if (!principal) throw new BadRequestException(); await this.catalogue.adminCategoryDelete(requirePathUuid(id), principal.ownerId); return { data: { deleted: true } }; }
 
   @Get("products") async products(@Query() query:unknown) { const result=await this.catalogue.adminProducts(parseCatalogueQuery(query,["limit","cursor","q","categoryId","status"])); return { data:result.data,meta:{nextCursor:result.nextCursor} }; }
   @Post("products") async createProduct(@Body(dtoBody(CreateProductDto)) body: CreateProductDto) { return { data: await this.catalogue.adminProductCreate(bodyRecord(body)) }; }
   @Get("products/:id") async product(@Param("id") id: string) { requirePathUuid(id); return { data: await this.catalogue.adminProduct(id) }; }
-  @Put("products/:id") async updateProduct(@Param("id") id: string,@Body(dtoBody(UpdateProductDto)) body: UpdateProductDto) { return { data: await this.catalogue.adminProductUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Put("products/:id") async updateProduct(@Param("id") id: string,@Body(dtoBody(UpdateProductDto)) body: UpdateProductDto) { const { expectedRevision, ...patch } = body; return { data: await this.catalogue.adminProductUpdate(requirePathUuid(id),bodyRecord(patch),expectedRevision) }; }
   @Delete("products/:id") async deleteProduct(@Param("id") id: string, @Req() request: object) {
     const principal = getCatalogueOwnerPrincipal(request); if (!principal) throw new BadRequestException();
     const productId = requirePathUuid(id);
@@ -115,7 +121,7 @@ export class AdminCatalogueController {
     await this.catalogue.finishProductDeletion(productId, principal.ownerId);
     return { data: { deleted: true } };
   }
-  @Patch("products/:id/status") async productStatus(@Param("id") id: string,@Body(dtoBody(ProductStatusDto)) body: ProductStatusDto) { return { data: await this.catalogue.adminProductStatus(requirePathUuid(id),body.status) }; }
+  @Patch("products/:id/status") async productStatus(@Param("id") id: string,@Body(dtoBody(ProductStatusDto)) body: ProductStatusDto) { return { data: await this.catalogue.adminProductStatus(requirePathUuid(id),body.status,body.expectedRevision,body.expectedStatus) }; }
 
   @Get("products/:productId/variants") async variants(@Param("productId") id: string) { return { data: await this.catalogue.adminVariants(requirePathUuid(id)) }; }
   @Get("products/:productId/media") async productMedia(@Param("productId") id: string) { return { data: await this.media.list(requirePathUuid(id)) }; }
@@ -126,9 +132,9 @@ export class AdminCatalogueController {
   }
   @Put("media/:id") async updateProductMedia(@Param("id") id: string, @Body() body: { altText?: unknown; position?: unknown }) { return { data: await this.media.update(requirePathUuid(id), body) }; }
   @Delete("media/:id") async deleteProductMedia(@Param("id") id: string) { await this.media.delete(requirePathUuid(id)); return { data: { deleted: true } }; }
-  @Post("products/:productId/variants") async createVariant(@Param("productId") id: string,@Body(dtoBody(CreateVariantDto)) body: CreateVariantDto) { return { data: await this.catalogue.adminVariantCreate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Post("products/:productId/variants") async createVariant(@Param("productId") id: string,@Body(dtoBody(CreateVariantDto)) body: CreateVariantDto) { const { expectedProductRevision, ...input } = body; return { data: await this.catalogue.adminVariantCreate(requirePathUuid(id),bodyRecord(input),expectedProductRevision) }; }
   @Get("variants/:id") async variant(@Param("id") id: string) { return { data: await this.catalogue.adminVariant(requirePathUuid(id)) }; }
-  @Put("variants/:id") async updateVariant(@Param("id") id: string,@Body(dtoBody(UpdateVariantDto)) body: UpdateVariantDto) { return { data: await this.catalogue.adminVariantUpdate(requirePathUuid(id),bodyRecord(body)) }; }
+  @Put("variants/:id") async updateVariant(@Param("id") id: string,@Body(dtoBody(UpdateVariantDto)) body: UpdateVariantDto) { const { expectedRevision, ...patch } = body; return { data: await this.catalogue.adminVariantUpdate(requirePathUuid(id),bodyRecord(patch),expectedRevision) }; }
 }
 
 export function parseCatalogueQuery(input: unknown,allowed: readonly string[]): Record<string,string> {

@@ -15,6 +15,7 @@ import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { McpService } from "../src/mcp/mcp.service.js";
 import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
+import type { McpWriteActor } from "../src/mcp/mcp-write-capabilities.js";
 import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
 import type Provider from "oidc-provider";
@@ -160,6 +161,24 @@ async function rollbackAndRelease(client: PoolClient): Promise<void> {
   client.release();
 }
 
+async function rewindMcpWriteRevisionMigration(client: PoolClient, hash: string): Promise<void> {
+  await client.query("drop trigger if exists products_bump_category_revision on products");
+  await client.query("drop trigger if exists product_media_bump_product_revision on product_media");
+  await client.query("drop trigger if exists product_variants_bump_product_revision on product_variants");
+  await client.query("drop trigger if exists variant_stock_revision_before_update on variant_stock");
+  await client.query("drop trigger if exists product_variants_revision_before_update on product_variants");
+  await client.query("drop trigger if exists products_revision_before_update on products");
+  await client.query("drop trigger if exists product_categories_revision_before_update on product_categories");
+  await client.query("drop function if exists bump_category_revision_for_product_assignment()");
+  await client.query("drop function if exists bump_catalogue_product_revision()");
+  await client.query("drop function if exists increment_mcp_write_revision()");
+  await client.query("alter table product_categories drop column if exists revision");
+  await client.query("alter table products drop column if exists revision");
+  await client.query("alter table product_variants drop column if exists revision");
+  await client.query("alter table variant_stock drop column if exists revision");
+  await client.query("delete from drizzle.__drizzle_migrations where hash=$1", [hash]);
+}
+
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
   assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for database integration tests");
@@ -176,6 +195,75 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  const revisionColumns = await pool.query<{ table_name: string; column_name: string }>(
+    "select table_name,column_name from information_schema.columns where table_schema='public' and column_name='revision' and table_name=any($1::text[])",
+    [["product_categories", "products", "product_variants", "variant_stock"]],
+  );
+  assert.equal(revisionColumns.rows.length, 4, "COD-493 revisions exist on categories, products, variants and stock");
+  const revisionFixtureId = randomUUID();
+  const revisionIds = {
+    primary: randomUUID(), subcategory: randomUUID(), product: randomUUID(), variant: randomUUID(),
+  };
+  const revisionClient = await pool.connect();
+  try {
+    await revisionClient.query("begin");
+    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.primary, `COD-493 ${revisionFixtureId}`, `cod493-${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_categories(id,name,slug,parent_id) values($1,$2,$3,$4)", [revisionIds.subcategory, `COD-493 sub ${revisionFixtureId}`, `cod493-sub-${revisionFixtureId}`, revisionIds.primary]);
+    await revisionClient.query("insert into products(id,category_id,slug,name) values($1,$2,$3,$4)", [revisionIds.product, revisionIds.subcategory, `cod493-product-${revisionFixtureId}`, `COD-493 product ${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Olive',1000)", [revisionIds.variant, revisionIds.product, `COD493-${revisionFixtureId}`]);
+    await revisionClient.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,5,0)", [revisionIds.variant]);
+    const triggerState = await revisionClient.query<{ categoryRevision: number; productRevision: number; variantRevision: number; stockRevision: number }>(
+      `select (select revision from product_categories where id=$1) as "categoryRevision",
+        (select revision from products where id=$2) as "productRevision",
+        (select revision from product_variants where id=$3) as "variantRevision",
+        (select revision from variant_stock where variant_id=$3) as "stockRevision"`,
+      [revisionIds.subcategory, revisionIds.product, revisionIds.variant],
+    );
+    assert.deepEqual(triggerState.rows[0], { categoryRevision: 2, productRevision: 2, variantRevision: 1, stockRevision: 1 },
+      "product and category revisions advance when related catalogue records are added");
+    await revisionClient.query("commit");
+  } catch (error) {
+    await revisionClient.query("rollback");
+    throw error;
+  } finally {
+    revisionClient.release();
+  }
+  const revisionActor: McpWriteActor = {
+    kind: "mcp-integration", integrationId: `cod493-test-${revisionFixtureId}`, clientId: "cod493-test-client",
+    requestId: "cod493-test-request", scopes: ["inventory:adjust", "inventory:read"],
+  };
+  const revisionCatalogue = new CatalogueService(db);
+  await assert.rejects(revisionCatalogue.adjustVariantStock(revisionIds.variant, 4, 1, "rollback hook test", {
+    ...revisionActor, transactionHook: async () => { throw new Error("intentional COD-494 hook failure"); },
+  }), /intentional COD-494 hook failure/);
+  const rolledBackStock = await pool.query<{ onHand: number; revision: number }>("select on_hand as \"onHand\",revision from variant_stock where variant_id=$1", [revisionIds.variant]);
+  assert.deepEqual(rolledBackStock.rows[0], { onHand: 5, revision: 1 }, "a transaction-hook failure rolls back the mutation");
+  const concurrentAdjustments = await Promise.allSettled([
+    revisionCatalogue.adjustVariantStock(revisionIds.variant, 4, 1, "concurrent adjustment A", revisionActor),
+    revisionCatalogue.adjustVariantStock(revisionIds.variant, 6, 1, "concurrent adjustment B", { ...revisionActor, requestId: "cod493-test-request-2" }),
+  ]);
+  assert.equal(concurrentAdjustments.filter((result) => result.status === "fulfilled").length, 1);
+  const staleAdjustment = concurrentAdjustments.find((result) => result.status === "rejected");
+  assert.ok(staleAdjustment?.status === "rejected" && hasApiError(staleAdjustment.reason, 409, "STOCK_REVISION_CONFLICT"),
+    "concurrent adjustments with the same expected revision cannot overwrite one another");
+  const adjustedStock = await pool.query<{ revision: number }>("select revision from variant_stock where variant_id=$1", [revisionIds.variant]);
+  assert.equal(adjustedStock.rows[0]?.revision, 2);
+  const revisionCleanupClient = await pool.connect();
+  try {
+    await revisionCleanupClient.query("begin");
+    await revisionCleanupClient.query("delete from variant_stock where variant_id=$1", [revisionIds.variant]);
+    await revisionCleanupClient.query("delete from product_variants where id=$1", [revisionIds.variant]);
+    await revisionCleanupClient.query("delete from products where id=$1", [revisionIds.product]);
+    await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.subcategory]);
+    await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.primary]);
+    await revisionCleanupClient.query("delete from audit_events where details->>'integrationId'=$1", [revisionActor.integrationId]);
+    await revisionCleanupClient.query("commit");
+  } catch (error) {
+    await revisionCleanupClient.query("rollback");
+    throw error;
+  } finally {
+    revisionCleanupClient.release();
+  }
   const customerMigration = await pool.query<{ name: string; nullable: string | null }>(
     `select c.column_name as name,c.is_nullable as nullable from information_schema.columns c
       where c.table_schema='public' and ((c.table_name='customers' and c.column_name=any($1::text[]))
@@ -210,12 +298,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("insert into store_settings(id,business_name) values(1,'Legacy inventory threshold setting')");
   const inventoryThresholdMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0029_inventory_low_stock_threshold.sql", import.meta.url))).digest("hex");
   const mcpFoundationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0030_mcp_foundation.sql", import.meta.url))).digest("hex");
+  const mcpWriteRevisionsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0031_mcp_write_revisions.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
+    await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
-    // Rewind the following MCP migration too, so Drizzle can replay 0029 and
-    // 0030 in order instead of treating the later migration as already current.
+    // Rewind the following MCP migrations too, so Drizzle can replay 0029 through
+    // 0031 in order instead of treating a later migration as already current.
     await businessSettingsMigrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
     await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash]]);
     await businessSettingsMigrationClient.query("commit");
@@ -286,9 +376,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
-        // The new foundation migration is now the latest ledger entry. Rewind it
-        // before replaying this older migration history or Drizzle skips the
-        // intentionally simulated legacy migrations below.
+        // Rewind the current MCP head before replaying the older history below.
+        await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [mcpFoundationMigrationHash]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");

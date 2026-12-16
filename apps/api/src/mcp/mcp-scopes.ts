@@ -23,6 +23,11 @@ export const MCP_SCOPES = [
 
 export type McpScope = (typeof MCP_SCOPES)[number];
 
+export const MCP_CONSENT_SCOPES: readonly McpScope[] = [
+  "mcp:diagnostic", "analytics:read", "analytics:customers:read", "catalogue:read", "inventory:read",
+  "orders:read", "fulfilment:read", "delivery:read", "customers:read", "customers:financial:read", "refunds:read", "settings:read",
+];
+
 export function hasDiagnosticScope(scopes: readonly string[]): boolean {
   return scopes.includes("mcp:diagnostic");
 }

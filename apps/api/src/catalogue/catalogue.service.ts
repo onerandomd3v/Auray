@@ -1,8 +1,9 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, InternalServerErrorException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, InternalServerErrorException, UnprocessableEntityException } from "@nestjs/common";
 import { sql, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { VARIANT_CURSOR_MAX_LENGTH } from "./catalogue-cursors.js";
+import { assertMcpWriteScopes, runMcpWriteTransactionHook, type McpWriteActor, type McpWriteCapability } from "../mcp/mcp-write-capabilities.js";
 
 type Row = Record<string, unknown>;
 const SAFE_MAX = Number.MAX_SAFE_INTEGER;
@@ -178,7 +179,8 @@ export class CatalogueService {
     return {data,nextCursor};
   }
 
-  async adminCategoryCreate(b: Row): Promise<Row> {
+  async adminCategoryCreate(b: Row, mcpActor?: McpWriteActor): Promise<Row> {
+    if (mcpActor) assertMcpWriteScopes(mcpActor, "create_category");
     const parentId = b.parentId ?? null;
     if (parentId !== null) requireUuid(parentId);
     const name = requiredText(b.name, 160); const slug = requiredSlug(b.slug,160);
@@ -187,17 +189,20 @@ export class CatalogueService {
         const parent = (await this.execute(tx, `select parent_id as "parentId" from product_categories where id=$1 for share`, [parentId]))[0];
         if (!parent || parent.parentId !== null) throw new BadRequestException("Subcategories cannot contain other categories.");
       }
-      return (await this.execute(tx, `insert into product_categories(name,slug,description,parent_id,sort_order,is_active) values($1,$2,$3,$4,$5,$6) returning id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"`, [name,slug,optionalText(b.description),parentId,int4(b.sortOrder ?? 0),bool(b.isActive ?? true)]))[0]!;
+      const created = (await this.execute(tx, `insert into product_categories(name,slug,description,parent_id,sort_order,is_active) values($1,$2,$3,$4,$5,$6) returning id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision`, [name,slug,optionalText(b.description),parentId,int4(b.sortOrder ?? 0),bool(b.isActive ?? true)]))[0]!;
+      if (mcpActor) await this.execute(tx, `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.category.created','category',$1,$2::jsonb)`, [created.id, JSON.stringify(mcpActorDetails(mcpActor, "create_category"))]);
+      await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx });
+      return created;
     }); }
     catch(e) { return this.mapWriteError(e); }
   }
-  async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories order by sort_order,slug`); }
+  async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision from product_categories order by sort_order,slug`); }
   async adminCategoriesPage(limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException({ code: "CATALOGUE_PAGE_INVALID" });
     const after = decodeCategoryCursor(cursor);
-    const rows = await this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"
+    const rows = await this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision
       from product_categories where ($1::integer is null or (sort_order,slug)>($1,$2)) order by sort_order,slug limit $3`, [after?.sortOrder ?? null, after?.slug ?? null, limit + 1]);
-    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    const more = rows.length > limit; const selected = rows.slice(0, limit); const data = selected.map((row) => ({ ...row, revision: Number(row.revision) })); const last = selected.at(-1);
     return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ sortOrder: last.sortOrder, slug: last.slug })).toString("base64url") : null };
   }
   async adminSubcategories(parentId: string): Promise<Row[]> {
@@ -214,19 +219,21 @@ export class CatalogueService {
     const parent = (await this.rows(`select id from product_categories where id=$1`, [parentId]))[0];
     if (!parent) throw new NotFoundException();
     const after = decodeCategoryCursor(cursor, parentId);
-    const rows = await this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",count(p.id)::int as "productCount"
+    const rows = await this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",c.revision,count(p.id)::int as "productCount"
       from product_categories c left join products p on p.category_id=c.id where c.parent_id=$1 and ($2::integer is null or (c.sort_order,c.slug)>($2,$3))
       group by c.id having true order by c.sort_order,c.slug limit $4`, [parentId, after?.sortOrder ?? null, after?.slug ?? null, limit + 1]);
     const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
     return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ parentId, sortOrder: last.sortOrder, slug: last.slug })).toString("base64url") : null };
   }
-  async adminCategory(id: string): Promise<Row> { requireUuid(id); const x=await this.one(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
-  async adminCategoryUpdate(id: string,b: Row): Promise<Row> {
+  async adminCategory(id: string): Promise<Row> { requireUuid(id); const x=await this.one(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision from product_categories where id=$1`,[id]); if(!x) throw new NotFoundException(); return {...x,revision:Number(x.revision)}; }
+  async adminCategoryUpdate(id: string,b: Row, expectedRevision?: number, mcpActor?: McpWriteActor): Promise<Row> {
+    if (mcpActor) assertMcpWriteScopes(mcpActor, "update_category");
     requireUuid(id);
     try { return await this.db().transaction(async(tx)=>{
       await this.execute(tx,"select pg_advisory_xact_lock(738192)");
-      const current=(await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1 for update`,[id]))[0];
+      const current=(await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision from product_categories where id=$1 for update`,[id]))[0];
       if(!current) throw new NotFoundException();
+      if (expectedRevision !== undefined && Number(current.revision) !== expectedRevision) throw new ConflictException({ code: "CATEGORY_REVISION_CONFLICT", currentRevision: Number(current.revision) });
       const parentId=b.parentId===undefined?current.parentId:b.parentId;
       if(parentId!==null&&parentId!==undefined) requireUuid(parentId);
       if (b.parentId !== undefined && parentId === null && current.parentId !== null) {
@@ -253,7 +260,10 @@ export class CatalogueService {
       if(b.sortOrder!==undefined) put("sort_order",int4(b.sortOrder));
       if(b.isActive!==undefined) put("is_active",bool(b.isActive));
       if(fields.length) await this.execute(tx,`update product_categories set ${fields.join(",")},updated_at=now() where id=$1`,values);
-      return (await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]))[0]!;
+      const saved = (await this.execute(tx,`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive",revision from product_categories where id=$1`,[id]))[0]!;
+      if (mcpActor) await this.execute(tx, `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.category.updated','category',$1,$2::jsonb)`, [id, JSON.stringify({ ...mcpActorDetails(mcpActor, "update_category"), revision: Number(saved.revision) })]);
+      await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx });
+      return saved;
     }); } catch(e) { return this.mapWriteError(e); }
   }
   async adminCategoryDelete(id: string, actorAdminId: number): Promise<void> {
@@ -274,7 +284,7 @@ export class CatalogueService {
       throw error;
     }
   }
-  async adminProductCreate(b:Row):Promise<Row> { const requestedCategoryId=requireUuid(b.categoryId); const slug=requiredSlug(b.slug,180); const name=requiredText(b.name,240); const description=optionalText(b.description); try { return await this.db().transaction(async(tx)=>{const categoryId=await this.requireSubcategory(tx,requestedCategoryId); return (await this.execute(tx,`insert into products(category_id,slug,name,description) values($1,$2,$3,$4) returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[categoryId,slug,name,description]))[0]!;}); } catch(e) { return this.mapWriteError(e); } }
+  async adminProductCreate(b:Row, mcpActor?:McpWriteActor):Promise<Row> { if (mcpActor) assertMcpWriteScopes(mcpActor, "create_product_draft"); const requestedCategoryId=requireUuid(b.categoryId); const slug=requiredSlug(b.slug,180); const name=requiredText(b.name,240); const description=optionalText(b.description); try { return await this.db().transaction(async(tx)=>{const categoryId=await this.requireSubcategory(tx,requestedCategoryId); const created=(await this.execute(tx,`insert into products(category_id,slug,name,description) values($1,$2,$3,$4) returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt",revision`,[categoryId,slug,name,description]))[0]!; if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.product.created','product',$1,$2::jsonb)`,[created.id,JSON.stringify(mcpActorDetails(mcpActor,"create_product_draft"))]); await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx }); return created;}); } catch(e) { return this.mapWriteError(e); } }
   async adminProducts(query:Record<string,string>):Promise<{data:Row[];nextCursor:string|null}> {
     const limit=query.limit===undefined?24:parseLimit(query.limit);
     if(limit>100) throw new BadRequestException();
@@ -301,12 +311,12 @@ export class CatalogueService {
       after=`and (p.created_at<$${params.length}::timestamptz or (p.created_at=$${params.length}::timestamptz and p.slug>$4))`;
     }
     params.push(limit+1);
-    const rows=await this.rows(`select p.id,p.category_id as "categoryId",p.slug,p.name,p.description,p.status,p.published_at as "publishedAt",p.archived_at as "archivedAt",(select pm.public_url from product_media pm where pm.product_id=p.id and pm.storage_state='ready' order by pm.sort_order,pm.id limit 1) as "thumbnailUrl",p.created_at::text as cursor_created_at from products p where ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3) ${after} order by p.created_at desc,p.slug asc limit $${params.length}`,params);
-    const more=rows.length>limit;const data=rows.slice(0,limit).map((row)=>({id:row.id,categoryId:row.categoryId,slug:row.slug,name:row.name,description:row.description,status:row.status,publishedAt:row.publishedAt,archivedAt:row.archivedAt,thumbnailUrl:row.thumbnailUrl??null}));
+    const rows=await this.rows(`select p.id,p.category_id as "categoryId",p.slug,p.name,p.description,p.status,p.published_at as "publishedAt",p.archived_at as "archivedAt",p.revision,(select pm.public_url from product_media pm where pm.product_id=p.id and pm.storage_state='ready' order by pm.sort_order,pm.id limit 1) as "thumbnailUrl",p.created_at::text as cursor_created_at from products p where ($1='' or position(lower($1) in lower(btrim(p.name)))>0) and ($2::uuid is null or p.category_id=$2::uuid) and ($3::text is null or p.status=$3) ${after} order by p.created_at desc,p.slug asc limit $${params.length}`,params);
+    const more=rows.length>limit;const data=rows.slice(0,limit).map((row)=>({id:row.id,categoryId:row.categoryId,slug:row.slug,name:row.name,description:row.description,status:row.status,publishedAt:row.publishedAt,archivedAt:row.archivedAt,revision:Number(row.revision),thumbnailUrl:row.thumbnailUrl??null}));
     const last=rows[Math.min(limit,rows.length)-1];
     return {data,nextCursor:more&&last?Buffer.from(JSON.stringify({filterHash:fingerprint,slug:last.slug})).toString("base64url"):null};
   }
-  async adminProduct(id:string):Promise<Row> { requireUuid(id); const x=await this.one(`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
+  async adminProduct(id:string):Promise<Row> { requireUuid(id); const x=await this.one(`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt",revision from products where id=$1`,[id]); if(!x) throw new NotFoundException(); return {...x,revision:Number(x.revision)}; }
   async prepareProductDeletion(id:string, actorAdminId:number | null = null):Promise<void> {
     requireUuid(id);
     await this.db().transaction(async(tx)=>{
@@ -337,21 +347,22 @@ export class CatalogueService {
       await this.execute(tx,"delete from products where id=$1 and deletion_state='deleting'",[id]);
     });
   }
-  async adminProductUpdate(id:string,b:Row):Promise<Row> { requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) { const requestedCategoryId=requireUuid(b.categoryId).toLowerCase(); const currentCategoryId=String(c.categoryId).toLowerCase(); put("category_id",requestedCategoryId===currentCategoryId?c.categoryId:await this.requireSubcategory(tx,requestedCategoryId)); } if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) { await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); return (await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]))[0]!; } return c; }); } catch(e) { return this.mapWriteError(e); } }
-  async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); if(status==="published") await this.requireSubcategory(tx,c.categoryId); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
+  async adminProductUpdate(id:string,b:Row,expectedRevision?:number,mcpActor?:McpWriteActor):Promise<Row> { if (mcpActor) assertMcpWriteScopes(mcpActor, "update_product_content"); requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt",revision from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); if(expectedRevision!==undefined&&Number(c.revision)!==expectedRevision) throw new ConflictException({code:"PRODUCT_REVISION_CONFLICT",currentRevision:Number(c.revision)}); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) { const requestedCategoryId=requireUuid(b.categoryId).toLowerCase(); const currentCategoryId=String(c.categoryId).toLowerCase(); put("category_id",requestedCategoryId===currentCategoryId?c.categoryId:await this.requireSubcategory(tx,requestedCategoryId)); } if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); const saved=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt",revision from products where id=$1`,[id]))[0]!; if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.product.updated','product',$1,$2::jsonb)`,[id,JSON.stringify({...mcpActorDetails(mcpActor,"update_product_content"),revision:Number(saved.revision)})]); await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx }); return saved; }); } catch(e) { return this.mapWriteError(e); } }
+  async adminProductStatus(id:string,status:string,expectedRevision?:number,expectedStatus?:string,mcpActor?:McpWriteActor):Promise<Row> { if (mcpActor) assertMcpWriteScopes(mcpActor, "set_product_status"); requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt",revision from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const prev=String(c.status); if(expectedRevision!==undefined&&Number(c.revision)!==expectedRevision||expectedStatus!==undefined&&prev!==expectedStatus) throw new ConflictException({code:"PRODUCT_REVISION_CONFLICT",currentRevision:Number(c.revision),currentStatus:prev}); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); if(status==="published") { await this.requireSubcategory(tx,c.categoryId); const media=(await this.execute(tx,"select 1 from product_media where product_id=$1 and storage_state='ready' limit 1",[id]))[0]; if(!media) throw new UnprocessableEntityException({code:"PRODUCT_IMAGE_REQUIRED",ownerAction:"Upload product images through Auray Admin before publishing."}); } const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt",revision`,[id,status]))[0]; if(!x) throw new ConflictException(); if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.product.status_changed','product',$1,$2::jsonb)`,[id,JSON.stringify({...mcpActorDetails(mcpActor,"set_product_status"),from:prev,to:status,revision:Number(x.revision)})]); await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx }); return x; }); } catch(e) { return this.mapWriteError(e); } }
   async adminVariants(productId:string):Promise<Row[]> { await this.adminProduct(productId); return this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 order by v.sku`,[productId]); }
   async adminVariantsPage(productId: string, limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
     await this.adminProduct(productId);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException({ code: "CATALOGUE_VARIANT_PAGE_INVALID" });
     const after = decodeVariantCursor(cursor, productId);
-    const rows = await this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand"
+    const rows = await this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",v.revision,coalesce(s.revision,1) as "stockRevision",coalesce(s.on_hand,0) as "onHand"
       from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 and ($2::text is null or v.sku>$2) order by v.sku limit $3`, [productId, after?.sku ?? null, limit + 1]);
     const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
     return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ productId, sku: last.sku })).toString("base64url") : null };
   }
-  async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
-  async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=(await this.execute(tx,"select id,deletion_state from products where id=$1 for update",[productId]))[0]; if(!p) throw new NotFoundException(); if(p.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapVariantWriteError(e);} }
-  async adminVariantUpdate(id:string,b:Row):Promise<Row> {
+  async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",v.revision,coalesce(s.revision,1) as "stockRevision",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return {...x,revision:Number(x.revision),stockRevision:Number(x.stockRevision)}; }
+  async adminVariantCreate(productId:string,b:Row,expectedProductRevision?:number,mcpActor?:McpWriteActor):Promise<Row> { if (mcpActor) assertMcpWriteScopes(mcpActor, "create_variant"); requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=(await this.execute(tx,"select id,deletion_state,revision from products where id=$1 for update",[productId]))[0]; if(!p) throw new NotFoundException(); if(p.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); if(expectedProductRevision!==undefined&&Number(p.revision)!==expectedProductRevision) throw new ConflictException({code:"PRODUCT_REVISION_CONFLICT",currentRevision:Number(p.revision)}); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive",revision`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.variant.created','variant',$1,$2::jsonb)`,[v.id,JSON.stringify(mcpActorDetails(mcpActor,"create_variant"))]); await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx }); return {...v,onHand:0}; }); } catch(e){return this.mapVariantWriteError(e);} }
+  async adminVariantUpdate(id:string,b:Row,expectedRevision?:number,mcpActor?:McpWriteActor):Promise<Row> {
+    if (mcpActor) assertMcpWriteScopes(mcpActor, "update_variant_details");
     requireUuid(id);
     try { return await this.db().transaction(async(tx)=>{
       const identity=(await this.execute(tx,"select product_id from product_variants where id=$1",[id]))[0];
@@ -361,6 +372,7 @@ export class CatalogueService {
       if(product.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS");
       const c=(await this.execute(tx,`select * from product_variants where id=$1 for update`,[id]))[0];
       if(!c) throw new NotFoundException();
+      if(expectedRevision!==undefined&&Number(c.revision)!==expectedRevision) throw new ConflictException({code:"VARIANT_REVISION_CONFLICT",currentRevision:Number(c.revision)});
       const stock=(await this.execute(tx,`select on_hand,reserved from variant_stock where variant_id=$1 for update`,[id]))[0];
       if(!stock) {
         const activeReservation=await this.execute(tx,`select 1 from stock_reservations where variant_id=$1 and status='active' limit 1`,[id]);
@@ -373,11 +385,37 @@ export class CatalogueService {
       if(reserved>0&&["sku","size","color","colorCode","priceKobo","isActive"].some((key)=>b[key]!==undefined)) throw new ConflictException();
       const price=b.priceKobo===undefined?String(c.price_kobo):money(b.priceKobo);
       if(BigInt(price)>BigInt(SAFE_MAX)) throw new BadRequestException();
-      const v=(await this.execute(tx,`update product_variants set sku=$2,size=$3,color=$4,color_code=$5,price_kobo=$6,is_active=$7,updated_at=now() where id=$1 returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[id,b.sku===undefined?c.sku:requiredText(b.sku,100),b.size===undefined?c.size:requiredText(b.size,80),b.color===undefined?c.color:requiredText(b.color,100),b.colorCode===undefined?c.color_code:optionalText(b.colorCode,16),price,b.isActive===undefined?c.is_active:bool(b.isActive)]))[0]!;
+      const v=(await this.execute(tx,`update product_variants set sku=$2,size=$3,color=$4,color_code=$5,price_kobo=$6,is_active=$7,updated_at=now() where id=$1 returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive",revision`,[id,b.sku===undefined?c.sku:requiredText(b.sku,100),b.size===undefined?c.size:requiredText(b.size,80),b.color===undefined?c.color:requiredText(b.color,100),b.colorCode===undefined?c.color_code:optionalText(b.colorCode,16),price,b.isActive===undefined?c.is_active:bool(b.isActive)]))[0]!;
       if(stock) await this.execute(tx,"update variant_stock set on_hand=$2,updated_at=now() where variant_id=$1",[id,onHand]);
       else await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,$2,0)",[id,onHand]);
-      return {...v,onHand};
+      if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.variant.updated','variant',$1,$2::jsonb)`,[id,JSON.stringify({...mcpActorDetails(mcpActor,"update_variant_details"),revision:Number(v.revision)})]);
+      await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx });
+      return {...v,onHand,revision:Number(v.revision)};
     }); } catch(e){return this.mapVariantWriteError(e);} }
+  async adjustVariantStock(id: string, onHand: number, expectedRevision: number, reason: string, actor: McpWriteActor): Promise<Row> {
+    assertMcpWriteScopes(actor, "adjust_variant_stock");
+    requireUuid(id);
+    if (!Number.isInteger(onHand) || onHand < 0 || onHand > 2_147_483_647 || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 || typeof reason !== "string" || !reason.trim() || reason.length > 500 || /\p{Cc}/u.test(reason)) throw new BadRequestException({ code: "STOCK_ADJUSTMENT_INVALID" });
+    return this.db().transaction(async (tx) => {
+      const identity = (await this.execute(tx, "select product_id from product_variants where id=$1", [id]))[0];
+      if (!identity) throw new NotFoundException();
+      const product = (await this.execute(tx, "select deletion_state from products where id=$1 for update", [identity.product_id]))[0];
+      if (!product || product.deletion_state !== "active") throw new ConflictException({ code: "PRODUCT_UNAVAILABLE" });
+      const variant = (await this.execute(tx, "select id from product_variants where id=$1 for update", [id]))[0];
+      if (!variant) throw new NotFoundException();
+      const current = (await this.execute(tx, "select on_hand as \"onHand\",reserved,revision from variant_stock where variant_id=$1 for update", [id]))[0];
+      if (!current) throw new ConflictException({ code: "VARIANT_STOCK_NOT_INITIALIZED" });
+      const currentRevision = Number(current.revision);
+      const before = Number(current.onHand);
+      const reserved = Number(current.reserved);
+      if (currentRevision !== expectedRevision) throw new ConflictException({ code: "STOCK_REVISION_CONFLICT", currentRevision });
+      if (onHand < reserved) throw new ConflictException({ code: "STOCK_BELOW_RESERVED" });
+      const saved = (await this.execute(tx, "update variant_stock set on_hand=$2,updated_at=clock_timestamp() where variant_id=$1 returning on_hand as \"onHand\",reserved,revision", [id, onHand]))[0]!;
+      await this.execute(tx, "insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.inventory.stock_adjusted','variant',$1,$2::jsonb)", [id, JSON.stringify({ ...mcpActorDetails(actor, "adjust_variant_stock"), reason: reason.trim(), expectedRevision, beforeOnHand: before, afterOnHand: Number(saved.onHand), reserved, revision: Number(saved.revision) })]);
+      await runMcpWriteTransactionHook(actor, { kind: "drizzle", handle: tx });
+      return { variantId: id, beforeOnHand: before, onHand: Number(saved.onHand), reserved: Number(saved.reserved), available: Number(saved.onHand) - Number(saved.reserved), revision: Number(saved.revision) };
+    });
+  }
   private mapVariantWriteError(e:unknown):never {
     if(postgresCode(e)==="23505") {
       const constraint=postgresConstraint(e);
@@ -388,6 +426,11 @@ export class CatalogueService {
     return this.mapWriteError(e);
   }
   private mapWriteError(e:unknown,uniqueConflictMessage="A catalogue value already exists."):never { const code=postgresCode(e); if(code==="23505") throw new ConflictException(uniqueConflictMessage); if(code==="23503"||code==="22P02") throw new BadRequestException(); if(e instanceof BadRequestException||e instanceof NotFoundException||e instanceof ConflictException) throw e; throw e; }
+}
+
+function mcpActorDetails(actor: McpWriteActor, tool: string): Record<string, string> {
+  assertMcpWriteScopes(actor, tool as McpWriteCapability);
+  return { actorType: actor.kind, integrationId: actor.integrationId, clientId: actor.clientId, requestId: actor.requestId, tool, ...(actor.operationIdentity ? { operationIdentity: actor.operationIdentity } : {}) };
 }
 
 function requiredText(v:unknown,max:number):string { if(typeof v!=="string"||!v.trim()||v.length>max||v.includes("\0")) throw new BadRequestException(); return v.trim(); }
