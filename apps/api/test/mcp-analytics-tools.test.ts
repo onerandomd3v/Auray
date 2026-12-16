@@ -37,6 +37,13 @@ test("analytics tool schemas reject unknown properties", () => {
   assert.equal(schema.safeParse({ period: "last_7_days", unexpected: true }).success, false);
 });
 
+test("semantic analytics validation failures return invalid argument errors", async () => {
+  const result = fixture(["analytics:read"]);
+  const response = await result.tools.get("get_business_overview")?.handler({ period: "today", from: "2026-12-01", to: "2026-12-02" }) as { isError?: boolean; structuredContent?: { error?: { code?: string } } };
+  assert.equal(response.isError, true);
+  assert.equal(response.structuredContent?.error?.code, "INVALID_ARGUMENT");
+});
+
 test("overview and recent-order projections withhold customer identity and audit safe outcomes", async () => {
   const overview = fixture(["analytics:read"]);
   const overviewResult = await overview.tools.get("get_business_overview")?.handler({});

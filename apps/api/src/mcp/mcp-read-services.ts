@@ -182,7 +182,7 @@ export class McpOrderReadService {
     return { ...result, data: result.data.map((row) => {
       const { customer, locality, deliveryPaymentStatus, ...base } = row;
       return { ...base,
-        ...(customerAllowed ? { customer: { name: customer.name } } : { customerDetails: { state: this.customers.readsEnabled() ? "not_authorized" : "unavailable" } }),
+        ...(customerAllowed ? { customer: { name: customer!.name } } : { customerDetails: { state: this.customers.readsEnabled() ? "not_authorized" : "unavailable" } }),
         ...(deliveryAllowed ? { deliveryPaymentStatus } : { deliveryDetails: { state: "not_authorized" } }),
         ...(customerAllowed ? { locality } : {}),
       };
@@ -297,5 +297,5 @@ function safeDeliveryEvent(value: unknown) {
   const row = record(value); return { id: row.id, status: row.status, quoteId: row.quoteId, recordedAt: row.recordedAt };
 }
 function safeFulfilmentEvent(value: unknown) {
-  const row = record(value); return { occurredAt: row.occurredAt, action: row.action, entityType: row.entityType };
+  const row = record(value); return { occurredAt: row.at, action: row.action, entityType: row.entityType };
 }

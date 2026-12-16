@@ -144,7 +144,7 @@ export class AdminOrdersService {
       [query.status, query.pageSize, (query.page - 1) * query.pageSize, includeDelivery, includeCustomer]);
     const value = result.rows[0];
     return {
-      data: parseQueueRows(value?.data),
+      data: parseQueueRows(value?.data, { includeCustomer, includeDelivery }),
       total: parseQueueCount(value?.total),
       counts: Object.fromEntries(fulfilmentQueueStates.map((state) => [state, parseQueueCount(asRecord(value?.counts)[state])])),
     };
@@ -196,17 +196,19 @@ function parseQueueCount(value: unknown): number {
   if (!Number.isSafeInteger(count) || count < 0) throw new ServiceUnavailableException({ code: "ADMIN_ORDER_DATA_INVALID" });
   return count;
 }
-function parseQueueRows(value: unknown) {
+function parseQueueRows(value: unknown, options: { includeCustomer: boolean; includeDelivery: boolean } = { includeCustomer: true, includeDelivery: true }) {
   if (!Array.isArray(value)) throw new ServiceUnavailableException({ code: "ADMIN_ORDER_DATA_INVALID" });
   return value.map((entry) => {
     const row = asRecord(entry);
     const customer = asRecord(row.customer);
+    const customerValid = options.includeCustomer
+      ? typeof row.customer === "object" && row.customer !== null && !Array.isArray(row.customer) && typeof customer.name === "string" && typeof customer.email === "string" && (customer.whatsapp === null || typeof customer.whatsapp === "string") && typeof row.locality === "string"
+      : row.customer === null && row.locality === null;
+    const deliveryValid = options.includeDelivery ? typeof row.deliveryPaymentStatus === "string" : row.deliveryPaymentStatus === null;
     if (typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
       typeof row.orderReference !== "string" || typeof row.orderStatus !== "string" ||
       typeof row.productPaymentStatus !== "string" || typeof row.fulfilmentStatus !== "string" ||
-      typeof row.deliveryPaymentStatus !== "string" || typeof row.productTotalKobo !== "string" ||
-      typeof customer.name !== "string" || typeof customer.email !== "string" ||
-      !(customer.whatsapp === null || typeof customer.whatsapp === "string") || typeof row.locality !== "string")
+      !deliveryValid || typeof row.productTotalKobo !== "string" || !customerValid)
       throw new ServiceUnavailableException({ code: "ADMIN_ORDER_DATA_INVALID" });
     return {
       orderReference: row.orderReference,
@@ -214,11 +216,11 @@ function parseQueueRows(value: unknown) {
       orderStatus: row.orderStatus,
       productPaymentStatus: row.productPaymentStatus,
       fulfilmentStatus: row.fulfilmentStatus,
-      deliveryPaymentStatus: row.deliveryPaymentStatus,
+      deliveryPaymentStatus: options.includeDelivery ? row.deliveryPaymentStatus : null,
       productTotalKobo: safeAmount(row.productTotalKobo),
-      customer: { name: customer.name, email: customer.email, whatsapp: customer.whatsapp },
+      customer: options.includeCustomer ? { name: customer.name, email: customer.email, whatsapp: customer.whatsapp } : null,
       itemCount: parseQueueCount(row.itemCount),
-      locality: row.locality,
+      locality: options.includeCustomer ? row.locality : null,
     };
   });
 }

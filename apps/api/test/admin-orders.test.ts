@@ -58,11 +58,16 @@ test("fulfilment queue uses paid eligibility, stage-consistent counts and determ
 
 test("fulfilment queue can omit gated customer and delivery lookups for integrations", async () => {
   let sql = ""; let values: unknown[] = [];
-  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 0, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "0", data: [] }] }; } } as unknown as Pool;
-  await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 10 }, { includeCustomer: false, includeDelivery: false });
+  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 1, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "1", data: [{
+    orderReference: "ARY-2026-00001", createdAt: "2026-11-19T12:00:00.123456Z", orderStatus: "confirmed", productPaymentStatus: "paid", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: null, productTotalKobo: "125000", customer: null, itemCount: 3, locality: null,
+  }] }] }; } } as unknown as Pool;
+  const result = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 10 }, { includeCustomer: false, includeDelivery: false });
   assert.deepEqual(values, ["unfulfilled", 10, 0, false, false]);
   assert.match(sql, /where \$4::boolean/);
   assert.match(sql, /case when \$5::boolean then jsonb_build_object/);
+  assert.equal(result.data[0]?.deliveryPaymentStatus, null);
+  assert.equal(result.data[0]?.customer, null);
+  assert.equal(result.data[0]?.locality, null);
 });
 
 test("order list uses bound filters and offsets, and returns a minimized owner summary", async () => {

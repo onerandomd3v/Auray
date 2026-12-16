@@ -26,6 +26,15 @@ test("fulfilment queue asks the business service not to load restricted sections
   assert.deepEqual(result, { total: 0, counts: {}, data: [] });
 });
 
+test("fulfilment history preserves event timestamps in its allowlisted projection", async () => {
+  const service = new McpOrderReadService({} as never, {
+    read: async () => ({ orderReference: "ARY-1", orderStatus: "confirmed", fulfilmentStatus: "processing", version: "v1", latestDeliveryQuote: null, latestDeliveryPayment: null }),
+    historyPage: async () => ({ data: [{ at: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order", details: { private: true } }], nextCursor: null }),
+  } as never, { readsEnabled: () => true } as never);
+  const result = await service.getFulfilment(actor(["fulfilment:read", "delivery:read"]), { orderReference: "ARY-1" });
+  assert.deepEqual(result.deliveryDetails.history.data, [{ occurredAt: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order" }]);
+});
+
 test("customer projection omits direct identifiers and financial metrics without both customer scopes", async () => {
   const service = new McpCustomerReadService({
     readsEnabled: () => true,

@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { z, type ZodRawShape } from "zod";
 import type { McpScope } from "./mcp-scopes.js";
 import type { McpReadActor, McpCatalogueReadService, McpOrderReadService, McpCustomerReadService, McpRefundSettingsReadService } from "./mcp-read-services.js";
@@ -13,7 +13,7 @@ const refShape = { orderReference: z.string().regex(/^[A-Za-z0-9-]{1,40}$/) };
 export function safeMcpToolFailure(error: unknown): { code: string; message: string } {
   if (error instanceof ForbiddenException) return { code: "NOT_AUTHORIZED", message: "This capability is not authorized." };
   if (error instanceof NotFoundException) return { code: "NOT_FOUND", message: "The requested resource is unavailable." };
-  if (error instanceof BadRequestException || error instanceof Error && error.message === "INVALID_ARGUMENT") return { code: "INVALID_ARGUMENT", message: "The supplied arguments are invalid." };
+  if (error instanceof BadRequestException || error instanceof UnprocessableEntityException || error instanceof Error && error.message === "INVALID_ARGUMENT") return { code: "INVALID_ARGUMENT", message: "The supplied arguments are invalid." };
   if (error instanceof ServiceUnavailableException) return { code: "UNAVAILABLE", message: "The requested capability is temporarily unavailable." };
   return { code: "TEMPORARY_UNAVAILABLE", message: "The request could not be completed." };
 }
