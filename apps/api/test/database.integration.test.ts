@@ -256,7 +256,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await revisionCleanupClient.query("delete from products where id=$1", [revisionIds.product]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.subcategory]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.primary]);
-    await revisionCleanupClient.query("delete from audit_events where details->>'integrationId'=$1", [revisionActor.integrationId]);
+    // Audit events are append-only by database invariant, so keep these uniquely
+    // identified integration records after removing the catalogue fixture.
     await revisionCleanupClient.query("commit");
   } catch (error) {
     await revisionCleanupClient.query("rollback");
