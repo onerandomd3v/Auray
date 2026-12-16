@@ -1,7 +1,7 @@
 # Auray MCP architecture proposal
 
-**Status:** Proposed in COD-490 for owner review. This document is not implementation approval.
-**Research checked:** 2026-12-16. Client support changes; recheck official documentation and test the exact clients before rollout.
+**Status:** The owner approved the overall direction. This is a documentation proposal, not implementation approval.
+**Research checked:** 2026-12-16. Client support changes; recheck official documentation and test exact versions before rollout.
 
 ## Recommendation
 
@@ -31,19 +31,28 @@ This keeps transaction, payment, inventory, refund and reporting rules at their 
 
 ## Authorization and owner identity
 
-Use an Auray-controlled OAuth authorization server and MCP resource-server validation, hosted within the API unless an owner-approved identity provider is selected later. The owner remains the single resource owner. The owner signs in through the current Admin authentication flow (password plus TOTP), reviews client identity and requested scopes in an owner-controlled consent page, and explicitly grants only selected scopes. OAuth never turns an agent into an Admin BFF client.
+Use an Auray-controlled OAuth authorization server and MCP resource-server validation within the API. The owner remains the single resource owner and signs in through the existing Admin authentication flow (password plus TOTP), then reviews the client and requested scopes on an owner-controlled consent page. OAuth never turns an agent into an Admin BFF client.
 
 | Authorization option | Benefit | Cost / risk | Recommendation |
 |---|---|---|---|
 | Reuse Admin cookie, BFF key or signed proxy identity | No OAuth implementation. | Violates the owner decision and MCP resource-server boundary; grants the broad owner session and is not a client-specific, revocable grant. | Reject. |
-| New OAuth authorization server in the API | Uses the existing owner/MFA identity and same API origin; no new provider dependency; keeps grant checks close to service authorization. | Auray must implement and maintain OAuth metadata, client registration, consent, tokens, rotation, revocation and migrations to the protocol; requires a security-reviewed library and conformance testing. | Recommend for the current topology if implementation evidence supports the required clients. |
-| External managed OAuth/identity provider | Mature OAuth features may reduce protocol implementation burden. | Adds a provider, owner identity linking, secrets/availability and consent integration; no such provider is currently approved/configured. | Keep as an owner decision if a concrete provider materially reduces risk. |
+| `oidc-provider` in the API | Maintained Node.js OAuth/OIDC authorization-server library with discovery, authorization code, PKCE, RFC 8707 resource indicators, RFC 7009 revocation, refresh-token rotation and DCR. Its current v9 line receives security fixes, bug fixes and features; current release checked was 9.16.1 (2026-12-07), MIT licensed. | Requires a custom PostgreSQL adapter; the library's built-in adapter is in-memory. Owner login/consent and live Auray grant/global-disable checks also require integration. CIMD is experimental Draft 03 and must be checked against the deployed MCP revision. | **Recommend** as the OAuth protocol engine, subject to a reviewed PostgreSQL adapter and MCP conformance evidence. Do not add it until a separate implementation change is approved. |
+| `@node-oauth/oauth2-server` | Maintained Node.js OAuth 2 library; its official feature list documents authorization code, PKCE and pluggable persistence. | The documented feature set does not establish OAuth AS discovery, RFC 8707 resource indicators or CIMD; adding those would require more Auray-owned protocol implementation. | Not selected; it leaves more of the MCP authorization contract to implement. |
+| External managed OAuth/identity provider | May reduce protocol implementation burden. | Adds a provider, owner identity linking, secrets/availability and consent integration; none is approved or configured. | Not part of the approved direction; revisit only with owner approval if the selected library cannot meet conformance requirements. |
 
-Do not hand-roll cryptographic token primitives. If no maintained OAuth implementation can satisfy MCP discovery, resource indicators, public clients/PKCE, CIMD/DCR policy and immediate grant revocation within the API architecture, pause and seek owner approval for an external authorization service rather than falling back to BFF credentials.
+### OAuth library assessment
 
-Implement OAuth 2.1 authorization code with PKCE (S256), `state`, exact redirect URI validation, issuer identification, resource indicators, short-lived access tokens and rotating refresh tokens. Enforce the token audience against the exact Auray MCP resource. Use opaque, high-entropy tokens stored only as hashes so integration revocation and the global switch take effect on the next request; do not put sensitive business claims in a bearer token. Refresh-token rotation detects reuse and revokes the token family. Do not place access tokens in URLs, logs or Admin page listings.
+The recommendation is [`oidc-provider`](https://github.com/panva/node-oidc-provider), currently v9.16.1 at the date above. Its official feature list covers OAuth/OIDC discovery and RFC 8414 metadata, PKCE, RFC 8707 resource indicators, DCR and token revocation. Public clients use `token_endpoint_auth_method=none`; the authorization-code flow and PKCE must be configured as required. Refresh-token rotation is configurable. It mounts into existing Node HTTP frameworks, which fits the API's Express-based Nest host, but the exact integration remains an implementation verification item. The project publishes its MIT license and states that v9.x receives security fixes, bug fixes and new features.
 
-Support OAuth Client ID Metadata Documents (CIMD) and, only where required for compatibility, Dynamic Client Registration. Registration creates an untrusted client record, never an authorization grant. Require owner consent before issuing any token. Treat remote client metadata retrieval as SSRF-sensitive: HTTPS only, safe DNS/IP resolution, no loopback/private/link-local destinations, bounded response, redirect restrictions, strict metadata validation and no credential forwarding. An owner-approved pre-registration option is appropriate if a client’s registration flow cannot safely be supported. Exact redirect URI and client-binding requirements must be verified with the supported clients.
+Persistence is the main integration gap: the package's default adapter is in-memory and its documented extension point is a custom model adapter; no maintained official PostgreSQL adapter was found. Implement a dedicated PostgreSQL adapter for OAuth protocol records and verify uniqueness, expiry, rotation, revocation and multi-process behavior. Do not reuse a domain-service transaction by assumption. The library does not provide Auray owner authentication or consent; connect its authorization interaction to the existing owner session and explicit consent without forwarding the Admin cookie to the MCP client or treating a client registration as consent. The package does not declare a Node engine in the current npm metadata; Node 24 compatibility must be confirmed in the later implementation validation.
+
+The MCP 2026-07-28 authorization guide pins CIMD Draft 00, while `oidc-provider` v9.16.1 documents experimental Draft 03 support. This is a concrete compatibility gap: do not claim built-in CIMD conformance or advertise support until an implementation review proves the behavior matches the pinned draft. Before coding, either verify an interoperable configuration or propose a narrowly scoped, reviewed compatibility extension over the library; if neither is viable, select another maintained authorization server with owner review. Keep DCR disabled by default and enable it only as a bounded compatibility fallback for verified legacy clients; it does not resolve CIMD compatibility for new clients. CIMD retrieval needs SSRF protections regardless of library. Token revocation endpoints do not replace live integration/grant checks: every MCP request must check the grant, scope and global gate so revocation takes effect promptly.
+
+The alternative `@node-oauth/oauth2-server` documents core OAuth 2.0, PKCE and caller-supplied storage, but its official feature list does not document the required discovery, resource-indicator or CIMD support. It would leave more authorization protocol behavior to Auray and is not selected. Do not hand-roll an authorization server or token primitives.
+
+Configure authorization code with PKCE (S256), `state`, exact redirect URI validation, issuer identification, RFC 8707 resource indicators, short-lived access tokens and rotating refresh tokens. Enforce the token audience against the exact Auray MCP resource. Prefer opaque access tokens with durable revocation state; do not put sensitive business claims in a bearer token. Refresh-token rotation must detect reuse and revoke the token family. Do not place access tokens in URLs, logs or Admin page listings.
+
+Prefer OAuth Client ID Metadata Documents (CIMD), subject to the experimental-feature limitation above. Registration creates an untrusted client record, never an authorization grant. DCR is disabled unless a tested client needs compatibility fallback. Require owner consent before issuing any token. Treat remote client metadata retrieval as SSRF-sensitive: HTTPS only, safe DNS/IP resolution, reject loopback/private/link-local/reserved destinations, bound response and time, restrict redirects, validate metadata strictly and forward no credentials. Exact redirect URI and client-binding requirements must be verified with supported clients.
 
 MCP protected-resource metadata and authorization-server metadata must follow the current MCP authorization specification. Publish `WWW-Authenticate` metadata and required-scope hints on unauthenticated calls. The owner approval page is an ordinary authenticated Admin route behind the Admin BFF and CSRF protections; browser sessions never leave the browser boundary. Do not reuse `__Host-auray-admin`, `ADMIN_BFF_KEYS`, or the signed proxy identity for agent credentials.
 
@@ -57,20 +66,23 @@ Issue only scopes selected by the owner. Scope checks occur in the MCP handler a
 
 | Scope | Allows |
 |---|---|
-| `analytics:read` | Period summaries, trends, product rankings and current operations. |
+| `analytics:read` | Period summaries, trends, product rankings and current operations, excluding customer cohort metrics unless the separate customer-analytics scope is granted. |
+| `analytics:customers:read` | Customer counts and cohort fields embedded in overview/trend analytics; remains subject to `CUSTOMERS_READS_ENABLED=true`. |
 | `catalogue:read` | Products, categories, variants and approved existing image metadata. |
 | `catalogue:write` | Product drafts/content, category create/update and permitted variant details. |
 | `inventory:read` | Variant stock/availability and inventory alerts. |
 | `inventory:adjust` | Explicit variant on-hand adjustment; never direct reservation mutation. |
-| `orders:read` | Bounded order search, details and recent orders with minimized fields. |
+| `orders:read` | Bounded order search, details and recent orders with minimized order, item and financial fields. |
 | `fulfilment:read` / `fulfilment:write` | Queue/details/history and allowed state transitions. |
 | `delivery:read` / `delivery:write` | Existing delivery quote/payment observations and supported updates. |
-| `customers:read` | Search, profile and order history only while the existing customer-read gate is enabled. |
+| `customers:read` | Search, profile, contact details and order history only while the existing customer-read gate is enabled. |
+| `customers:financial:read` | Customer purchase history amounts, net spend and financial aggregates. |
+| `actions:status` | Read the calling integration's own action state and stored result; never approve or execute it. |
 | `customers:correct` | Supported order/customer association correction; sensitive and explicitly approved. |
 | `refunds:read` / `refunds:initiate` | Review/refund status; eligible refund initiation subject to stronger verification. |
 | `settings:read` / `settings:write` | Permitted business settings only; no credentials, auth, MFA or provider configuration. |
 
-Refuse unknown scopes. Removing a scope revokes its access on the next call, invalidates pending approvals that depend on it, and is auditable. Reauthorization may add scopes only after new owner consent.
+Refuse unknown scopes. Removing a scope blocks it on the next serialized authorization check and invalidates pending or approved-but-unexecuted actions that require it. Reauthorization may add scopes only after new owner consent.
 
 ## Proposed Admin management page
 
@@ -144,9 +156,19 @@ Official documentation establishes feature claims only. COD-495 must record the 
 
 **Sequencing issue:** COD-491 currently says it may offer a “test read”, but COD-492 owns read tools. Keep COD-491 discovery/health only (or a non-business diagnostic) and defer all business reads to COD-492. Do not expose COD-493 mutations before COD-494 approves the shared execution gate. COD-495 should document its test results, not act as a blanket release checklist in this design task.
 
-## Open decisions before implementation
+## Remaining decisions before implementation
 
-Owner approval is needed for this proposed NestJS placement, OAuth issuer ownership/client registration policy, final scope names, token lifetime and audit retention, whether to select a managed OAuth provider, the deployed MCP hostname, and high-impact fresh-verification policy. No live endpoint or public client compatibility claim is made here. See [tool inventory](mcp-tool-inventory.md) and [security design](mcp-security.md).
+The overall architecture is approved; implementation details remain open: the CIMD Draft 00/03 mismatch blocks a client-compatibility claim until resolved; review the PostgreSQL adapter and owner-auth handoff; decide whether any named client requires legacy DCR; finalize scope names, token lifetime/key rotation, audit retention, public hostname and high-impact step-up policy. No live endpoint or client compatibility claim is made here. See [tool inventory](mcp-tool-inventory.md) and [security design](mcp-security.md).
+
+## OAuth references
+
+- [`oidc-provider` supported features and maintenance policy](https://github.com/panva/node-oidc-provider)
+- [`oidc-provider` current changelog and release history](https://github.com/panva/node-oidc-provider/blob/main/CHANGELOG.md)
+- [`oidc-provider` adapter contract and production persistence requirement](https://oidc-provider.dev/configuration/adapter/)
+- [`oidc-provider` package metadata](https://www.npmjs.com/package/oidc-provider)
+- [MCP client registration and CIMD/DCR behavior](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#client-registration)
+- [OAuth 2.0 for Native Apps / PKCE RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)
+- [OAuth Resource Indicators RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)
 
 ## Official protocol references
 
