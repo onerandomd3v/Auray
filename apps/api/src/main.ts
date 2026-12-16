@@ -11,6 +11,7 @@ import { ApiExceptionFilter } from "./http/api-exception.filter.js";
 import { RequestLoggingMiddleware } from "./http/request-logging.middleware.js";
 import { validateEnvironment } from "./runtime-config.js";
 import { loadApiLocalEnv } from "./config/local-env.js";
+import { McpService, type McpHttpApp } from "./mcp/mcp.service.js";
 
 loadApiLocalEnv();
 
@@ -24,7 +25,13 @@ export async function createApiApplication(module: Type<unknown> = AppModule): P
       /^\/(?:v1\/)?admin\/policies\/draft(?:\?|$)/.test(request.url ?? "") &&
       request.headers["content-type"]?.startsWith("application/json") === true,
   });
-  app.useBodyParser("json");
+  const skipStreamRoutes = (request: IncomingMessage): boolean => {
+    const pathname = (request.url ?? "").split("?", 1)[0] ?? "";
+    const issuerPath = (() => { try { return new URL(process.env.MCP_OAUTH_ISSUER ?? "").pathname.replace(/\/$/, ""); } catch { return ""; } })();
+    const isMcp = pathname === "/mcp" || pathname.startsWith("/mcp/") || pathname === "/.well-known/oauth-protected-resource/mcp" || Boolean(issuerPath && (pathname === issuerPath || pathname.startsWith(`${issuerPath}/`)));
+    return !isMcp && request.headers["content-type"]?.startsWith("application/json") === true;
+  };
+  app.useBodyParser("json", { type: skipStreamRoutes });
   app.use((request: { path?: string; originalUrl?: string }, response: { setHeader(name: string, value: string): void }, next: () => void) => {
     const requestPath = request.path ?? request.originalUrl?.split("?", 1)[0] ?? "";
     if (requestPath.startsWith("/v1/admin/") || requestPath.startsWith("/admin/")) {
@@ -44,7 +51,10 @@ export async function createApiApplication(module: Type<unknown> = AppModule): P
     exceptionFactory: (errors) => ApiExceptionFilter.validationException(errors),
   }));
   app.useGlobalFilters(new ApiExceptionFilter());
-  if (module === AppModule) app.setGlobalPrefix("v1", { exclude: ["health", "ready"] });
+  if (module === AppModule) {
+    app.setGlobalPrefix("v1", { exclude: ["health", "ready", "mcp", "mcp/(.*)", ".well-known/oauth-protected-resource/mcp"] });
+    app.get(McpService).mount(app.getHttpAdapter().getInstance() as unknown as McpHttpApp);
+  }
   app.enableShutdownHooks();
   return app;
 }

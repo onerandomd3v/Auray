@@ -1,6 +1,6 @@
-# Auray MCP architecture proposal
+# Auray MCP architecture and capability boundary
 
-**Status:** The owner approved the overall direction. This is a documentation proposal, not implementation approval.
+**Status:** COD-491 implements the transport and owner-authorization foundation described below. Remaining business capabilities in this document are future work and are not exposed by the current server.
 **Research checked:** 2026-12-16. Client support changes; recheck official documentation and test exact versions before rollout.
 
 ## Recommendation
@@ -8,6 +8,18 @@
 Host the MCP transport and authorization adapter as a dedicated NestJS module inside `apps/api`, in the existing modular monolith. It should call only explicit application-service methods and read projections from the existing analytics, catalogue, commerce, customer, inventory and settings modules. It must not import the database module, issue SQL, receive provider credentials, or use the Admin BFF as an agent identity. The API remains the sole authority for business rules and persistence.
 
 This keeps transaction, payment, inventory, refund and reporting rules at their existing boundary and avoids a second service-to-service identity protocol. Restrict module imports and use a typed capability adapter so the MCP module cannot call arbitrary providers or data access. The process still shares the API runtime and database credentials; this provides code and capability boundaries, not a separate process-level blast-radius boundary.
+
+## COD-491 as-built foundation
+
+- `apps/api/src/mcp` hosts Streamable HTTP at `/mcp` and the OAuth authorization server. The pinned official MCP SDK v2 packages target protocol `2026-07-28`; the only registered tool is `diagnostic_ping`. The server exposes no business data or write operations.
+- `oidc-provider` is pinned at 9.16.1 with authorization code, required S256 PKCE, RFC 8707 resource indicators, opaque access tokens and rotating refresh tokens. OAuth state and consume/replay checks use the PostgreSQL adapter and migration `0030_mcp_foundation`; record lookup keys (including opaque bearer token IDs) are SHA-256 indexed and are not stored as raw bearer values. Expired protocol records are cleaned hourly.
+- The authorization-server discovery document uses the path-aware RFC 8414 URL for the configured issuer. The protected-resource metadata publishes the exact `/mcp` resource URI. Deployment issuer/resource URIs must be HTTPS, exact, path-qualified, and must not end in `/`.
+- Client registration is owner-managed pre-registration only. Client ID metadata documents and dynamic client registration are off because the targeted MCP revision and the provider's experimental CIMD draft do not yet match. Owner registration does not grant access.
+- Owner access defaults off in the database and is independently gated by `MCP_ENABLED`. Enabling access and approving a connection require an authenticated Admin session, BFF CSRF/Origin checks, password and TOTP verification. Each OAuth request is bound to a registered client and exact redirect URI; only literal `127.0.0.1` or `[::1]` native loopback port variation is accepted.
+- Each protected request checks the opaque token, exact resource audience, live client/grant state, global owner access, and current grant scopes. `diagnostic_ping` additionally requires the least-privilege `mcp:diagnostic` scope. Scope reductions are enforced immediately and mirrored into the OAuth grant. External business writes are disabled; images remain owner-managed in Admin.
+- The implementation uses a narrow PostgreSQL OAuth adapter for protocol state and MCP persistence for owner-managed clients, grants and redacted authorization audit events. It does not forward Admin cookies or BFF credentials to MCP clients. Broader capability work must use typed application-service boundaries and preserve the existing domain rules.
+
+The foundation does not establish production deployment readiness or client interoperability. Keep `MCP_ENABLED=false` until the operator configures the HTTPS origins, private signing keys, cookie keys and reviewed migration. CIMD/DCR remain disabled; do not claim compatibility with clients that require them.
 
 | Placement | Isolation | Deployment / resources | Integration cost | Decision |
 |---|---|---|---|---|
@@ -17,7 +29,7 @@ This keeps transaction, payment, inventory, refund and reporting rules at their 
 
 ## Protocol and runtime
 
-- **Runtime/SDK:** Node.js 24, TypeScript and the official MCP TypeScript SDK v2 packages (`@modelcontextprotocol/server` and `@modelcontextprotocol/node`) at a reviewed, pinned version when implementation is authorized. SDK v2 is the current stable line checked for this proposal. Add no dependency in COD-490.
+- **Runtime/SDK:** Node.js 24, TypeScript and the official MCP TypeScript SDK v2 packages (`@modelcontextprotocol/server` and `@modelcontextprotocol/node`), pinned in `apps/api/package.json` for COD-491.
 - **Protocol:** Target the current MCP revision `2026-07-28`. It uses a stateless HTTP request model; the Streamable HTTP endpoint receives individual POST requests and does not use the old protocol session ID or GET event stream. Keep legacy `2025-11-25` compatibility only if the selected SDK and target clients support it without weakening controls; verify with interoperability tests before claiming it. The current SDK docs say its HTTP handler also serves 2025-era clients statelessly by default, but that claim must be confirmed against the pinned version and real clients.
 - **Transport:** Remote Streamable HTTP over HTTPS at `/mcp`, with explicit Host and Origin validation, OAuth bearer validation, request size/time limits and rate limits. Validate the protocol-version-specific `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers against the request envelope. No production stdio endpoint. The canonical OAuth resource URI must match the deployed MCP endpoint exactly.
 - **Development:** Run the existing API dev command and mount the module on loopback; use synthetic/test records and a test OAuth issuer/key set. Local-only clients may use stdio only for isolated SDK tests, never as a production bypass. Do not copy production credentials into local MCP configuration.
@@ -58,7 +70,7 @@ MCP protected-resource metadata and authorization-server metadata must follow th
 
 Fresh owner verification is required for initial grant, scope elevation, MCP re-enable and other sensitive security changes. Keep individual revoke and emergency global disable available to an authenticated owner through the protected Admin route; apply CSRF, audit, and the existing account-security step-up policy as appropriate without delaying the deny path.
 
-Additional durable records are required before implementation: client registrations/metadata, grants and scopes, hashed access/refresh token families, authorization codes/PKCE challenge state, global access and write gates, pending action proposals/approvals, idempotency records and MCP audit attribution. Existing `admin_users`, MFA, `admin_sessions`, and `audit_events` are useful owner and audit foundations, not an OAuth grant store. Schema, token key management and retention need migration review in the implementation issues.
+Migration `0030_mcp_foundation` adds owner access settings, pre-registered clients, grants, OAuth protocol state and redacted MCP authorization audit records. OAuth record IDs are one-way hashed in storage. Pending action proposals, action idempotency and tool-level actor attribution are not present because no business tools or writes are exposed; they are required before future write capabilities. Existing `admin_users`, MFA and `admin_sessions` remain the owner identity foundation.
 
 ## Proposed grant scopes
 
@@ -66,6 +78,7 @@ Issue only scopes selected by the owner. Scope checks occur in the MCP handler a
 
 | Scope | Allows |
 |---|---|
+| `mcp:diagnostic` | Check that the authorized MCP transport responds; no business data. |
 | `analytics:read` | Period summaries, trends, product rankings and current operations, excluding customer cohort metrics unless the separate customer-analytics scope is granted. |
 | `analytics:customers:read` | Customer counts and cohort fields embedded in overview/trend analytics; remains subject to `CUSTOMERS_READS_ENABLED=true`. |
 | `catalogue:read` | Products, categories, variants and approved existing image metadata. |
@@ -147,8 +160,8 @@ Official documentation establishes feature claims only. COD-495 must record the 
 
 | Phase | Work / gate |
 |---|---|
-| COD-490 | This proposal: service placement, operation inventory, scopes, OAuth, confirmation, page, deployment and threat model. Owner approval precedes implementation. |
-| COD-491 | API MCP module and authorization foundation, registration/consent, revocation, global disable, owner page shell and non-secret setup. External writes off. |
+| COD-490 | Design and capability inventory. |
+| COD-491 | OAuth/transport foundation, owner-managed registration and consent, MCP Admin management, persistence, migration, focused verification and deployment documentation. No business tools or writes. |
 | COD-492 | Read-only tool adapters with bounded schemas and privacy projections; existing customer gate preserved. |
 | COD-493 | Typed write adapters tested in isolation; no externally usable write execution. |
 | COD-494 | Shared approvals, durable idempotency, concurrency/stale-state checks, attribution and uncertain-outcome recovery. Verify before enabling writes. |
@@ -156,9 +169,9 @@ Official documentation establishes feature claims only. COD-495 must record the 
 
 **Sequencing issue:** COD-491 currently says it may offer a “test read”, but COD-492 owns read tools. Keep COD-491 discovery/health only (or a non-business diagnostic) and defer all business reads to COD-492. Do not expose COD-493 mutations before COD-494 approves the shared execution gate. COD-495 should document its test results, not act as a blanket release checklist in this design task.
 
-## Remaining decisions before implementation
+## Remaining decisions before follow-on capabilities or deployment
 
-The overall architecture is approved; implementation details remain open: the CIMD Draft 00/03 mismatch blocks a client-compatibility claim until resolved; review the PostgreSQL adapter and owner-auth handoff; decide whether any named client requires legacy DCR; finalize scope names, token lifetime/key rotation, audit retention, public hostname and high-impact step-up policy. No live endpoint or client compatibility claim is made here. See [tool inventory](mcp-tool-inventory.md) and [security design](mcp-security.md).
+The transport and authorization foundation is implemented, but operational review remains before deployment: the CIMD Draft 00/03 mismatch blocks a client-compatibility claim until resolved; review the PostgreSQL adapter and owner-auth handoff; decide whether any named client requires legacy DCR; finalize signing-key rotation, audit retention, public hostname and high-impact step-up policy. No live endpoint or client compatibility claim is made here. See [tool inventory](mcp-tool-inventory.md) and [security design](mcp-security.md).
 
 ## OAuth references
 

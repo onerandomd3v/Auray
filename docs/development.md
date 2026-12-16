@@ -100,3 +100,6 @@ Use `pnpm --filter @auray/<app> <command>` for focused checks. Admin browser QA 
 ## Engineering workflow
 
 Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use approved short-lived PR branches; `main` is the only permanent branch.
+# MCP foundation
+
+MCP is disabled by default for local development (`MCP_ENABLED=false`). Its optional environment variables are listed in `apps/api/.env.example`. To exercise the OAuth transport locally, use isolated test keys and exact loopback HTTPS origins supported by the development proxy; never copy deployed signing or cookie keys into a developer environment. The MCP server currently registers only `diagnostic_ping`; business scopes do not expose business tools. See [MCP architecture](mcp-architecture.md) for the routes and compatibility limits.

@@ -1,0 +1,86 @@
+import type { Adapter, AdapterPayload } from "oidc-provider";
+import { createHash } from "node:crypto";
+import type { Pool } from "pg";
+
+type StoredRecord = AdapterPayload & { consumed?: number };
+
+function lookupKey(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+/** Durable oidc-provider model adapter. Consume and replay detection are serialized by PostgreSQL. */
+export class PostgresOidcAdapter implements Adapter {
+  constructor(private readonly model: string, private readonly pool: Pool) {}
+
+  async upsert(id: string, payload: AdapterPayload, expiresIn?: number): Promise<void> {
+    const expiry = Number.isFinite(expiresIn) ? new Date(Date.now() + Math.max(0, expiresIn!) * 1000) : null;
+    if (this.model === "ReplayDetection") {
+      const inserted = await this.pool.query(
+        `insert into mcp_oauth_records(model,record_id,payload,grant_id,uid,user_code,expires_at)
+         values($1,$2,$3::jsonb,$4,$5,$6,$7)
+         on conflict(model,record_id) do update set payload=excluded.payload,grant_id=excluded.grant_id,uid=excluded.uid,user_code=excluded.user_code,expires_at=excluded.expires_at,consumed_at=null
+         where mcp_oauth_records.expires_at <= clock_timestamp()
+         returning record_id`,
+        [this.model, lookupKey(id), JSON.stringify(payload), payload.grantId ?? null, typeof payload.uid === "string" ? lookupKey(payload.uid) : null, typeof payload.userCode === "string" ? lookupKey(payload.userCode) : null, expiry],
+      );
+      if (inserted.rowCount !== 1) throw new Error("Replay record already exists.");
+      return;
+    }
+    await this.pool.query(
+      `insert into mcp_oauth_records(model,record_id,payload,grant_id,uid,user_code,expires_at,consumed_at)
+       values($1,$2,$3::jsonb,$4,$5,$6,$7,$8)
+       on conflict(model,record_id) do update set payload=excluded.payload,grant_id=excluded.grant_id,uid=excluded.uid,user_code=excluded.user_code,expires_at=excluded.expires_at,consumed_at=excluded.consumed_at`,
+      [this.model, lookupKey(id), JSON.stringify(payload), payload.grantId ?? null, typeof payload.uid === "string" ? lookupKey(payload.uid) : null, typeof payload.userCode === "string" ? lookupKey(payload.userCode) : null, expiry, typeof payload.consumed === "number" ? payload.consumed : null],
+    );
+  }
+
+  async find(id: string): Promise<StoredRecord | undefined> {
+    const result = await this.pool.query<{ payload: StoredRecord; consumed_at: string | null }>(
+      `select payload,consumed_at from mcp_oauth_records where model=$1 and record_id=$2 and (expires_at is null or expires_at>clock_timestamp())`,
+      [this.model, lookupKey(id)],
+    );
+    const row = result.rows[0];
+    return row ? { ...row.payload, ...(row.consumed_at ? { consumed: Number(row.consumed_at) } : {}) } : undefined;
+  }
+
+  async findByUid(uid: string): Promise<StoredRecord | undefined> {
+    const result = await this.pool.query<{ record_id: string; payload: StoredRecord; consumed_at: string | null }>(
+      `select record_id,payload,consumed_at from mcp_oauth_records where model=$1 and uid=$2 and (expires_at is null or expires_at>clock_timestamp()) limit 1`,
+      [this.model, lookupKey(uid)],
+    );
+    const row = result.rows[0];
+    return row ? { ...row.payload, ...(row.consumed_at ? { consumed: Number(row.consumed_at) } : {}) } : undefined;
+  }
+
+  async findByUserCode(userCode: string): Promise<StoredRecord | undefined> {
+    const result = await this.pool.query<{ payload: StoredRecord; consumed_at: string | null }>(
+      `select payload,consumed_at from mcp_oauth_records where model=$1 and user_code=$2 and (expires_at is null or expires_at>clock_timestamp()) limit 1`,
+      [this.model, lookupKey(userCode)],
+    );
+    const row = result.rows[0];
+    return row ? { ...row.payload, ...(row.consumed_at ? { consumed: Number(row.consumed_at) } : {}) } : undefined;
+  }
+
+  async consume(id: string): Promise<void> {
+    const result = await this.pool.query(
+      `update mcp_oauth_records set consumed_at=extract(epoch from clock_timestamp())::bigint,
+       payload=jsonb_set(payload,'{consumed}',to_jsonb(extract(epoch from clock_timestamp())::bigint),true)
+       where model=$1 and record_id=$2 and consumed_at is null and (expires_at is null or expires_at>clock_timestamp()) returning record_id`,
+      [this.model, lookupKey(id)],
+    );
+    if (result.rowCount !== 1) throw new Error("OAuth record is expired or already consumed.");
+  }
+
+  async destroy(id: string): Promise<void> {
+    await this.pool.query("delete from mcp_oauth_records where model=$1 and record_id=$2", [this.model, lookupKey(id)]);
+  }
+
+  async revokeByGrantId(grantId: string): Promise<void> {
+    await this.pool.query("delete from mcp_oauth_records where grant_id=$1", [grantId]);
+  }
+
+  async cleanupExpired(): Promise<number> {
+    const result = await this.pool.query("delete from mcp_oauth_records where expires_at is not null and expires_at<=clock_timestamp()");
+    return result.rowCount ?? 0;
+  }
+}

@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, LayoutDashboard, Menu, Package, RotateCcw, Settings, ShoppingBag, Tags, Truck, UserRound, X, type LucideIcon } from "lucide-react";
+import { FileText, KeyRound, LayoutDashboard, Menu, Package, RotateCcw, Settings, ShoppingBag, Tags, Truck, UserRound, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "./button";
@@ -20,6 +20,7 @@ const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
   { label: "Refunds", href: "/refunds", icon: RotateCcw },
   { label: "Policies", href: "/policies", icon: FileText },
   { label: "Settings", href: "/settings", icon: Settings },
+  { label: "MCP", href: "/mcp", icon: KeyRound },
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {

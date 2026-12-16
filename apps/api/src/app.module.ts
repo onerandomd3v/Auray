@@ -14,9 +14,10 @@ import { NotificationsService } from "./notifications/notifications.service.js";
 import { SettingsModule } from "./settings/settings.module.js";
 import { CustomersModule } from "./customers/customers.module.js";
 import { AnalyticsModule } from "./analytics/analytics.module.js";
+import { McpModule } from "./mcp/mcp.module.js";
 
 @Module({
-  imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule, SettingsModule, CustomersModule, AnalyticsModule],
+  imports: [DatabaseModule, AdminAuthModule, CatalogueModule, InventoryModule, PoliciesModule, CommerceModule, ProvidersModule, SettingsModule, CustomersModule, AnalyticsModule, McpModule],
   controllers: [AppController, NotificationsController],
   providers: [NotificationsService, { provide: APP_GUARD, useClass: AdminNamespaceGuard }],
 })

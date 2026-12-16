@@ -3,6 +3,7 @@ import { parseTotpEncryptionKeyring } from "./admin-auth/totp-keyring.js";
 export interface RuntimeConfig {
   port: number;
   databaseUrl?: string;
+  mcpEnabled: boolean;
 }
 
 function validKeyring(value: string | undefined): boolean {
@@ -93,5 +94,40 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
       );
     }
   }
-  return databaseUrl ? { port, databaseUrl } : { port };
+  if (env.MCP_ENABLED !== undefined && env.MCP_ENABLED !== "true" && env.MCP_ENABLED !== "false")
+    throw new Error("MCP_ENABLED must be exactly true or false.");
+  const mcpEnabled = env.MCP_ENABLED === "true";
+  if (mcpEnabled) {
+    const exactMcpUri = (key: "MCP_RESOURCE_URI" | "MCP_OAUTH_ISSUER"): URL => {
+      try {
+        const uri = new URL(env[key] ?? "");
+        if (uri.href !== env[key] || uri.protocol !== "https:" || uri.username || uri.password || uri.search || uri.hash || uri.pathname === "/" || uri.pathname.endsWith("/")) throw new Error();
+        return uri;
+      } catch {
+        throw new Error(`${key} must be an exact HTTPS URI with a path.`);
+      }
+    };
+    exactMcpUri("MCP_RESOURCE_URI");
+    exactMcpUri("MCP_OAUTH_ISSUER");
+    if (!databaseUrl) throw new Error("DATABASE_URL is required when MCP_ENABLED=true.");
+    const cookieKeys = (env.MCP_COOKIE_KEYS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+    if (cookieKeys.length < 1 || cookieKeys.length > 2 || cookieKeys.some((key) => {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return true;
+      const decoded = Buffer.from(key, "base64url");
+      return decoded.length !== 32 || decoded.toString("base64url") !== key;
+    })) throw new Error("MCP_COOKIE_KEYS must contain one current and at most one previous 32-byte base64url key.");
+    try {
+      const parsed = JSON.parse(env.MCP_OAUTH_JWKS ?? "") as { keys?: Array<Record<string, unknown>> };
+      if (!Array.isArray(parsed.keys) || parsed.keys.length < 1 || parsed.keys.length > 3 || new Set(parsed.keys.map((key) => key.kid)).size !== parsed.keys.length || parsed.keys.some((key) => typeof key.kid !== "string" || (key.kty === "RSA" ? typeof key.d !== "string" || typeof key.n !== "string" || typeof key.e !== "string" : key.kty === "EC" ? typeof key.d !== "string" || typeof key.x !== "string" || typeof key.y !== "string" : key.kty === "OKP" ? typeof key.d !== "string" || typeof key.x !== "string" : true))) throw new Error();
+    } catch {
+      throw new Error("MCP_OAUTH_JWKS must contain one to three unique private signing JWKs.");
+    }
+    try {
+      const origin = new URL(env.ADMIN_AUTH_ORIGIN ?? "");
+      if (origin.protocol !== "https:" || origin.origin !== env.ADMIN_AUTH_ORIGIN || origin.username || origin.password || origin.search || origin.hash) throw new Error();
+    } catch {
+      throw new Error("ADMIN_AUTH_ORIGIN must be an exact HTTPS origin when MCP_ENABLED=true.");
+    }
+  }
+  return { port, ...(databaseUrl ? { databaseUrl } : {}), mcpEnabled };
 }

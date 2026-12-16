@@ -1,0 +1,356 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
+import test from "node:test";
+import { generateKeyPairSync } from "node:crypto";
+import type { Pool } from "pg";
+import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
+import type { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
+import { McpService, type McpHttpApp } from "../src/mcp/mcp.service.js";
+import { validateEnvironment } from "../src/runtime-config.js";
+import { hasDiagnosticScope, parseMcpScopeString, parseMcpScopes } from "../src/mcp/mcp-scopes.js";
+import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
+import { matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "../src/mcp/mcp-request-headers.js";
+
+test("MCP request headers match the JSON-RPC method, protocol version and named capability", () => {
+  const baseHeaders = {
+    "mcp-protocol-version": "2026-07-28",
+    "mcp-method": "tools/call",
+    "mcp-name": "diagnostic_ping",
+  };
+  const request = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "diagnostic_ping", _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
+  };
+  assert.equal(matchesMcpRequestHeaders(baseHeaders, request), true);
+  assert.equal(matchesMcpRequestHeaders({ ...baseHeaders, "mcp-name": "other_tool" }, request), false);
+  assert.equal(matchesMcpRequestHeaders({ ...baseHeaders, "mcp-method": "resources/read" }, request), false);
+  assert.equal(matchesMcpRequestHeaders({ ...baseHeaders, "mcp-protocol-version": "2025-11-25" }, request), false);
+  assert.deepEqual(mcpHeaderMismatchResponse(request), {
+    jsonrpc: "2.0", id: 1,
+    error: { code: -32020, message: "MCP request headers do not match the JSON-RPC message." },
+  });
+});
+
+test("MCP request name headers decode the protocol base64 sentinel and are omitted for unnamed methods", () => {
+  const version = "2026-07-28";
+  const toolsList = { jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": version } } };
+  assert.equal(matchesMcpRequestHeaders({ "mcp-protocol-version": version, "mcp-method": "tools/list" }, toolsList), true);
+  assert.equal(matchesMcpRequestHeaders({ "mcp-protocol-version": version, "mcp-method": "tools/list", "mcp-name": "unexpected" }, toolsList), false);
+
+  const unicodeName = "café";
+  const namedRequest = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: unicodeName, _meta: { "io.modelcontextprotocol/protocolVersion": version } } };
+  const encodedName = `=?base64?${Buffer.from(unicodeName).toString("base64")}?=`;
+  assert.equal(matchesMcpRequestHeaders({ "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": encodedName }, namedRequest), true);
+});
+
+test("MCP scopes accept only unique members of the fixed allowlist", () => {
+  assert.deepEqual(parseMcpScopes(["mcp:diagnostic"]), ["mcp:diagnostic"]);
+  assert.equal(hasDiagnosticScope(["analytics:read"]), false);
+  assert.equal(hasDiagnosticScope(["mcp:diagnostic"]), true);
+  assert.deepEqual(parseMcpScopes(["analytics:read", "orders:read"]), ["analytics:read", "orders:read"]);
+  assert.deepEqual(parseMcpScopeString("analytics:read  orders:read"), ["analytics:read", "orders:read"]);
+  assert.equal(parseMcpScopes(["analytics:read", "unknown:write"]), null);
+  assert.equal(parseMcpScopes(["analytics:read", "analytics:read"]), null);
+  assert.deepEqual(parseMcpScopeString(""), []);
+});
+
+test("OAuth consume is a single-use, expiry-checked database compare-and-set", async () => {
+  const statements: string[] = [];
+  const pool = {
+    query: async (sql: string) => { statements.push(sql); return { rowCount: 1, rows: [] }; },
+  } as unknown as Pool;
+  const adapter = new PostgresOidcAdapter("AuthorizationCode", pool);
+  await adapter.consume("code-id");
+  assert.match(statements[0]!, /consumed_at is null/);
+  assert.match(statements[0]!, /expires_at>clock_timestamp\(\)/);
+  assert.match(statements[0]!, /returning record_id/);
+});
+
+test("OAuth consume rejects replay when the database compare-and-set updates no row", async () => {
+  const pool = {
+    query: async () => ({ rowCount: 0, rows: [] }),
+  } as unknown as Pool;
+  const adapter = new PostgresOidcAdapter("AuthorizationCode", pool);
+  await assert.rejects(adapter.consume("used-code"), /expired or already consumed/);
+});
+
+test("OAuth replay-detection records insert once unless the prior record expired", async () => {
+  const statements: string[] = [];
+  const pool = {
+    query: async (sql: string) => { statements.push(sql); return { rowCount: 0, rows: [] }; },
+  } as unknown as Pool;
+  const adapter = new PostgresOidcAdapter("ReplayDetection", pool);
+  await assert.rejects(adapter.upsert("jti", {}, 30), /already exists/);
+  assert.match(statements[0]!, /where mcp_oauth_records\.expires_at <= clock_timestamp\(\)/);
+});
+
+test("OAuth adapter stores only a one-way key for token record IDs", async () => {
+  let params: unknown[] = [];
+  const pool = {
+    query: async (_sql: string, values: unknown[]) => { params = values; return { rowCount: 1, rows: [] }; },
+  } as unknown as Pool;
+  const adapter = new PostgresOidcAdapter("AccessToken", pool);
+  const bearer = "opaque-bearer-token-never-store-this-value";
+  await adapter.upsert(bearer, { clientId: "client-1" }, 300);
+  assert.notEqual(params[1], bearer);
+  assert.match(String(params[1]), /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(params).includes(bearer), false);
+});
+
+test("OAuth adapter deletes records using the same one-way lookup key", async () => {
+  let params: unknown[] = [];
+  const pool = {
+    query: async (_sql: string, values: unknown[]) => { params = values; return { rowCount: 1, rows: [] }; },
+  } as unknown as Pool;
+  const adapter = new PostgresOidcAdapter("Client", pool);
+  await adapter.destroy("https://agent.example.test/mcp");
+  assert.equal(params[0], "Client");
+  assert.notEqual(params[1], "https://agent.example.test/mcp");
+  assert.match(String(params[1]), /^[a-f0-9]{64}$/);
+});
+
+test("OAuth provider publishes path-aware authorization-server metadata and accepts owner-managed client registration", async (context) => {
+  const variables = ["MCP_ENABLED", "MCP_RESOURCE_URI", "MCP_OAUTH_ISSUER", "MCP_OAUTH_JWKS", "MCP_COOKIE_KEYS", "ADMIN_AUTH_ORIGIN"] as const;
+  const previous = Object.fromEntries(variables.map((key) => [key, process.env[key]]));
+  context.after(() => { for (const key of variables) { const value = previous[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const signingJwk = { ...(privateKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "test-signing-key", alg: "RS256", use: "sig" };
+  process.env.MCP_ENABLED = "false";
+  process.env.MCP_RESOURCE_URI = "https://api.example.test/mcp";
+  process.env.MCP_OAUTH_ISSUER = "https://api.example.test/oauth";
+  process.env.MCP_OAUTH_JWKS = JSON.stringify({ keys: [signingJwk] });
+  process.env.MCP_COOKIE_KEYS = Buffer.alloc(32, 7).toString("base64url");
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  const oidcClients = new Map<string, Record<string, unknown>>();
+  const persistence = {
+    hasDatabase: () => true,
+    oidcAdapter: (model: string) => model === "Client" ? {
+      upsert: async (id: string, payload: Record<string, unknown>) => { oidcClients.set(id, payload); },
+      find: async (id: string) => oidcClients.get(id),
+    } : {},
+    insertClient: async () => "00000000-0000-4000-8000-000000000001",
+    audit: async () => undefined,
+  } as unknown as McpPersistenceService;
+  const service = new McpService(persistence, { authenticate: async () => ({ adminId: "owner-id" }) } as unknown as AdminAuthService);
+  const getHandlers = new Map<string, (request: never, response: never) => void>();
+  const app = {
+    get: (path: string, handler: (request: never, response: never) => void) => { getHandlers.set(path, handler); },
+    use: () => undefined,
+  } as unknown as McpHttpApp;
+  service.mount(app);
+  const metadataHandler = getHandlers.get("/.well-known/oauth-authorization-server/oauth");
+  assert.ok(metadataHandler, "expected RFC 8414 path-aware discovery route");
+  let metadata: Record<string, unknown> | undefined;
+  const response = {
+    setHeader: () => undefined,
+    json: (body: Record<string, unknown>) => { metadata = body; return response; },
+  };
+  metadataHandler(undefined as never, response as never);
+  assert.equal(metadata?.issuer, "https://api.example.test/oauth");
+  assert.equal(metadata?.authorization_endpoint, "https://api.example.test/oauth/auth");
+  assert.equal(metadata?.token_endpoint, "https://api.example.test/oauth/token");
+  assert.deepEqual(metadata?.code_challenge_methods_supported, ["S256"]);
+
+  await service.registerClient({ headers: {} } as never, {
+    clientId: "https://agent.example.test/mcp",
+    name: "Test agent",
+    applicationType: "native",
+    redirectUris: ["http://127.0.0.1:43123/callback"],
+  });
+  const registeredClient = oidcClients.get("https://agent.example.test/mcp");
+  assert.equal(registeredClient?.client_name, "Test agent");
+  assert.deepEqual(registeredClient?.grant_types, ["authorization_code", "refresh_token"]);
+  assert.deepEqual(registeredClient?.response_types, ["code"]);
+});
+
+test("owner consent stores only the selected diagnostic grant and preserves the OAuth resume handoff", async () => {
+  const futureExpiry = Math.floor(Date.now() / 1000) + 300;
+  const savedGrants: unknown[] = [];
+  const auditEvents: unknown[] = [];
+  const interaction = {
+    uid: "interaction_uid_1234",
+    exp: futureExpiry,
+    params: {
+      client_id: "https://agent.example.test/mcp",
+      redirect_uri: "http://127.0.0.1:43123/callback",
+      code_challenge_method: "S256",
+      scope: "mcp:diagnostic analytics:read",
+    },
+    prompt: { name: "consent" },
+    session: null,
+    grantId: undefined,
+    returnTo: "https://api.example.test/oauth/resume?uid=interaction_uid_1234",
+    save: async () => interaction.uid,
+  };
+  class Grant {
+    resources: Record<string, string> = {};
+    rejected: { resources: Record<string, string> } = { resources: {} };
+    constructor(input: Record<string, unknown>) { void input; }
+    getResourceScope(resource: string) { return this.resources[resource] ?? ""; }
+    getRejectedResourceScope(resource: string) { return this.rejected.resources[resource] ?? ""; }
+    rejectResourceScope(resource: string, scopes: string[]) { this.rejected.resources[resource] = scopes.join(" "); }
+    async save() { savedGrants.push({ resources: { ...this.resources }, rejected: { resources: { ...this.rejected.resources } } }); return "provider-grant-id"; }
+    static async find() { return undefined; }
+  }
+  const service = Object.create(McpService.prototype) as McpService;
+  Object.assign(service, {
+    deploymentEnabled: true,
+    resource: new URL("https://api.example.test/mcp"),
+    issuer: new URL("https://api.example.test/oauth"),
+    adminAuth: {
+      authenticate: async () => ({ adminId: "owner-id" }),
+      verifyFreshOwner: async () => true,
+    },
+    persistence: {
+      ownerAccessEnabled: async () => true,
+      registeredRedirects: async () => ({ redirect_uris: [interaction.params.redirect_uri], revoked_at: null }),
+      clientForConsent: async () => ({ client_name: "Test agent", revoked_at: null }),
+      activeClientRecord: async () => "00000000-0000-4000-8000-000000000001",
+      saveGrant: async (...args: unknown[]) => { savedGrants.push(args); },
+      audit: async (...args: unknown[]) => { auditEvents.push(args); },
+    },
+    provider: {
+      Interaction: { find: async () => interaction },
+      Grant,
+    },
+  });
+
+  const request = { headers: {} } as never;
+  const approved = await service.completeInteraction(request, {
+    uid: interaction.uid,
+    approve: true,
+    scopes: ["mcp:diagnostic"],
+    password: "fresh-owner-password",
+    code: "123456",
+  });
+  assert.deepEqual(approved, { data: { redirectTo: interaction.returnTo, approved: true } });
+  const result = interaction.result as { login: { accountId: string; authTime: number; acr: string; amr: string[] }; consent: { grantId: string } };
+  assert.equal(result.login.accountId, "1");
+  assert.equal(typeof result.login.authTime, "number");
+  assert.equal(result.login.acr, "urn:auray:owner-mfa");
+  assert.deepEqual(result.login.amr, ["pwd", "otp"]);
+  assert.equal(result.consent.grantId, "provider-grant-id");
+  assert.deepEqual(savedGrants[0], {
+    resources: { "https://api.example.test/mcp": "mcp:diagnostic" },
+    rejected: { resources: { "https://api.example.test/mcp": "analytics:read" } },
+  });
+  assert.equal(auditEvents.length, 1);
+  await assert.rejects(service.completeInteraction(request, {
+    uid: interaction.uid,
+    approve: true,
+    scopes: ["analytics:read"],
+    password: "fresh-owner-password",
+    code: "123456",
+  }));
+});
+
+test("MCP transport passes bounded JSON to the SDK only after the live grant and diagnostic scope checks", async (context) => {
+  const previousJwks = process.env.MCP_OAUTH_JWKS;
+  const previousCookieKeys = process.env.MCP_COOKIE_KEYS;
+  process.env.MCP_OAUTH_JWKS = "test-key-material";
+  process.env.MCP_COOKIE_KEYS = "test-cookie-key";
+  context.after(() => {
+    if (previousJwks === undefined) delete process.env.MCP_OAUTH_JWKS; else process.env.MCP_OAUTH_JWKS = previousJwks;
+    if (previousCookieKeys === undefined) delete process.env.MCP_COOKIE_KEYS; else process.env.MCP_COOKIE_KEYS = previousCookieKeys;
+  });
+  const resource = new URL("https://api.example.test/mcp");
+  const body = {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "tools/call",
+    params: { name: "diagnostic_ping", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
+  };
+  const makeRequest = () => Object.assign(Readable.from([JSON.stringify(body)]), {
+    method: "POST", url: "/mcp", originalUrl: "/mcp",
+    headers: {
+      host: resource.host, authorization: `Bearer ${"a".repeat(40)}`,
+      "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "diagnostic_ping",
+      "content-type": "application/json", accept: "application/json, text/event-stream",
+    },
+    setTimeout: () => undefined,
+  });
+  class Response extends EventEmitter {
+    headersSent = false;
+    destroyed = false;
+    statusCode = 200;
+    headers = new Map<string, string>();
+    payload: unknown;
+    setHeader(name: string, value: string) { this.headers.set(name.toLowerCase(), value); return this; }
+    status(code: number) { this.statusCode = code; return this; }
+    json(value: unknown) { this.payload = value; this.headersSent = true; this.emit("finish"); return this; }
+    end() { this.headersSent = true; this.emit("finish"); return this; }
+  }
+  const response = new Response();
+  const service = Object.create(McpService.prototype) as McpService;
+  let sdkBody: unknown;
+  const grant: { access_enabled: boolean; scopes: string[] } = { access_enabled: true, scopes: ["mcp:diagnostic"] };
+  Object.assign(service, {
+    deploymentEnabled: true,
+    resource,
+    activeRequests: 0,
+    requestBuckets: new Map(),
+    persistence: {
+      hasDatabase: () => true,
+      authorizeGrant: async () => grant,
+      markGrantUsed: async () => undefined,
+    },
+    provider: {
+      AccessToken: { find: async () => ({
+        isExpired: false,
+        aud: resource.href,
+        grantId: "grant-id",
+        clientId: "client-id",
+        scope: "mcp:diagnostic",
+      }) },
+    },
+    handler: async (_request: unknown, handlerResponse: Response, parsedBody: unknown) => {
+      sdkBody = parsedBody;
+      handlerResponse.status(200).json({ accepted: true });
+    },
+  });
+
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, response as never);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(sdkBody, body);
+  assert.deepEqual(response.payload, { accepted: true });
+
+  grant.access_enabled = false;
+  const disabledResponse = new Response();
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, disabledResponse as never);
+  assert.equal(disabledResponse.statusCode, 403);
+  assert.equal((disabledResponse.payload as { error: { code: string } }).error.code, "MCP_ACCESS_DISABLED");
+
+  grant.access_enabled = true;
+  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: "https://other.example.test/mcp", grantId: "grant-id", clientId: "client-id", scope: "mcp:diagnostic" }) } } });
+  const wrongAudienceResponse = new Response();
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, wrongAudienceResponse as never);
+  assert.equal(wrongAudienceResponse.statusCode, 401);
+  assert.equal((wrongAudienceResponse.payload as { error: { code: string } }).error.code, "TOKEN_INVALID");
+
+  const insufficientResponse = new Response();
+  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: resource.href, grantId: "grant-id", clientId: "client-id", scope: "analytics:read" }) } } });
+  grant.scopes = ["analytics:read"];
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, insufficientResponse as never);
+  assert.equal(insufficientResponse.statusCode, 403);
+  assert.equal((insufficientResponse.payload as { error: { code: string } }).error.code, "SCOPE_INSUFFICIENT");
+});
+
+test("MCP runtime requires exact HTTPS resource and issuer URIs plus key material", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const signingJwk = { ...(privateKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "runtime-test-key" };
+  const env = {
+    MCP_ENABLED: "true",
+    DATABASE_URL: "postgresql://auray:secret@db.example.test/auray",
+    MCP_RESOURCE_URI: "https://api.example.test/mcp",
+    MCP_OAUTH_ISSUER: "https://api.example.test/oauth",
+    MCP_OAUTH_JWKS: JSON.stringify({ keys: [signingJwk] }),
+    MCP_COOKIE_KEYS: Buffer.alloc(32, 9).toString("base64url"),
+    ADMIN_AUTH_ORIGIN: "https://admin.example.test",
+  } as NodeJS.ProcessEnv;
+  assert.equal(validateEnvironment(env).mcpEnabled, true);
+  assert.throws(() => validateEnvironment({ ...env, MCP_RESOURCE_URI: "https://api.example.test/mcp/" }), /MCP_RESOURCE_URI/);
+  assert.throws(() => validateEnvironment({ ...env, MCP_ENABLED: "yes" }), /MCP_ENABLED/);
+});

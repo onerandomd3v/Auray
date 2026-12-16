@@ -24,7 +24,7 @@ async function responseData<T>(response: Response): Promise<T> {
   return payload as T;
 }
 
-export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boolean }) {
+export function AdminSignIn({ resumeRecovery = false, returnTo = "/" }: { resumeRecovery?: boolean; returnTo?: string }) {
   const [step, setStep] = useState<AuthStep>(resumeRecovery ? "recover-enroll" : "password");
   const [challenge, setChallenge] = useState<Challenge | null>(null);
   const [enrollment, setEnrollment] = useState<RecoveryEnrollment | null>(null);
@@ -113,7 +113,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
       const result = await adminFetch<{ recoveryCodes?: string[] }>("/api/admin/auth/mfa/verify", { method: "POST", body: JSON.stringify({ code: proof }) });
       clearCompletedEnrollment();
       if (result.recoveryCodes?.length) { setRecoveryCodes(result.recoveryCodes); setStep("codes"); }
-      else window.location.replace("/");
+      else window.location.replace(returnTo);
     } catch (reason) {
       if (isChallengeFailure(reason)) restartSignIn("This authenticator challenge expired or could not be verified. Sign in again to get a fresh challenge.");
       else setError(reason instanceof Error ? reason.message : "The authenticator code could not be verified.");
@@ -188,7 +188,7 @@ export function AdminSignIn({ resumeRecovery = false }: { resumeRecovery?: boole
     };
   }, [enrollmentExpiresAt]);
 
-  function finishAndContinue() { window.location.replace("/"); }
+  function finishAndContinue() { window.location.replace(returnTo); }
 
   const title = step === "password" ? "Owner sign in" : step === "verify" ? challenge?.nextStep === "enroll" ? "Set up your authenticator" : "Verify your sign in" : step === "recovery" ? "Recover your authenticator" : step === "recover-enroll" ? "Set up a new authenticator" : "Save your recovery codes";
 

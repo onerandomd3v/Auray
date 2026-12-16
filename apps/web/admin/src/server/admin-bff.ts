@@ -33,6 +33,9 @@ const allowedRoutes = [
   /^\/v1\/admin\/customers\/correction-targets$/i,
   /^\/v1\/admin\/customers\/[0-9a-f-]{36}$/i,
   /^\/v1\/admin\/analytics\/(?:overview|trends|products|inventory|recent-orders)$/i,
+  /^\/v1\/admin\/mcp\/(?:state|integrations|activity|access)$/i,
+  /^\/v1\/admin\/mcp\/interactions\/[A-Za-z0-9_-]{12,128}$/,
+  /^\/v1\/admin\/mcp\/integrations\/[0-9a-f-]{36}(?:\/scopes)?$/i,
   /^\/v1\/admin\/orders\/[A-Za-z0-9-]{1,40}\/customer-association\/correction$/i,
   /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i,
   /^\/v1\/admin\/refunds\/review$/i,
@@ -74,6 +77,8 @@ export function isAllowedAdminApiPath(path: string): boolean {
         ? new Set(pathname.endsWith("/trends") ? ["period", "from", "to", "grain"] : pathname.endsWith("/products") ? ["period", "from", "to", "sort", "limit"] : ["period", "from", "to"])
       : /^\/v1\/admin\/analytics\/(?:inventory|recent-orders)$/.test(pathname)
         ? new Set(["limit"])
+      : pathname.startsWith("/v1/admin/mcp/")
+        ? new Set<string>()
       : pathname === "/v1/admin/refunds/review" || /^\/v1\/admin\/refunds\/review\/[0-9a-f-]{36}\/history$/i.test(pathname)
         ? new Set(["cursor"])
       : new Set<string>();
