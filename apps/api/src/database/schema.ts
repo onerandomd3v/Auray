@@ -54,7 +54,7 @@ export const productCategories = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (table) => [index("product_categories_parent_active_idx").on(table.parentId, table.isActive)],
+  (table) => [check("product_categories_revision_positive", sql`${table.revision} > 0`), index("product_categories_parent_active_idx").on(table.parentId, table.isActive)],
 );
 
 export const products = pgTable(
@@ -76,6 +76,7 @@ export const products = pgTable(
   (table) => [
     check("products_status_check", sql`${table.status} in ('draft', 'published', 'archived')`),
     check("products_deletion_state_check", sql`${table.deletionState} in ('active', 'deleting')`),
+    check("products_revision_positive", sql`${table.revision} > 0`),
     index("products_category_status_idx").on(table.categoryId, table.status),
   ],
 );
@@ -138,6 +139,7 @@ export const productVariants = pgTable(
   (table) => [
     uniqueIndex("product_variants_product_size_color_uq").on(table.productId, table.size, table.color),
     check("product_variants_price_nonnegative", sql`${table.priceKobo} >= 0`),
+    check("product_variants_revision_positive", sql`${table.revision} > 0`),
     index("product_variants_product_active_idx").on(table.productId, table.isActive),
   ],
 );
@@ -155,6 +157,7 @@ export const variantStock = pgTable(
     check("variant_stock_on_hand_nonnegative", sql`${table.onHand} >= 0`),
     check("variant_stock_reserved_nonnegative", sql`${table.reserved} >= 0`),
     check("variant_stock_reserved_within_on_hand", sql`${table.reserved} <= ${table.onHand}`),
+    check("variant_stock_revision_positive", sql`${table.revision} > 0`),
   ],
 );
 

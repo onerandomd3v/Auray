@@ -233,6 +233,48 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     requestId: "cod493-test-request", scopes: ["inventory:adjust", "inventory:read"],
   };
   const revisionCatalogue = new CatalogueService(db);
+  const createLock = await pool.connect();
+  let concurrentProductCreates: Promise<unknown[]> | undefined;
+  try {
+    await createLock.query("begin");
+    await createLock.query("select id from product_categories where id=$1 for no key update", [revisionIds.subcategory]);
+    concurrentProductCreates = Promise.all([
+      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `cod493-create-a-${revisionFixtureId}`, name: "COD-493 concurrent create A" }),
+      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `cod493-create-b-${revisionFixtureId}`, name: "COD-493 concurrent create B" }),
+    ]);
+    await waitForLockWaiters(pool, 2, "for no key update of c");
+  } finally {
+    await createLock.query("commit");
+    createLock.release();
+  }
+  assert.ok(concurrentProductCreates);
+  const concurrentlyCreatedProducts = await concurrentProductCreates;
+  assert.equal(concurrentlyCreatedProducts.length, 2, "simultaneous valid product creations serialize before the category revision trigger");
+  const categoryRevisionAfterConcurrentCreates = await pool.query<{ revision: number }>("select revision from product_categories where id=$1", [revisionIds.subcategory]);
+  assert.equal(categoryRevisionAfterConcurrentCreates.rows[0]?.revision, 4, "both product assignments advance the same category revision exactly once");
+
+  const moveCategoryA = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-a-${revisionFixtureId}`, name: "COD-493 move category A", parentId: revisionIds.primary });
+  const moveCategoryB = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-b-${revisionFixtureId}`, name: "COD-493 move category B", parentId: revisionIds.primary });
+  const moveProductA = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryA.id, slug: `cod493-move-product-a-${revisionFixtureId}`, name: "COD-493 move product A" });
+  const moveProductB = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryB.id, slug: `cod493-move-product-b-${revisionFixtureId}`, name: "COD-493 move product B" });
+  const categoryRevisionsBeforeMoves = await pool.query<{ id: string; revision: number }>("select id,revision from product_categories where id=any($1::uuid[]) order by id", [[moveCategoryA.id, moveCategoryB.id]]);
+  for (let iteration = 0; iteration < 4; iteration++) {
+    const [moveA, moveB] = await Promise.all([
+      revisionCatalogue.adminProductUpdate(moveProductA.id, { categoryId: moveCategoryB.id }),
+      revisionCatalogue.adminProductUpdate(moveProductB.id, { categoryId: moveCategoryA.id }),
+    ]);
+    assert.equal(moveA.categoryId, moveCategoryB.id);
+    assert.equal(moveB.categoryId, moveCategoryA.id);
+    const [reverseA, reverseB] = await Promise.all([
+      revisionCatalogue.adminProductUpdate(moveProductA.id, { categoryId: moveCategoryA.id }),
+      revisionCatalogue.adminProductUpdate(moveProductB.id, { categoryId: moveCategoryB.id }),
+    ]);
+    assert.equal(reverseA.categoryId, moveCategoryA.id);
+    assert.equal(reverseB.categoryId, moveCategoryB.id);
+  }
+  const categoryRevisionsAfterMoves = await pool.query<{ id: string; revision: number }>("select id,revision from product_categories where id=any($1::uuid[]) order by id", [[moveCategoryA.id, moveCategoryB.id]]);
+  assert.deepEqual(categoryRevisionsAfterMoves.rows.map(({ id, revision }) => [id, revision]), categoryRevisionsBeforeMoves.rows.map(({ id, revision }) => [id, revision + 16]),
+    "opposite-direction product reassignments complete with ordered category locks and preserve one revision increment per assignment");
   await assert.rejects(revisionCatalogue.adjustVariantStock(revisionIds.variant, 4, 1, "rollback hook test", {
     ...revisionActor, transactionHook: async () => { throw new Error("intentional COD-494 hook failure"); },
   }), /intentional COD-494 hook failure/);
@@ -254,7 +296,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await revisionCleanupClient.query("delete from variant_stock where variant_id=$1", [revisionIds.variant]);
     await revisionCleanupClient.query("delete from product_variants where id=$1", [revisionIds.variant]);
     await revisionCleanupClient.query("delete from products where id=$1", [revisionIds.product]);
-    await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.subcategory]);
+  await revisionCleanupClient.query("delete from products where slug like $1", [`cod493-create-%-${revisionFixtureId}`]);
+  await revisionCleanupClient.query("delete from products where slug like $1", [`cod493-move-product-%-${revisionFixtureId}`]);
+  await revisionCleanupClient.query("delete from product_categories where id=any($1::uuid[])", [[moveCategoryA.id, moveCategoryB.id, revisionIds.subcategory]]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.primary]);
     // Audit events are append-only by database invariant, so keep these uniquely
     // identified integration records after removing the catalogue fixture.
@@ -2787,6 +2831,41 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await assert.rejects(fulfilment.updateQuote("TEST-ORDER-1", declinedQuote.id, "accepted", 1), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 409,
     "declined quotes cannot be accepted later");
+  const expectedStateCheckout = (await pool.query<{ id: string }>(
+    "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'priced',$2,2500) returning id",
+    [`cod493-expected-state-${randomUUID()}`, policyId],
+  )).rows[0]!;
+  const expectedStateReference = `C493${randomUUID().replaceAll("-", "").slice(0, 32)}`;
+  const expectedStateOrder = (await pool.query<{ id: string }>(
+    `insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+     values($1,$2,'COD-493 buyer','cod493@example.invalid','+2340000000099','{}'::jsonb,2500,$3,'test policy',now()) returning id`,
+    [expectedStateCheckout.id, expectedStateReference, policyId],
+  )).rows[0]!;
+  const expectedAcceptedQuote = await fulfilment.createQuote(expectedStateReference, { amountKobo: 1000 }, 1);
+  await fulfilment.updateQuote(expectedStateReference, expectedAcceptedQuote.id, "accepted", 1);
+  await fulfilment.recordDeliveryPayment(expectedStateReference, { quoteId: expectedAcceptedQuote.id, status: "paid" }, 1);
+  const expectedDeclinedQuote = await fulfilment.createQuote(expectedStateReference, { amountKobo: 1200 }, 1);
+  await fulfilment.updateQuote(expectedStateReference, expectedDeclinedQuote.id, "declined", 1);
+  const expectedStateRead = await fulfilment.read(expectedStateReference);
+  assert.equal(expectedStateRead.latestDeliveryQuote?.id, expectedDeclinedQuote.id);
+  assert.equal(expectedStateRead.latestDeliveryQuote?.status, "declined");
+  assert.equal(expectedStateRead.latestDeliveryPayment?.quoteId, expectedAcceptedQuote.id,
+    "the read response retains the paid event belonging to the older accepted active quote");
+  const expectedState = {
+    expectedVersion: expectedStateRead.version,
+    expectedQuote: { id: expectedDeclinedQuote.id, status: "declined" as const },
+    expectedPayment: { id: String(expectedStateRead.latestDeliveryPayment!.id), status: "paid" as const },
+  };
+  assert.equal((await fulfilment.updateQuote(expectedStateReference, expectedAcceptedQuote.id, "accepted", 1, expectedState)).status, "accepted",
+    "expected state from read permits an eligible quote mutation when latest quote is declined and prior accepted quote remains active");
+  assert.equal((await fulfilment.recordDeliveryPayment(expectedStateReference, { quoteId: expectedAcceptedQuote.id, status: "paid" }, 1, expectedState)).unchanged, true,
+    "the same read-derived expected state permits an unchanged active payment observation");
+  await fulfilment.recordDeliveryPayment(expectedStateReference, { quoteId: expectedAcceptedQuote.id, status: "refunded" }, 1);
+  await assert.rejects(fulfilment.updateQuote(expectedStateReference, expectedAcceptedQuote.id, "accepted", 1, expectedState),
+    (error: unknown) => hasApiError(error, 409, "DELIVERY_PAYMENT_STATE_CONFLICT"),
+    "a new active payment observation invalidates the expected state even though the latest quote remains declined");
+  await assert.equal((await pool.query<{ id: string }>("select id from orders where id=$1", [expectedStateOrder.id])).rows[0]?.id, expectedStateOrder.id,
+    "the delivery expected-state regression fixture persists in PostgreSQL");
   const replacementQuote = await fulfilment.createQuote("TEST-ORDER-1", { amountKobo: 200000 }, 1);
   await fulfilment.updateQuote("TEST-ORDER-1", replacementQuote.id, "accepted", 1);
   assert.equal((await fulfilment.read("TEST-ORDER-1")).latestDeliveryPayment, null,

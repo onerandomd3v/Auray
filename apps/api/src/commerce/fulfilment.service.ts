@@ -30,6 +30,20 @@ type ExpectedDeliveryState = Readonly<{
   expectedQuote: { id: string; status: DeliveryQuoteStatus } | null;
   expectedPayment: { id: string; status: DeliveryPaymentStatus } | null;
 }>;
+type DeliveryProjection = { quote: Record<string, unknown> | null; activeQuote: { id: string; status: DeliveryQuoteStatus } | null; event: Record<string, unknown> | null };
+
+const deliveryProjectionSql = `with latest_quote as (
+    select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"
+    from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1
+  ), active_quote as (
+    select id,status from delivery_quotes where order_id=$1 and status in ('quoted','accepted') order by quoted_at desc,id desc limit 1
+  ), latest_event as (
+    select dpe.id,dpe.status,dpe.quote_id as "quoteId",dpe.notes,dpe.recorded_by as "recordedBy",dpe.recorded_at as "recordedAt"
+    from delivery_payment_events dpe where dpe.order_id=$1 and (
+      dpe.quote_id=(select id from active_quote)
+      or (dpe.quote_id is null and not exists(select 1 from delivery_quotes q where q.order_id=$1))
+    ) order by dpe.recorded_at desc,dpe.id desc limit 1
+  ) select (select row_to_json(q) from latest_quote q) as quote, (select row_to_json(q) from active_quote q) as "activeQuote", (select row_to_json(e) from latest_event e) as event`;
 
 @Injectable()
 export class FulfilmentService {
@@ -49,12 +63,16 @@ export class FulfilmentService {
   }
   private async assertExpectedDeliveryState(client: PoolClient, order: OrderRow, expected: ExpectedDeliveryState): Promise<void> {
     if (expected.expectedVersion !== order.updatedAt) throw new ConflictException({ code: "ORDER_VERSION_CONFLICT", currentVersion: order.updatedAt });
-    const quote = await client.query<{ id: string; status: DeliveryQuoteStatus }>("select id,status from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1", [order.id]);
-    const currentQuote = quote.rows[0] ?? null;
+    const projection = await this.deliveryProjection(client, order.id);
+    const latestQuote = projection.quote as { id: string; status: DeliveryQuoteStatus } | null;
+    const currentQuote = latestQuote;
     if ((currentQuote?.id ?? null) !== (expected.expectedQuote?.id ?? null) || (currentQuote?.status ?? null) !== (expected.expectedQuote?.status ?? null)) throw new ConflictException({ code: "DELIVERY_QUOTE_STATE_CONFLICT" });
-    const event = await client.query<{ id: string; status: DeliveryPaymentStatus }>(`select id,status from delivery_payment_events where order_id=$1 and ((quote_id=$2::uuid) or ($2::uuid is null and quote_id is null and not exists(select 1 from delivery_quotes where order_id=$1))) order by recorded_at desc,id desc limit 1`, [order.id, currentQuote?.id ?? null]);
-    const currentPayment = event.rows[0] ?? null;
+    const currentPayment = projection.event as { id: string; status: DeliveryPaymentStatus } | null;
     if ((currentPayment?.id ?? null) !== (expected.expectedPayment?.id ?? null) || (currentPayment?.status ?? null) !== (expected.expectedPayment?.status ?? null)) throw new ConflictException({ code: "DELIVERY_PAYMENT_STATE_CONFLICT" });
+  }
+  private async deliveryProjection(queryable: Pick<Pool, "query"> | Pick<PoolClient, "query">, orderId: string): Promise<DeliveryProjection> {
+    const result = await queryable.query<DeliveryProjection>(deliveryProjectionSql, [orderId]);
+    return result.rows[0] ?? { quote: null, activeQuote: null, event: null };
   }
   private async requirePaid(client: PoolClient, order: OrderRow, allowExistingRefund = false): Promise<void> {
     const payment = await client.query<PaymentRow>(`select status from payment_attempts where order_id=$1 and provider='bachs'
@@ -73,18 +91,7 @@ export class FulfilmentService {
     const row = order.rows[0]; if (!row) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
     const [payment, delivery] = await Promise.all([
       options.includeProductPayment === false ? Promise.resolve({ rows: [] as Array<{ status: string }> }) : this.db().query<{ status: string }>(`select status from payment_attempts where order_id=$1 and provider='bachs' order by created_at desc,id desc limit 1`, [row.id]),
-      options.includeDelivery === false ? Promise.resolve({ rows: [] as Array<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }> }) : this.db().query<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }>(`with latest_quote as (
-          select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"
-          from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1
-        ), active_quote as (
-          select id from delivery_quotes where order_id=$1 and status in ('quoted','accepted') order by quoted_at desc,id desc limit 1
-        ), latest_event as (
-          select dpe.id,dpe.status,dpe.quote_id as "quoteId",dpe.notes,dpe.recorded_by as "recordedBy",dpe.recorded_at as "recordedAt"
-          from delivery_payment_events dpe where dpe.order_id=$1 and (
-            dpe.quote_id=(select id from active_quote)
-            or (dpe.quote_id is null and not exists(select 1 from delivery_quotes q where q.order_id=$1))
-          ) order by dpe.recorded_at desc,dpe.id desc limit 1
-        ) select (select row_to_json(q) from latest_quote q) as quote, (select row_to_json(e) from latest_event e) as event`, [row.id]),
+      options.includeDelivery === false ? Promise.resolve({ rows: [] as DeliveryProjection[] }) : this.deliveryProjection(this.db(), row.id).then(projection => ({ rows: [projection] })),
     ]);
     return { orderReference: row.orderReference, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
       productPaymentStatus: options.includeProductPayment === false ? null : payment.rows[0]?.status ?? "created", productTotal: { amountKobo: Number(row.productTotalKobo), currency: "NGN" },
@@ -238,8 +245,8 @@ export class FulfilmentService {
       if (quoteId) {
         const quote = await client.query<{ id: string; status: string }>("select id,status from delivery_quotes where id=$1 and order_id=$2 for share", [quoteId, order.id]);
         if (!quote.rows[0]) throw new UnprocessableEntityException({ code: "DELIVERY_QUOTE_ORDER_MISMATCH" });
-        const activeQuote = await client.query<{ id: string }>("select id from delivery_quotes where order_id=$1 and status in ('quoted','accepted') order by quoted_at desc,id desc limit 1", [order.id]);
-        if (activeQuote.rows[0]?.id !== quoteId) throw new ConflictException({ code: "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT" });
+        const activeQuote = (await this.deliveryProjection(client, order.id)).activeQuote;
+        if (activeQuote?.id !== quoteId) throw new ConflictException({ code: "DELIVERY_PAYMENT_QUOTE_NOT_CURRENT" });
         if (["paid","refunded"].includes(input.status) && quote.rows[0].status !== "accepted") throw new ConflictException({ code: "DELIVERY_QUOTE_NOT_ACCEPTED" });
       }
       const prior = await client.query<{ id: string; status: DeliveryPaymentStatus; quoteId: string | null }>("select id,status,quote_id as \"quoteId\" from delivery_payment_events where order_id=$1 and quote_id is not distinct from $2::uuid order by recorded_at desc,id desc limit 1 for update", [order.id, quoteId]);
