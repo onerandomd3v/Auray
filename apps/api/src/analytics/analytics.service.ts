@@ -21,17 +21,17 @@ export class AnalyticsService {
     @Inject(ProductAnalyticsService) private readonly products: ProductAnalyticsService,
   ) {}
 
-  async getOverview(period: ReportingPeriod, asOf: Date): Promise<OverviewAnalyticsDto> {
+  async getOverview(period: ReportingPeriod, asOf: Date, includeCustomers = true): Promise<OverviewAnalyticsDto> {
     const pool = this.requirePool();
     const client = await pool.connect();
     let released = false;
     try {
       await client.query("begin isolation level repeatable read read only");
-      const [finance, operations, customers] = await Promise.all([
+      const [finance, operations] = await Promise.all([
         this.financial.getOverview(period, client),
         this.operations.getCurrentOperations(asOf, client),
-        this.customers.getPeriodCustomers(customerPeriod(period), client),
       ]);
+      const customers = includeCustomers ? await this.customers.getPeriodCustomers(customerPeriod(period), client) : null;
       await client.query("commit");
       const currentAov = grossAovKobo(finance.current.grossSalesKobo, finance.current.paidOrders);
       const previousAov = grossAovKobo(finance.previous.grossSalesKobo, finance.previous.paidOrders);
@@ -50,7 +50,7 @@ export class AnalyticsService {
             paidOrderCount: finance.current.paidOrders,
           },
         },
-        customers: mapCustomerMetrics(customers),
+        customers: customers ? mapCustomerMetrics(customers) : { state: "not_authorized" },
         operations,
       };
     } catch (error) {
@@ -67,13 +67,13 @@ export class AnalyticsService {
     }
   }
 
-  async getTrends(period: ReportingPeriod, requestedGrain: unknown, asOf: Date): Promise<TrendsAnalyticsDto> {
+  async getTrends(period: ReportingPeriod, requestedGrain: unknown, asOf: Date, includeCustomers = true): Promise<TrendsAnalyticsDto> {
     const grain = resolveTrendGrain(period, requestedGrain);
     const buckets = reportingBuckets(period, grain);
     const customerBuckets = buckets.map(({ label, from, to }) => ({ label, from: from.toISOString(), to: to.toISOString() }));
     const [financialBuckets, customers] = await Promise.all([
       this.financial.getTrends(period, grain),
-      this.customers.getCustomerTrends(customerBuckets),
+      includeCustomers ? this.customers.getCustomerTrends(customerBuckets) : Promise.resolve({ state: "not_authorized" as const }),
     ]);
     return { asOf: asOf.toISOString(), ...periodMetadata(period), grain, buckets: financialBuckets, customers };
   }
@@ -88,8 +88,8 @@ export class AnalyticsService {
     return queryInventoryAnalytics(this.database, { limit, asOf });
   }
 
-  async getRecentOrders(limit: number, asOf: Date): Promise<RecentOrdersAnalyticsDto> {
-    return this.operations.getRecentOrders(limit, asOf);
+  async getRecentOrders(limit: number, asOf: Date, includeCustomerName = true): Promise<RecentOrdersAnalyticsDto> {
+    return this.operations.getRecentOrders(limit, asOf, undefined, includeCustomerName);
   }
 
   private requirePool(): Pool {

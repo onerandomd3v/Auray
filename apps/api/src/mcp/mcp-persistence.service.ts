@@ -5,7 +5,7 @@ import { PostgresOidcAdapter } from "./postgres-oidc-adapter.js";
 
 const MCP_CLIENT_LOCK_NAMESPACE = 5_065_552;
 
-export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
+export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; client_record_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
 export type McpClientRow = {
   id: string; client_id: string; client_name: string; application_type: "web" | "native";
   redirect_uris: string[]; created_at: Date; revoked_at: Date | null;
@@ -70,7 +70,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
 
   async authorizeGrant(grantId: string, clientId: string): Promise<McpGrantAuthorization | undefined> {
     const result = await this.db().query<McpGrantAuthorization>(
-      `select s.access_enabled,c.client_id,g.scopes,g.revoked_at,c.revoked_at as client_revoked_at
+      `select s.access_enabled,c.client_id,c.id as client_record_id,g.scopes,g.revoked_at,c.revoked_at as client_revoked_at
        from mcp_owner_settings s join mcp_grants g on g.provider_grant_id=$1
        join mcp_clients c on c.id=g.client_id
        where s.id=1 and g.revoked_at is null and c.client_id=$2 and c.revoked_at is null`, [grantId, clientId],
@@ -78,8 +78,17 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0];
   }
 
-  async markGrantUsed(grantId: string): Promise<void> {
-    await this.db().query("update mcp_grants set last_used_at=clock_timestamp() where provider_grant_id=$1 and revoked_at is null", [grantId]);
+  async markGrantUsed(grantId: string, clientId: string, expectedScopes: string[]): Promise<boolean> {
+    const result = await this.db().query(
+      `update mcp_grants g set last_used_at=clock_timestamp()
+       from mcp_owner_settings s,mcp_clients c
+       where g.provider_grant_id=$1 and g.client_id=c.id and c.client_id=$2
+         and c.revoked_at is null and g.revoked_at is null and s.id=1 and s.access_enabled=true
+         and g.scopes=$3::text[]
+       returning g.provider_grant_id`,
+      [grantId, clientId, expectedScopes],
+    );
+    return result.rowCount === 1;
   }
 
   async listClients(): Promise<McpClientRow[]> {

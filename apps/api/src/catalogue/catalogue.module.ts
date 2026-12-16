@@ -19,5 +19,6 @@ import { ProductMediaService } from "./product-media.service.js";
     AdminBffGuard,
     { provide: CATALOGUE_OWNER_AUTHORIZER, useExisting: AdminAuthService },
   ],
+  exports: [CatalogueService, ProductMediaService],
 })
 export class CatalogueModule {}

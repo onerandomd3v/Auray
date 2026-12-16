@@ -30,14 +30,14 @@ export type OverviewAnalyticsDto = AnalyticsPeriodDto & Readonly<{
     firstTimeCustomers: AnalyticsMetricDto<number>;
     returningCustomers: AnalyticsMetricDto<number>;
     unlinkedPaidOrders: AnalyticsMetricDto<number>;
-  }>;
+  }> | Readonly<{ state: "not_authorized" }>;
   operations: Readonly<{ asOf: string } & OperationsCounts>;
 }>;
 export type TrendsAnalyticsDto = AnalyticsPeriodDto & Readonly<{
   asOf: string;
   grain: TrendGrain;
   buckets: readonly FinancialTrendBucket[];
-  customers: CustomerTrendResult;
+  customers: CustomerTrendResult | Readonly<{ state: "not_authorized" }>;
 }>;
 export type ProductsAnalyticsDto = AnalyticsPeriodDto & Readonly<{
   asOf: string;

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, NotFoundExc
 import { sql, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { DATABASE, type Database } from "../database/database.module.js";
+import { VARIANT_CURSOR_MAX_LENGTH } from "./catalogue-cursors.js";
 
 type Row = Record<string, unknown>;
 const SAFE_MAX = Number.MAX_SAFE_INTEGER;
@@ -191,6 +192,14 @@ export class CatalogueService {
     catch(e) { return this.mapWriteError(e); }
   }
   async adminCategories(): Promise<Row[]> { return this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories order by sort_order,slug`); }
+  async adminCategoriesPage(limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException({ code: "CATALOGUE_PAGE_INVALID" });
+    const after = decodeCategoryCursor(cursor);
+    const rows = await this.rows(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive"
+      from product_categories where ($1::integer is null or (sort_order,slug)>($1,$2)) order by sort_order,slug limit $3`, [after?.sortOrder ?? null, after?.slug ?? null, limit + 1]);
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ sortOrder: last.sortOrder, slug: last.slug })).toString("base64url") : null };
+  }
   async adminSubcategories(parentId: string): Promise<Row[]> {
     requireUuid(parentId);
     const parent = (await this.rows(`select id,parent_id as "parentId" from product_categories where id=$1`, [parentId]))[0];
@@ -198,6 +207,18 @@ export class CatalogueService {
     return this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",count(p.id)::int as "productCount"
       from product_categories c left join products p on p.category_id=c.id where c.parent_id=$1
       group by c.id order by c.sort_order,c.slug`, [parentId]);
+  }
+  async adminSubcategoriesPage(parentId: string, limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
+    requireUuid(parentId);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException({ code: "CATALOGUE_PAGE_INVALID" });
+    const parent = (await this.rows(`select id from product_categories where id=$1`, [parentId]))[0];
+    if (!parent) throw new NotFoundException();
+    const after = decodeCategoryCursor(cursor, parentId);
+    const rows = await this.rows(`select c.id,c.name,c.slug,c.description,c.parent_id as "parentId",c.sort_order as "sortOrder",c.is_active as "isActive",count(p.id)::int as "productCount"
+      from product_categories c left join products p on p.category_id=c.id where c.parent_id=$1 and ($2::integer is null or (c.sort_order,c.slug)>($2,$3))
+      group by c.id having true order by c.sort_order,c.slug limit $4`, [parentId, after?.sortOrder ?? null, after?.slug ?? null, limit + 1]);
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ parentId, sortOrder: last.sortOrder, slug: last.slug })).toString("base64url") : null };
   }
   async adminCategory(id: string): Promise<Row> { requireUuid(id); const x=await this.one(`select id,name,slug,description,parent_id as "parentId",sort_order as "sortOrder",is_active as "isActive" from product_categories where id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
   async adminCategoryUpdate(id: string,b: Row): Promise<Row> {
@@ -319,6 +340,15 @@ export class CatalogueService {
   async adminProductUpdate(id:string,b:Row):Promise<Row> { requireUuid(id); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const fields:string[]=[]; const values:unknown[]=[id]; const put=(column:string,value:unknown)=>{values.push(value);fields.push(`${column}=$${values.length}`);}; if(b.categoryId!==undefined) { const requestedCategoryId=requireUuid(b.categoryId).toLowerCase(); const currentCategoryId=String(c.categoryId).toLowerCase(); put("category_id",requestedCategoryId===currentCategoryId?c.categoryId:await this.requireSubcategory(tx,requestedCategoryId)); } if(b.slug!==undefined) put("slug",requiredSlug(b.slug,180)); if(b.name!==undefined) put("name",requiredText(b.name,240)); if(b.description!==undefined) put("description",optionalText(b.description)); if(fields.length) { await this.execute(tx,`update products set ${fields.join(",")},updated_at=now() where id=$1`,values); return (await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1`,[id]))[0]!; } return c; }); } catch(e) { return this.mapWriteError(e); } }
   async adminProductStatus(id:string,status:string):Promise<Row> { requireUuid(id); if(typeof status!=="string"||!["draft","published","archived"].includes(status)) throw new BadRequestException(); try { return await this.db().transaction(async(tx)=>{const c=(await this.execute(tx,`select id,category_id as "categoryId",slug,name,description,status,deletion_state as "deletionState",published_at as "publishedAt",archived_at as "archivedAt" from products where id=$1 for update`,[id]))[0]; if(!c) throw new NotFoundException(); if(c.deletionState !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const prev=String(c.status); if(prev===status) return c; const allowed=(prev==="draft"&&status==="published")||(prev==="published"&&status==="archived")||(prev==="archived"&&status==="draft"); if(!allowed) throw new ConflictException(); if(status==="published") await this.requireSubcategory(tx,c.categoryId); const x=(await this.execute(tx,`update products set status=$2,published_at=case when $2='published' then now() else published_at end,archived_at=case when $2='archived' then now() else null end,updated_at=now() where id=$1 returning id,category_id as "categoryId",slug,name,description,status,published_at as "publishedAt",archived_at as "archivedAt"`,[id,status]))[0]; if(!x) throw new ConflictException(); return x; }); } catch(e) { return this.mapWriteError(e); } }
   async adminVariants(productId:string):Promise<Row[]> { await this.adminProduct(productId); return this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 order by v.sku`,[productId]); }
+  async adminVariantsPage(productId: string, limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
+    await this.adminProduct(productId);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException({ code: "CATALOGUE_VARIANT_PAGE_INVALID" });
+    const after = decodeVariantCursor(cursor, productId);
+    const rows = await this.rows(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand"
+      from product_variants v left join variant_stock s on s.variant_id=v.id where v.product_id=$1 and ($2::text is null or v.sku>$2) order by v.sku limit $3`, [productId, after?.sku ?? null, limit + 1]);
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ productId, sku: last.sku })).toString("base64url") : null };
+  }
   async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return x; }
   async adminVariantCreate(productId:string,b:Row):Promise<Row> { requireUuid(productId); const price=money(b.priceKobo); try { return await this.db().transaction(async(tx)=>{const p=(await this.execute(tx,"select id,deletion_state from products where id=$1 for update",[productId]))[0]; if(!p) throw new NotFoundException(); if(p.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive"`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); return {...v,onHand:0}; }); } catch(e){return this.mapVariantWriteError(e);} }
   async adminVariantUpdate(id:string,b:Row):Promise<Row> {
@@ -381,6 +411,30 @@ function bindSql(text:string,values:unknown[]):SQL {
   }
   result.append(sql.raw(text.slice(previous)));
   return result;
+}
+
+function decodeCategoryCursor(value: string | undefined, parentId?: string): { sortOrder: number; slug: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "CATALOGUE_CURSOR_INVALID" });
+  try {
+    const raw = Buffer.from(value, "base64url");
+    if (raw.toString("base64url") !== value) throw new Error();
+    const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    const expectedKeys = parentId === undefined ? "slug,sortOrder" : "parentId,slug,sortOrder";
+    if (Object.keys(parsed).sort().join(",") !== expectedKeys || (parentId !== undefined && parsed.parentId !== parentId) || !Number.isInteger(parsed.sortOrder) || Number(parsed.sortOrder) < -2_147_483_648 || Number(parsed.sortOrder) > 2_147_483_647 || typeof parsed.slug !== "string" || !isSlug(parsed.slug, 160)) throw new Error();
+    return { sortOrder: parsed.sortOrder as number, slug: parsed.slug };
+  } catch { throw new BadRequestException({ code: "CATALOGUE_CURSOR_INVALID" }); }
+}
+
+function decodeVariantCursor(value: string | undefined, productId: string): { sku: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || value.length > VARIANT_CURSOR_MAX_LENGTH || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "CATALOGUE_VARIANT_CURSOR_INVALID" });
+  try {
+    const raw = Buffer.from(value, "base64url"); if (raw.toString("base64url") !== value) throw new Error();
+    const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    if (Object.keys(parsed).sort().join(",") !== "productId,sku" || parsed.productId !== productId || typeof parsed.sku !== "string" || !parsed.sku || parsed.sku.length > 100 || parsed.sku.includes("\0")) throw new Error();
+    return { sku: parsed.sku };
+  } catch { throw new BadRequestException({ code: "CATALOGUE_VARIANT_CURSOR_INVALID" }); }
 }
 function postgresCode(error:unknown):unknown {
   const visited=new Set<object>(); let current:unknown=error;

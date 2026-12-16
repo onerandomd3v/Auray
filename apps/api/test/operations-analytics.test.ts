@@ -57,7 +57,7 @@ test("recent orders are bounded, deterministic, exact, and privacy-minimized", a
     },
   } as unknown as Pool;
   const result = await new OperationsAnalyticsService(pool).getRecentOrders(3, asOf);
-  assert.deepEqual(values, [3]);
+  assert.deepEqual(values, [3, true]);
   assert.match(sql, /order by o\.created_at desc,o\.id desc limit \$1/);
   assert.match(sql, /adminOrderPaymentStateSql|case[\s\S]*when bool_or\(pa\.status='disputed'\)/);
   assert.deepEqual(result, {
@@ -76,8 +76,17 @@ test("recent orders default to ten and safely label blank names; empty results r
   const pool = { async query(_text: string, params: unknown[]) { values = params; return { rows: [] }; } } as unknown as Pool;
   const service = new OperationsAnalyticsService(pool);
   assert.deepEqual(await service.getRecentOrders(undefined, asOf), { asOf: asOf.toISOString(), data: [] });
-  assert.deepEqual(values, [10]);
+  assert.deepEqual(values, [10, true]);
   assert.deepEqual(await service.getRecentOrders(1, asOf), { asOf: asOf.toISOString(), data: [] });
+});
+
+test("recent-order MCP projection can avoid selecting stored customer names", async () => {
+  let sql = "";
+  let values: unknown[] = [];
+  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [] }; } } as unknown as Pool;
+  await new OperationsAnalyticsService(pool).getRecentOrders(2, asOf, undefined, false);
+  assert.deepEqual(values, [2, false]);
+  assert.match(sql, /case when \$2::boolean then coalesce\(nullif\(btrim\(o\.customer_name\)/);
 });
 
 test("empty current operations return available zero counts", async () => {

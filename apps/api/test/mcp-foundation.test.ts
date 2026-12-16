@@ -77,6 +77,21 @@ test("OAuth consume rejects replay when the database compare-and-set updates no 
   await assert.rejects(adapter.consume("used-code"), /expired or already consumed/);
 });
 
+test("marking a grant used succeeds only while its owner gate, client, grant and scopes still match", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  let rowCount: number | null = 1;
+  const persistence = new McpPersistenceService({
+    query: async (sql: string, values: unknown[]) => { statements.push({ sql, values }); return { rowCount, rows: [] }; },
+  } as never);
+  assert.equal(await persistence.markGrantUsed("provider-grant", "client-id", ["orders:read"]), true);
+  rowCount = 0;
+  assert.equal(await persistence.markGrantUsed("provider-grant", "client-id", ["orders:read"]), false);
+  assert.match(statements[0]?.sql ?? "", /s\.access_enabled=true/);
+  assert.match(statements[0]?.sql ?? "", /c\.revoked_at is null and g\.revoked_at is null/);
+  assert.match(statements[0]?.sql ?? "", /g\.scopes=\$3::text\[\]/);
+  assert.deepEqual(statements[0]?.values, ["provider-grant", "client-id", ["orders:read"]]);
+});
+
 test("OAuth replay-detection records insert once unless the prior record expired", async () => {
   const statements: string[] = [];
   const pool = {
@@ -170,7 +185,7 @@ test("OAuth provider publishes path-aware authorization-server metadata and acce
   assert.deepEqual(registeredClient?.response_types, ["code"]);
 });
 
-test("owner consent stores only the selected diagnostic grant and preserves the OAuth resume handoff", async () => {
+test("owner consent stores only selected read scopes and preserves the OAuth resume handoff", async () => {
   const futureExpiry = Math.floor(Date.now() / 1000) + 300;
   const savedGrants: unknown[] = [];
   const auditEvents: unknown[] = [];
@@ -246,13 +261,13 @@ test("owner consent stores only the selected diagnostic grant and preserves the 
   await assert.rejects(service.completeInteraction(request, {
     uid: interaction.uid,
     approve: true,
-    scopes: ["analytics:read"],
+    scopes: [],
     password: "fresh-owner-password",
     code: "123456",
   }));
 });
 
-test("MCP transport passes bounded JSON to the SDK only after the live grant and diagnostic scope checks", async (context) => {
+test("MCP transport passes bounded JSON to the SDK after the live grant checks without requiring diagnostic scope", async (context) => {
   const previousJwks = process.env.MCP_OAUTH_JWKS;
   const previousCookieKeys = process.env.MCP_COOKIE_KEYS;
   process.env.MCP_OAUTH_JWKS = "test-key-material";
@@ -268,7 +283,7 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
     method: "tools/call",
     params: { name: "diagnostic_ping", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
   };
-  const makeRequest = (authorization?: string) => Object.assign(Readable.from([JSON.stringify(body)]), {
+  const makeRequest = (authorization?: string, bodySource: string | AsyncIterable<string> = JSON.stringify(body)) => Object.assign(Readable.from(typeof bodySource === "string" ? [bodySource] : bodySource), {
     method: "POST", url: "/mcp", originalUrl: "/mcp",
     headers: {
       host: resource.host, ...(authorization === undefined ? { authorization: `Bearer ${"a".repeat(40)}` } : authorization ? { authorization } : {}),
@@ -291,8 +306,14 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   const response = new Response();
   const service = Object.create(McpService.prototype) as McpService;
   let sdkBody: unknown;
+  let requestScopes: string[] = [];
+  let handlerCalls = 0;
+  let markGrantUsedCalls = 0;
+  let handlerGate: Promise<void> | undefined;
+  let handlerStarted: () => void = () => undefined;
+  const activeRequests = () => (service as unknown as { activeRequests: number }).activeRequests;
   let providerScopes = "mcp:diagnostic";
-  const grant: { access_enabled: boolean; scopes: string[] } = { access_enabled: true, scopes: ["mcp:diagnostic"] };
+  const grant: { access_enabled: boolean; scopes: string[]; revoked_at: Date | null } = { access_enabled: true, scopes: ["mcp:diagnostic"], revoked_at: null };
   Object.assign(service, {
     deploymentEnabled: true,
     resource,
@@ -300,8 +321,8 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
     requestBuckets: new Map(),
     persistence: {
       hasDatabase: () => true,
-      authorizeGrant: async () => grant,
-      markGrantUsed: async () => undefined,
+      authorizeGrant: async () => grant.revoked_at ? undefined : grant,
+      markGrantUsed: async () => { markGrantUsedCalls += 1; return true; },
     },
     provider: {
       AccessToken: { find: async () => ({
@@ -313,8 +334,11 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
       }) },
       Grant: { find: async () => ({ getResourceScope: () => providerScopes }) },
     },
-    handler: async (_request: unknown, handlerResponse: Response, parsedBody: unknown) => {
+    createRequestHandler: () => async (mcpRequest: { aurayMcp?: { scopes: string[] } }, handlerResponse: Response, parsedBody: unknown) => {
+      handlerCalls += 1;
+      if (handlerGate) { handlerStarted(); await handlerGate; }
       sdkBody = parsedBody;
+      requestScopes = mcpRequest.aurayMcp?.scopes ?? [];
       handlerResponse.status(200).json({ accepted: true });
     },
   });
@@ -324,6 +348,44 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   assert.deepEqual(sdkBody, body);
   assert.deepEqual(response.payload, { accepted: true });
 
+  let finishHandler!: () => void;
+  let startedHandler!: () => void;
+  const handlerStartedPromise = new Promise<void>((resolve) => { startedHandler = resolve; });
+  handlerStarted = startedHandler;
+  handlerGate = new Promise<void>((resolve) => { finishHandler = resolve; });
+  const disconnectedResponse = new Response();
+  const disconnectedRequest = (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, disconnectedResponse as never);
+  await handlerStartedPromise;
+  disconnectedResponse.destroyed = true;
+  disconnectedResponse.emit("close");
+  assert.equal(activeRequests(), 1);
+  finishHandler();
+  await disconnectedRequest;
+  handlerGate = undefined;
+  handlerStarted = () => undefined;
+  assert.equal(activeRequests(), 0);
+
+  let releaseBody!: () => void;
+  let bodyReadStarted!: () => void;
+  const bodyRead = new Promise<void>((resolve) => { bodyReadStarted = resolve; });
+  const waitingForBody: AsyncIterable<string> = (async function* () {
+    bodyReadStarted();
+    await new Promise<void>((resolve) => { releaseBody = resolve; });
+    yield JSON.stringify(body);
+  })();
+  const inFlightResponse = new Response();
+  const handlerCallsBeforeRevocation = handlerCalls;
+  const inFlight = (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest(undefined, waitingForBody) as never, inFlightResponse as never);
+  await bodyRead;
+  grant.revoked_at = new Date();
+  releaseBody();
+  await inFlight;
+  assert.equal(inFlightResponse.statusCode, 403);
+  assert.equal((inFlightResponse.payload as { error: { code: string } }).error.code, "MCP_ACCESS_DISABLED");
+  assert.equal(handlerCalls, handlerCallsBeforeRevocation);
+  assert.equal(markGrantUsedCalls, 2);
+
+  grant.revoked_at = null;
   grant.access_enabled = false;
   const disabledResponse = new Response();
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, disabledResponse as never);
@@ -356,8 +418,8 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: resource.href, grantId: "grant-id", clientId: "client-id", scope: "analytics:read" }) }, Grant: { find: async () => ({ getResourceScope: () => providerScopes }) } } });
   grant.scopes = ["analytics:read"];
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, insufficientResponse as never);
-  assert.equal(insufficientResponse.statusCode, 403);
-  assert.equal((insufficientResponse.payload as { error: { code: string } }).error.code, "SCOPE_INSUFFICIENT");
+  assert.equal(insufficientResponse.statusCode, 200);
+  assert.deepEqual(requestScopes, ["analytics:read"]);
 });
 
 test("MCP runtime requires exact HTTPS resource and issuer URIs plus key material", () => {

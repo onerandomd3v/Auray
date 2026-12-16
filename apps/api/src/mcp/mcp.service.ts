@@ -12,9 +12,12 @@ import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { loadMcpRouteConfiguration } from "../runtime-config.js";
-import { MCP_SCOPES, hasDiagnosticScope, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
+import { MCP_SCOPES, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
 import { McpPersistenceService } from "./mcp-persistence.service.js";
 import { MCP_PROTOCOL_VERSION, matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "./mcp-request-headers.js";
+import { registerMcpAnalyticsTools, type McpIntegrationContext } from "./mcp-analytics-tools.js";
+import { McpAnalyticsReadService, McpCatalogueReadService, McpCustomerReadService, McpOrderReadService, McpRefundSettingsReadService } from "./mcp-read-services.js";
+import { registerMcpDomainTools } from "./mcp-domain-tools.js";
 
 const PROTOCOL_VERSION = MCP_PROTOCOL_VERSION;
 const MAX_REQUEST_BYTES = 1_048_576;
@@ -25,7 +28,7 @@ const REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60;
 const ALLOW_WRITES = false;
 
 type OwnerRequest = AuthRequest & { headers: Record<string, string | string[] | undefined> };
-type HttpRequest = IncomingMessage & { path?: string; originalUrl?: string; aurayCorrelationId?: string; aurayMcp?: { clientId: string; scopes: McpScope[]; requestId: string } };
+type HttpRequest = IncomingMessage & { path?: string; originalUrl?: string; aurayCorrelationId?: string; aurayMcp?: { clientId: string; integrationId: string; scopes: McpScope[]; requestId: string } };
 type HttpResponse = ServerResponse & { status(code: number): HttpResponse; json(body: unknown): HttpResponse; headersSent: boolean };
 type HttpMiddleware = (request: HttpRequest, response: HttpResponse, next: (error?: unknown) => void) => void;
 export type McpHttpApp = { get(path: string, handler: (request: HttpRequest, response: HttpResponse) => void): void; use(path: string, handler: HttpMiddleware): void };
@@ -114,7 +117,6 @@ function safeInteraction(interaction: InteractionRecord, clientName: string, ava
 @Injectable()
 export class McpService {
   private provider?: Provider;
-  private handler?: NodeMcpRequestHandler;
   private activeRequests = 0;
   private readonly requestBuckets = new Map<string, { startedAt: number; count: number }>();
   private readonly routeConfiguration = loadMcpRouteConfiguration(process.env);
@@ -126,6 +128,11 @@ export class McpService {
   constructor(
     private readonly persistence: McpPersistenceService,
     private readonly adminAuth: AdminAuthService,
+    private readonly analyticsReads: McpAnalyticsReadService,
+    private readonly catalogueReads: McpCatalogueReadService,
+    private readonly orderReads: McpOrderReadService,
+    private readonly customerReads: McpCustomerReadService,
+    private readonly refundSettingsReads: McpRefundSettingsReadService,
   ) {
     if (!this.routeConfiguration) return;
     const signingJwks = parseJwks(process.env.MCP_OAUTH_JWKS);
@@ -182,7 +189,6 @@ export class McpService {
       this.provider.on("grant.revoked", (_ctx, grantId) => {
         void this.persistence.revokeProviderGrant(grantId).catch(() => process.stderr.write(`${JSON.stringify({ event: "mcp_provider_grant_revoke_sync_failed" })}\n`));
       });
-      this.handler = toNodeHandler(createMcpHandler(() => this.createMcpServer()));
     }
   }
 
@@ -227,10 +233,22 @@ export class McpService {
     app.use("/mcp", (request, response) => { void this.handleMcp(request, response); });
   }
 
-  private createMcpServer(): McpServer {
+  private createMcpServer(context: NonNullable<HttpRequest["aurayMcp"]>): McpServer {
     const server = new McpServer({ name: "auray", version: "1.0.0" });
-    server.registerTool("diagnostic_ping", { description: "Check that the authorized Auray MCP transport is responding.", inputSchema: {} as Record<string, never> }, async () => ({ content: [{ type: "text" as const, text: "Auray MCP is available." }] }));
+    if (context.scopes.includes("mcp:diagnostic")) {
+      server.registerTool("diagnostic_ping", { description: "Check that the authorized Auray MCP transport is responding.", inputSchema: {} as Record<string, never>, annotations: { readOnlyHint: true } }, async () => ({ content: [{ type: "text" as const, text: "Auray MCP is available." }] }));
+    }
+    registerMcpAnalyticsTools(server, context as McpIntegrationContext, this.analyticsReads, async (tool, actor, outcome) => {
+      await this.audit(actor.integrationId, "tool.read", outcome, { tool, clientId: actor.clientId, requestId: actor.requestId });
+    });
+    registerMcpDomainTools(server, context as McpIntegrationContext, this.catalogueReads, this.orderReads, this.customerReads, this.refundSettingsReads, async (tool, actor, outcome) => {
+      await this.audit(actor.integrationId, "tool.read", outcome, { tool, clientId: actor.clientId, requestId: actor.requestId });
+    });
     return server;
+  }
+
+  private createRequestHandler(context: NonNullable<HttpRequest["aurayMcp"]>): NodeMcpRequestHandler {
+    return toNodeHandler(createMcpHandler(() => this.createMcpServer(context)));
   }
 
   private async handleMcp(request: HttpRequest, response: HttpResponse): Promise<void> {
@@ -292,8 +310,6 @@ export class McpService {
       clearTimeout(timeout);
       this.activeRequests--;
     };
-    response.once("finish", release);
-    response.once("close", release);
     request.setTimeout(20_000);
     try {
       const accessToken = request.headers.authorization;
@@ -336,10 +352,6 @@ export class McpService {
         response.status(403).json({ error: { code: "SCOPE_REVOKED", message: "The integration permissions have changed." } });
         return;
       }
-      if (!hasDiagnosticScope(tokenScopes)) {
-        response.status(403).json({ error: { code: "SCOPE_INSUFFICIENT", message: "The diagnostic permission is required." } });
-        return;
-      }
       const parsed = await readMcpJsonBody(request);
       if (parsed.kind === "too_large") {
         response.status(413).json({ error: { code: "REQUEST_TOO_LARGE", message: "The request exceeds the allowed size." } });
@@ -353,12 +365,47 @@ export class McpService {
         response.status(400).json(mcpHeaderMismatchResponse(parsed.body));
         return;
       }
-      await this.persistence.markGrantUsed(token.grantId);
-      request.aurayMcp = { clientId: token.clientId, scopes: tokenScopes, requestId };
-      if (!this.handler) throw new ServiceUnavailableException();
-      await this.handler(request, response, parsed.body);
+
+      // Authorization may change while the request body is being received.
+      // Re-read every token and grant source immediately before tool dispatch.
+      const currentToken = await this.provider.AccessToken.find(accessToken.slice(7));
+      if (!currentToken || currentToken.isExpired || currentToken.aud !== this.resource.href || currentToken.grantId !== token.grantId || currentToken.clientId !== token.clientId) {
+        response.setHeader("WWW-Authenticate", `${challenge}, error="invalid_token"`);
+        response.status(401).json({ error: { code: "TOKEN_INVALID", message: "The access token is invalid or expired." } });
+        return;
+      }
+      const currentGrant = await this.persistence.authorizeGrant(currentToken.grantId, currentToken.clientId);
+      if (!currentGrant || !currentGrant.access_enabled) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      const currentProviderGrant = await this.provider.Grant.find(currentToken.grantId);
+      if (!currentProviderGrant) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      const currentTokenScopes = parseMcpScopeString(currentToken.scope);
+      const currentProviderScopes = parseMcpScopeString(currentProviderGrant.getResourceScope(this.resource.href));
+      const effectiveScopes = currentTokenScopes?.filter((scope) => currentGrant.scopes.includes(scope) && currentProviderScopes?.includes(scope));
+      if (!currentTokenScopes || !currentProviderScopes || !effectiveScopes || effectiveScopes.length !== currentTokenScopes.length) {
+        response.status(403).json({ error: { code: "SCOPE_REVOKED", message: "The integration permissions have changed." } });
+        return;
+      }
+      if (!await this.persistence.markGrantUsed(currentToken.grantId, currentToken.clientId, currentGrant.scopes)) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      request.aurayMcp = { clientId: currentToken.clientId, integrationId: currentGrant.client_record_id, scopes: effectiveScopes, requestId };
+      if (!request.aurayMcp) throw new ServiceUnavailableException();
+      // The SDK builds a fresh protocol server for this request. Capturing the
+      // validated grant here keeps tool discovery and dispatch request-scoped.
+      const handler = this.createRequestHandler(request.aurayMcp);
+      await handler(request, response, parsed.body);
     } catch {
       if (!response.headersSent && !response.destroyed) response.status(503).json({ error: { code: "MCP_TEMPORARY_UNAVAILABLE", message: "The MCP request could not be completed." } });
+    } finally {
+      // A disconnected or timed-out response does not cancel downstream work.
+      // Keep the admission slot until the handler and its database work settle.
       release();
     }
   }
@@ -437,7 +484,7 @@ export class McpService {
     }
     const scopes = input.approve ? parseMcpScopes(input.scopes) : [];
     if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.requestedScopes.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
-    if (input.approve && (!scopes || !hasDiagnosticScope(scopes))) throw new BadRequestException({ code: "MCP_DIAGNOSTIC_SCOPE_REQUIRED" });
+    if (input.approve && (!scopes || scopes.length === 0)) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!input.password || !input.code || !(await this.adminAuth.verifyFreshOwner(input.password, input.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
     if (!input.approve) {
       interaction.result = { error: "access_denied", error_description: "The owner declined this authorization request." };

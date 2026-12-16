@@ -42,7 +42,7 @@ test("fulfilment queue uses paid eligibility, stage-consistent counts and determ
     customer: { name: "Ada Buyer", email: "ada@example.test", whatsapp: "+2348012345678" }, itemCount: 3, locality: "Lagos, Lagos, NG",
   }] }] }; } } as unknown as Pool;
   const result = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 2, pageSize: 5 });
-  assert.deepEqual(values, ["unfulfilled", 5, 5]);
+  assert.deepEqual(values, ["unfulfilled", 5, 5, true, true]);
   assert.match(sql, /ps\.status='paid'/);
   assert.match(sql, /ps\.status in \('paid','partially_refunded','refund_pending','refunded'\)/);
   assert.match(sql, /order by created_at desc,id desc limit \$2 offset \$3/);
@@ -56,6 +56,20 @@ test("fulfilment queue uses paid eligibility, stage-consistent counts and determ
   assert.equal(result.data[0]?.deliveryPaymentStatus, "paid");
 });
 
+test("fulfilment queue can omit gated customer and delivery lookups for integrations", async () => {
+  let sql = ""; let values: unknown[] = [];
+  const pool = { async query(text: string, params: unknown[]) { sql = text; values = params; return { rows: [{ counts: { unfulfilled: 1, processing: 0, dispatched: 0, delivered: 0, returned: 0 }, total: "1", data: [{
+    orderReference: "ARY-2026-00001", createdAt: "2026-11-19T12:00:00.123456Z", orderStatus: "confirmed", productPaymentStatus: "paid", fulfilmentStatus: "unfulfilled", deliveryPaymentStatus: null, productTotalKobo: "125000", customer: null, itemCount: 3, locality: null,
+  }] }] }; } } as unknown as Pool;
+  const result = await new AdminOrdersService(pool).fulfilmentQueue({ status: "unfulfilled", page: 1, pageSize: 10 }, { includeCustomer: false, includeDelivery: false });
+  assert.deepEqual(values, ["unfulfilled", 10, 0, false, false]);
+  assert.match(sql, /where \$4::boolean/);
+  assert.match(sql, /case when \$5::boolean then jsonb_build_object/);
+  assert.equal(result.data[0]?.deliveryPaymentStatus, null);
+  assert.equal(result.data[0]?.customer, null);
+  assert.equal(result.data[0]?.locality, null);
+});
+
 test("order list uses bound filters and offsets, and returns a minimized owner summary", async () => {
   const calls: Array<{ text: string; values: unknown[] }> = [];
   const pool = { async query(text: string, values: unknown[]) {
@@ -64,9 +78,9 @@ test("order list uses bound filters and offsets, and returns a minimized owner s
   } } as unknown as Pool;
   const service = new AdminOrdersService(pool);
   const result = await service.list({ q: "ARY_%", orderStatus: "confirmed", productPaymentStatus: "paid", page: 3, pageSize: 10 });
-  assert.deepEqual(calls[0]?.values, ["ARY_%", "confirmed", "paid"]);
-  assert.deepEqual(calls[1]?.values, ["ARY_%", "confirmed", "paid", 10, 20]);
-  assert.match(calls[1]?.text ?? "", /limit \$4 offset \$5/);
+  assert.deepEqual(calls[0]?.values, ["ARY_%", true, "confirmed", "paid"]);
+  assert.deepEqual(calls[1]?.values, ["ARY_%", true, "confirmed", "paid", 10, 20]);
+  assert.match(calls[1]?.text ?? "", /limit \$5 offset \$6/);
   assert.equal(result.total, 1);
   assert.deepEqual(result.data[0], {
     orderReference: "ARY-2026-00001", createdAt: "2026-11-19T12:00:00.000Z", orderStatus: "confirmed",
@@ -75,6 +89,18 @@ test("order list uses bound filters and offsets, and returns a minimized owner s
   });
   assert.equal(JSON.stringify(result).includes("+2348012345678"), false);
   assert.equal(JSON.stringify(result).includes("providerReference"), false);
+});
+
+test("order list can exclude customer matching while preserving the order-reference search", async () => {
+  const calls: Array<{ text: string; values: unknown[] }> = [];
+  const pool = { async query(text: string, values: unknown[]) {
+    calls.push({ text, values });
+    return calls.length === 1 ? { rows: [{ total: "0" }] } : { rows: [] };
+  } } as unknown as Pool;
+  await new AdminOrdersService(pool).list({ q: "ARY-", page: 1, pageSize: 10 }, false);
+  assert.deepEqual(calls[0]?.values, ["ARY-", false]);
+  assert.match(calls[0]?.text ?? "", /position\(lower\(\$1\) in lower\(o\.order_reference\)\)/);
+  assert.match(calls[0]?.text ?? "", /\$2::boolean and \(position\(lower\(\$1\) in lower\(o\.customer_name\)\)/);
 });
 
 test("order detail returns snapshots and a safe audit summary, and hides provider data", async () => {

@@ -26,6 +26,6 @@ import { AdminOrdersService } from "./admin-orders.service.js";
     AdminOrdersService,
     { provide: DENY_ORDER_OPERATOR_AUTHORIZER, useValue: { authorize: async () => null } },
   ],
-  exports: [CommerceService],
+  exports: [CommerceService, AdminOrdersService, FulfilmentService, RefundService],
 })
 export class CommerceModule {}

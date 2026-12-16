@@ -136,8 +136,10 @@ export class CustomersService {
   }
 
   private requireReadsEnabled(): void {
-    if (process.env.CUSTOMERS_READS_ENABLED !== "true") throw new ServiceUnavailableException({ code: "CUSTOMERS_READS_NOT_READY" });
+    if (!this.readsEnabled()) throw new ServiceUnavailableException({ code: "CUSTOMERS_READS_NOT_READY" });
   }
+
+  readsEnabled(): boolean { return process.env.CUSTOMERS_READS_ENABLED === "true"; }
 }
 
 function customerSummarySql(selectedCustomers: string) {
