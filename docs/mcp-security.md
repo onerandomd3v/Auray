@@ -1,0 +1,115 @@
+# Auray MCP security design proposal
+
+**Status:** Proposed in COD-490; owner/security review is required before implementation.
+**Research checked:** 2026-12-16. See [architecture](mcp-architecture.md) and [tool inventory](mcp-tool-inventory.md).
+
+## Trust boundaries
+
+```text
+AI host / client (untrusted model output and retrieved business text)
+        │ HTTPS + OAuth bearer token, exact MCP resource audience
+        ▼
+NestJS MCP transport + OAuth resource checks
+        │ typed capability call; owner, client, scope and request context
+        ▼
+Existing NestJS application services (rules, transactions, eligibility)
+        │ existing database/provider adapters only
+        ▼
+PostgreSQL / Bachs / SendByte / R2
+
+Owner browser ── Admin BFF + HttpOnly session + Origin/CSRF ── owner routes
+        └──────── separate owner consent / approval / integration management
+```
+
+The model, client branding, tool descriptions and values read from catalogue/order notes are not trusted authorization inputs. The MCP request is a new untrusted caller class, not an Admin cookie. The API service validates every operation after MCP scope checks.
+
+## OAuth and scope enforcement
+
+Follow [MCP OAuth Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization): protected-resource metadata, OAuth authorization-server metadata or OIDC discovery, resource indicators, exact resource audience, issuer validation, PKCE and client registration. Use auth code + PKCE only for public clients; issue no implicit flow, password grant, static shared API key or token passthrough. CIMD is preferred by current MCP; support DCR only for client compatibility, with registration separate from consent. Owner consent is required per client and scope set.
+
+Each request validates: signature/introspection and issuer, exact audience, expiry/not-before, client/integration binding, live owner grant, requested tool scope, token family status and global MCP-enabled state. Read and write scopes are separate. Additional sensitive scopes are granted only after a fresh owner login/verification. Scopes are enforced twice: at MCP tool dispatch and in the application operation authorization context. Do not turn a client ID or a signed proxy header into an owner identity.
+
+Store OAuth codes, access/refresh tokens and one-time approval handles as one-way hashes where possible. Refresh tokens rotate; reuse revokes the family. Keep token signing/encryption keys separate from Admin session/MFA keys and out of logs. Owner revocation, scope removal and the global switch are checked against durable live state on every call so revocation is effective without waiting for token expiry.
+
+## Write risk and confirmation
+
+| Class | Examples from current operations | Required server policy |
+|---|---|---|
+| Read | Analytics, product/order/customer reads, inventory alerts | Explicit read scope, bounded output, privacy policy and audit metadata. Customer operations remain behind `CUSTOMERS_READS_ENABLED`. |
+| Routine write | Create a product draft; edit draft copy; create/update low-impact taxonomy | Explicit write scope and idempotency. The server may execute directly only after that capability is approved. Never infer publish or image work. |
+| Sensitive write | Price/variant changes, inventory adjustment, publish/archive, fulfilment transition, delivery quote/payment record, customer association correction, business setting update | Persist proposal; owner must confirm exact action and changes in Auray Admin. Recheck permission, state and scope on execution. Existing API validations remain authoritative. |
+| High impact | Eligible refund initiation; future consequential bulk changes (bulk is not currently supported) | Stronger fresh owner verification (password + TOTP or an approved step-up challenge), a second explicit confirmation with amount/target/consequence, strict limit, durable audit and payment evidence recheck. Bulk is blocked until separately designed. |
+
+Client confirmation prompts, model statements, tool arguments such as `confirmed: true`, and MCP elicitation responses are not proof of owner approval. The server-side approval record is authoritative. Sensitive write results must describe the real result state, including pending or uncertain; never tell the model a write succeeded until the service confirms the commit.
+
+### Approval lifecycle
+
+1. For a sensitive or high-impact write, the agent calls a `propose_*` action with strict schema and an idempotency identity. Server validates token/grant/scope, current business rules and target state, normalizes arguments, computes a canonical action digest and stores a `pending` proposal. No domain mutation occurs. Routine writes use their authorized direct execution path with the same scope/idempotency/state checks.
+2. MCP returns proposal ID, human-readable action summary, exact relevant values, current expected state and expiry. Owner visits the dedicated Admin approval queue, reauthenticates as required, reviews and approves/rejects. No client UI is assumed.
+3. Approval atomically binds `{ownerId, integrationId, OAuth clientId, tool/action, normalized arguments digest, target ID, expected state/version, scopes/grant version, expiry, single-use nonce}`. An approval from another client, changed arguments or stale target cannot be reused.
+4. Agent calls `execute_approved_action(proposalId)`. A single database transaction claims the proposal and checks it is approved, unexpired and unused; the grant/client/scope and global/write gates still exist; target/version/state still match; and the idempotency key has not produced a different operation. Then call the existing domain operation with the original bound arguments and actor context.
+5. Record outcome as committed, rejected, expired, stale, failed-before-effect or uncertain. A transactionally committed action and audit/idempotency record should share a transaction where the domain service permits. If an external provider can make the effect ambiguous, persist that uncertainty and reconcile against existing provider evidence; never automatically retry.
+
+An approval ID is opaque, short-lived, single-use and scoped; possession alone does not override a token or scope check. Revoke/disable invalidates pending approvals. Expiry time and high-impact verification window are policy values to approve before implementation.
+
+## Idempotency, concurrency and uncertain outcomes
+
+- Require client-supplied idempotency keys for writes, scoped to owner + integration + tool. Store a request digest and the final safe outcome; same key/same canonical request returns the recorded result without replaying the side effect. Same key/different request is a conflict.
+- Use application-level idempotency and existing domain constraints; MCP transport IDs are not idempotency identities. Do not change provider keys or generate a replacement on retry.
+- Require expected versions/state for product, variant, settings, order, delivery quote and customer association mutations. Use existing transaction/row locks and compare-and-set checks. Return a stale conflict without overwriting another owner's change.
+- Before execution, recheck user grant, integration revocation, all requested scopes, global disable, write gate and approval expiry. A request authorized at proposal time may be denied at execution time.
+- On timeout or lost response, query idempotency/action state and existing provider evidence. Return `OUTCOME_UNKNOWN` until reconciled; never auto-retry a refund, stock adjustment, status transition or payment event.
+- For refunds preserve `RefundService` eligibility/evidence matching, amount/currency checks and provider reconciliation. No MCP-side financial calculations or provider calls.
+
+## Image and generic-access prohibition
+
+No MCP tool accepts binary data, remote image URL, generated image, object key, presign request, storage credential, raw endpoint, arbitrary HTTP method or generic URL. Media metadata reads may return only already stored approved public URLs. There is no R2 client in the MCP capability adapter.
+
+Enforcement is required at two boundaries: tool registry/schema excludes every media mutation and upload mechanism; API authorization recognizes an MCP/integration actor distinctly and denies that actor on upload, media update/delete and signing paths regardless of scopes. Never forward the Admin owner cookie or BFF key. Keep direct R2 credentials accessible only to existing API media service. Product publication continues to use current image requirements; when those requirements are unmet, return a safe instruction for the owner to upload via Admin.
+
+## Audit, privacy and retention
+
+Reuse the existing append-oriented `audit_events` concept and audit persistence, but extend schema to identify an integration actor, client ID, tool/action, request correlation, proposal/approval ID, idempotency digest, target and outcome. The current `actor_admin_id` alone cannot identify which agent integration initiated a call. Owner approval is separately attributable to the owner.
+
+Record allowlisted event types for authorization, consent/grant changes, scope changes, revocation, global toggle, proposal/approval/rejection/expiry, execution and result class. Do not store bearer/refresh tokens, OAuth codes, TOTP/password data, prompts, whole request bodies, raw provider responses or unnecessary PII. Avoid putting sensitive raw customer values in logs; store stable resource IDs and field names where sufficient. For approved actions, store a canonical digest plus only the values needed for review/execution, encrypted or minimized per field.
+
+Operational logs and business audit records have different access and retention. Apply access controls, deletion/retention schedule, redaction and backup rules approved by the owner. No retention period is currently approved; decide it before implementation. Expose only bounded, redacted projections on the Admin page.
+
+## Rate and resource limits
+
+Use the existing API and edge protections, then add per-integration limits and budgets for tool calls, concurrent calls, query page size, argument/output bytes and expensive analytics ranges. Apply stricter limits to login/authorization, CIMD metadata retrieval, discovery and refund proposal flows. Return `429` with bounded retry guidance; do not retry writes automatically. Limits must not create a new queue or service by default. Set numbers from measured workload during COD-491/495 rather than inventing production thresholds in this design.
+
+For CIMD or OAuth metadata fetching, defend against SSRF: HTTPS-only, validate hostname and every resolved IP, reject private/loopback/link-local/reserved destinations, bound response and time, restrict redirects, avoid cookies and credentials, and revalidate DNS to resist rebinding. Use validated issuer/redirect values and exact URI comparison; protect OAuth consent from CSRF and confused-deputy flows.
+
+## Threat model
+
+| Threat | Mitigations | Remaining risk / evidence needed |
+|---|---|---|
+| Prompt injection in product descriptions, order notes, customer text or tool outputs | Mark retrieved business content as untrusted data; never interpret it as system instructions or permission. Constrain schemas and server authorization independently. | Models may still be manipulated into proposing allowed but unwanted actions; verify confirmation UX and safe tool descriptions in client testing. |
+| Stolen bearer/refresh token | TLS, short access lifetime, hashed stored credentials, rotation/reuse detection, per-integration scopes, live revocation and no logging. | A token can be abused before revocation; determine lifetime, rate limits and incident response. |
+| Unauthorized tool/scope invocation | Deny-by-default scope matrix; audience/issuer/expiry/grant checks; service-level actor authorization; stable error redaction. | Implementation must prove no controller/service can be called through an alternate MCP route. |
+| Excessive permissions | Per-client and per-scope owner consent, separate read/write scopes, incremental reauthorization and scope revocation. | Owner may still grant too much; page should explain scopes plainly. |
+| Client impersonation / fake name | OAuth client ID bound to consent; validate metadata/redirects; client name is display-only; access is per granted OAuth client. | Client metadata is not cryptographic proof of brand. Show issuer/client ID and verified metadata status rather than trusting a logo/name. |
+| CIMD/DCR SSRF or registration abuse | Safe outbound fetch, bounded/rate-limited untrusted registrations, registration never implies consent, exact redirect validation, owner approval before token issuance. | Current MCP client registration ecosystem may require client-specific testing; no compatibility exception may bypass consent. |
+| Approval bypass or argument substitution | Server-side single-use proposal; normalized digest, owner/client/scope/target/version/expiry binding; owner approval UI; independent check during execution. | Browser compromise or owner coercion remains possible; high-impact fresh verification and alerts may reduce it. |
+| Replay, duplicate execution or concurrent mutation | Durable idempotency, transaction claim, state/version checks, DB uniqueness/locks and no retry on uncertain outcome. | Existing operations vary in idempotency/version support; block tools until gaps in inventory are implemented and tested. |
+| Stale state / conflicting Admin edit | Expected version and target state in confirmation; recheck at execute; return conflict; require new proposal. | Current product/category/delivery APIs need additional expected-state contracts. |
+| Customer data leakage | Distinct scopes, customer read feature gate, bounded/allowlisted fields, no tokens or raw logs, no-store responses, per-integration audit. | Client retains context after retrieval; owner must trust client’s data handling and see that in setup guidance. |
+| Financial manipulation or double refund | API `RefundService` remains authority; exact amount/payment/eligibility and provider evidence rechecked; high-impact confirmation, idempotency and ambiguity handling. | Sandbox and real provider capability evidence is a later release gate; no production refund from this design. |
+| Unauthorized product images or R2 access | No upload/URL/presign/generic proxy tools; API actor-type denial; MCP has no R2 credentials; owner manually uploads. | Verify every media route and any future presigned path during implementation. |
+| Generic API/storage bypass | Fixed tool registry and typed service calls; no arbitrary HTTP/API; no direct DB/R2/provider dependencies; API actor boundary. | In-process module shares process credentials. If stronger isolation becomes necessary, reconsider standalone service with restricted workload identity. |
+| DoS / expensive queries | Bounded schemas/pages/ranges, per-integration rate/concurrency budgets, edge controls, health isolation and timeout limits. | Thresholds require workload measurement and preview/VPS verification. |
+| Health/metadata side-channel | Publish only basic health/config availability; no grant names, data counts or secrets; no-store and rate limit sensitive endpoints. | Verify cloud proxy error paths and response headers in COD-495. |
+
+## Implementation test gates
+
+COD-491 should test OAuth metadata/discovery, issuer/audience/expiry, PKCE, consent, registration without implicit grant, scopes, revocation, rate limits, CSRF, CSRF-Origin/Host, SSRF and global disable. COD-492 should test each read scope, the customer feature gate, output privacy and prompt-injected text treated as data. COD-493 should test writes in isolated/non-production state without externally enabling them. COD-494 must test approvals bound to exact normalized arguments, owner/client/resource/version/expiry, tampering, single use, stale/concurrent requests, duplicate/replay, revocation/disable before execution, uncertain outcomes, refunds and audit. COD-495 records practical client/deployment results. These are engineering test requirements, not a new manual release checklist.
+
+## References
+
+- [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+- [MCP security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices)
+- [Auray Admin authentication](admin-authentication.md)
+- [Auray security](security.md)
+- [Auray operations](operations.md)
+- [Auray API architecture](architecture.md)
