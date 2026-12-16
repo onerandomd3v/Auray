@@ -49,6 +49,8 @@ The browser talks only to the Admin BFF. The BFF stores opaque API sessions in h
 
 The owner Business Overview Dashboard is implemented at `/` and uses the existing Admin BFF and NestJS owner authorization boundary. It is one dashboard, not a separate `/analytics` UI page; `/api/admin/analytics/*` are authenticated data endpoints for its sections. [Admin analytics contract](admin-analytics.md) documents the implemented metric rules, periods, endpoint contracts, customer gate behavior, privacy limits and integration boundaries. `AnalyticsModule` is part of the existing modular monolith. No separate service or direct database access from Admin is introduced. Deployment and owner acceptance remain separate release evidence.
 
+COD-490 proposes a client-neutral MCP integration backed by existing API application services. The proposal is documentation only; see [MCP architecture](mcp-architecture.md), [capability inventory](mcp-tool-inventory.md) and [security design](mcp-security.md). No MCP service, routes, OAuth grants or Admin page are implemented by those documents. Owner approval is required before COD-491 implementation.
+
 ## Verification boundary
 
 The repository contains implemented catalogue, authentication, checkout, inventory, payments, refunds, policy, notifications, settings and fulfilment paths, with unit, HTTP, PostgreSQL integration and UI tests. Those tests provide code-level evidence, not proof of production DNS, firewall, provider configuration, live email, real R2 delivery, owner acceptance or backup recovery on the client environment. Track outstanding work in Linear and retain dated evidence in `docs/verification/`; do not treat historical reports as current deployment status.
