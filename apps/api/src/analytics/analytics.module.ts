@@ -12,5 +12,6 @@ import { ProductAnalyticsService } from "./queries/product-analytics.service.js"
   imports: [DatabaseModule, AdminAuthModule],
   controllers: [AnalyticsController],
   providers: [AnalyticsService, FinancialAnalyticsService, OperationsAnalyticsService, CustomerAnalyticsService, ProductAnalyticsService],
+  exports: [AnalyticsService, OperationsAnalyticsService],
 })
 export class AnalyticsModule {}

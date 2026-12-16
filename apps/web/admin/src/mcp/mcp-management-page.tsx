@@ -20,7 +20,7 @@ const scopes: ScopeOption[] = [
   { id: "catalogue:write", label: "Catalogue changes", description: "Draft product and category changes. No tools are enabled in this phase." },
   { id: "inventory:read", label: "Inventory read", description: "Variant stock and inventory alerts." },
   { id: "inventory:adjust", label: "Inventory adjustments", description: "Stock changes. No tools are enabled in this phase." },
-  { id: "orders:read", label: "Orders read", description: "Minimized order details and recent orders." },
+  { id: "orders:read", label: "Orders read", description: "Search and read minimized order details and recent orders. Customer fields require the customer-read permission and feature gate." },
   { id: "fulfilment:read", label: "Fulfilment read", description: "Queues, order stages and history." },
   { id: "fulfilment:write", label: "Fulfilment changes", description: "Fulfilment status changes. No tools are enabled in this phase." },
   { id: "delivery:read", label: "Delivery read", description: "Delivery quotes and payment observations." },
@@ -29,7 +29,7 @@ const scopes: ScopeOption[] = [
   { id: "customers:financial:read", label: "Customer financial history", description: "Customer purchase amounts and spend aggregates." },
   { id: "actions:status", label: "Action status", description: "The integration's own action status only." },
   { id: "customers:correct", label: "Customer association correction", description: "Sensitive customer/order association changes. No tools are enabled in this phase." },
-  { id: "refunds:read", label: "Refund review", description: "Refund eligibility, status and history." },
+  { id: "refunds:read", label: "Refund review", description: "Read bounded refund review records, safe status summaries and allowlisted history. Provider evidence is omitted." },
   { id: "refunds:initiate", label: "Refund initiation", description: "Sensitive financial operation. No tools are enabled in this phase." },
   { id: "settings:read", label: "Business settings read", description: "Customer-facing business contact settings." },
   { id: "settings:write", label: "Business settings changes", description: "Settings updates. No tools are enabled in this phase." },
@@ -130,10 +130,10 @@ export function McpManagementPage() {
           <pre className="m-0 overflow-x-auto border border-border bg-surface p-3 text-caption">{state.endpoint ?? "MCP endpoint not configured"}</pre>
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="m-0 text-body">Non-secret configuration example</h3><Button variant="secondary" disabled={!state.endpoint || !state.issuer} onClick={() => void copyValue("config", connectionExample)}>{copied === "config" ? "Copied" : "Copy example"}</Button></div>
           <pre className="m-0 overflow-x-auto border border-border bg-surface p-3 text-caption">{connectionExample}</pre>
-          <p className="m-0 text-caption text-text-muted">This generic example shows values to enter in a compatible client; client configuration formats differ. It contains no access token or persistent secret. Request only <code>mcp:diagnostic</code> for this foundation release. No business tools are available yet.</p>
+          <p className="m-0 text-caption text-text-muted">This generic example shows values to enter in a compatible client; client configuration formats differ. It contains no access token or persistent secret. Request only the read permissions the client needs. Analytics, catalogue, inventory alerts, recent orders, fulfilment, gated customer reads, refund review and public business settings are available. Action status and all business writes remain unavailable.</p>
         </div>
         <p className="m-0 text-small">Client identity is owner-entered and is not verified by its name or logo. CIMD and dynamic registration are disabled; only the owner-managed client registration shown below is available. Test clients must use an HTTPS client ID with a non-root path. Native loopback redirects accept only literal 127.0.0.1 or [::1]; localhost is not allowed.</p>
-        <p className="m-0 text-small">Troubleshooting: verify the endpoint and issuer are configured, the client ID and redirect URI match registration exactly, the client supports S256 PKCE and resource indicators, and owner access is enabled. If a request is denied, check the grant is active and includes <code>mcp:diagnostic</code>. Business permissions do not enable business tools in this phase. Product images remain manual owner operations in Auray Admin.</p>
+        <p className="m-0 text-small">Troubleshooting: verify the endpoint and issuer are configured, the client ID and redirect URI match registration exactly, the client supports S256 PKCE and resource indicators, and owner access is enabled. Each tool requires its own active grant permission. <code>mcp:diagnostic</code> is required only for the transport diagnostic. Product images remain manual owner operations in Auray Admin.</p>
       </section>
 
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-register-title">

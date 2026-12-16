@@ -45,6 +45,18 @@ export class ProductMediaService {
     });
   }
 
+  async listPublicMetadata(productId: string, limit: number, cursor?: string): Promise<{ data: Row[]; nextCursor: string | null }> {
+    await this.requireProduct(productId);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException({ code: "PRODUCT_MEDIA_PAGE_INVALID" });
+    const after = decodeMediaCursor(cursor, productId);
+    const rows = await this.run(`select id,public_url as url,alt_text as "altText",sort_order as position
+      from product_media where product_id=$1 and storage_state='ready'
+        and ($2::integer is null or (sort_order,id)>($2,$3::uuid))
+      order by sort_order,id limit $4`, [productId, after?.position ?? null, after?.id ?? null, limit + 1]);
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ productId, position: last.position, id: last.id })).toString("base64url") : null };
+  }
+
   async upload(productId: string, file: { buffer: Buffer; size: number; mimetype: string }, altText: unknown): Promise<Row> {
     if (!Buffer.isBuffer(file.buffer) || file.size !== file.buffer.length || file.size < 1 || file.size > maximumBytes) throw new BadRequestException("IMAGE_SIZE_INVALID");
     if (typeof altText !== "string" || !altText.trim() || altText.length > 500 || altText.includes("\0")) throw new BadRequestException("IMAGE_ALT_TEXT_INVALID");
@@ -256,6 +268,18 @@ export class ProductMediaService {
     if (!isUuid(id)) throw new BadRequestException();
     if (!(await this.run("select id from products where id=$1", [id])).length) throw new NotFoundException();
   }
+}
+
+function decodeMediaCursor(value: string | undefined, productId: string): { position: number; id: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || value.length > 256 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "PRODUCT_MEDIA_CURSOR_INVALID" });
+  try {
+    const raw = Buffer.from(value, "base64url");
+    if (raw.toString("base64url") !== value) throw new Error();
+    const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    if (Object.keys(parsed).sort().join(",") !== "id,position,productId" || parsed.productId !== productId || !Number.isInteger(parsed.position) || typeof parsed.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.id)) throw new Error();
+    return { position: parsed.position as number, id: parsed.id };
+  } catch { throw new BadRequestException({ code: "PRODUCT_MEDIA_CURSOR_INVALID" }); }
 }
 
 function sniff(buffer: Buffer): ImageType | null {

@@ -85,19 +85,19 @@ export class OperationsAnalyticsService {
     };
   }
 
-  async getRecentOrders(limit: number = RECENT_ORDERS_DEFAULT_LIMIT, asOf: Date = new Date(), queryable: AnalyticsQueryable = this.requirePool()): Promise<{ asOf: string; data: RecentOrder[] }> {
+  async getRecentOrders(limit: number = RECENT_ORDERS_DEFAULT_LIMIT, asOf: Date = new Date(), queryable: AnalyticsQueryable = this.requirePool(), includeCustomerName = true): Promise<{ asOf: string; data: RecentOrder[] }> {
     if (!Number.isInteger(limit) || limit < RECENT_ORDERS_MIN_LIMIT || limit > RECENT_ORDERS_MAX_LIMIT)
       throw new BadRequestException({ code: "VALIDATION_FAILED" });
     const asOfIso = formatAsOf(asOf);
     const result = await queryable.query<RecentOrderRow>(`
       with payment_state as (${adminOrderPaymentStateSql})
       select o.order_reference as "orderReference",o.created_at as "createdAt",
-        coalesce(nullif(btrim(o.customer_name),''),'Guest customer') as "customerName",
+        case when $2::boolean then coalesce(nullif(btrim(o.customer_name),''),'Guest customer') else 'Customer details withheld' end as "customerName",
         o.product_total_kobo::text as "productTotalKobo",
         case o.order_status when 'pending_payment' then 'pending' when 'paid' then 'confirmed' else o.order_status end as "orderStatus",
         coalesce(ps.status,'pending') as "paymentStatus",o.fulfilment_status as "fulfilmentStatus"
       from orders o left join payment_state ps on ps.order_id=o.id
-      order by o.created_at desc,o.id desc limit $1`, [limit]);
+      order by o.created_at desc,o.id desc limit $1`, [limit, includeCustomerName]);
     return { asOf: asOfIso, data: result.rows.map(projectRecentOrder) };
   }
 

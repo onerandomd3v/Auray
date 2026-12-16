@@ -1,6 +1,6 @@
 # Auray MCP capability inventory
 
-**Status:** Future business-tool inventory mapped against API source on 2026-12-16. None of the business tools below is implemented; the current server exposes only `diagnostic_ping` under `mcp:diagnostic`. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
+**Status:** COD-492 implements the approved read-only tools in this inventory. `get_action_status` remains deferred until durable action infrastructure exists. Business write tools listed as future capabilities remain unavailable. The server retains `diagnostic_ping` under `mcp:diagnostic`. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
 
 ## Tool contract conventions
 

@@ -5,7 +5,7 @@ import { PostgresOidcAdapter } from "./postgres-oidc-adapter.js";
 
 const MCP_CLIENT_LOCK_NAMESPACE = 5_065_552;
 
-export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
+export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; client_record_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
 export type McpClientRow = {
   id: string; client_id: string; client_name: string; application_type: "web" | "native";
   redirect_uris: string[]; created_at: Date; revoked_at: Date | null;
@@ -70,7 +70,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
 
   async authorizeGrant(grantId: string, clientId: string): Promise<McpGrantAuthorization | undefined> {
     const result = await this.db().query<McpGrantAuthorization>(
-      `select s.access_enabled,c.client_id,g.scopes,g.revoked_at,c.revoked_at as client_revoked_at
+      `select s.access_enabled,c.client_id,c.id as client_record_id,g.scopes,g.revoked_at,c.revoked_at as client_revoked_at
        from mcp_owner_settings s join mcp_grants g on g.provider_grant_id=$1
        join mcp_clients c on c.id=g.client_id
        where s.id=1 and g.revoked_at is null and c.client_id=$2 and c.revoked_at is null`, [grantId, clientId],

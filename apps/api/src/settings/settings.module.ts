@@ -8,5 +8,6 @@ import { BusinessSettingsService } from "./business-settings.service.js";
   imports: [DatabaseModule, AdminAuthModule],
   controllers: [AdminBusinessSettingsController, PublicBusinessSettingsController],
   providers: [BusinessSettingsService],
+  exports: [BusinessSettingsService],
 })
 export class SettingsModule {}

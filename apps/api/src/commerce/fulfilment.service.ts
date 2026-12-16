@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { DATABASE_POOL } from "../database/readiness.js";
 import type { Pool, PoolClient } from "pg";
 
@@ -51,14 +51,14 @@ export class FulfilmentService {
       where pa.order_id=$1 and rr.status in ('requested','pending','ambiguous','succeeded')) as blocked`, [order.id]);
     if (refund.rows[0]?.blocked) throw new ConflictException({ code: "ORDER_REFUND_BLOCKS_FULFILMENT" });
   }
-  async read(reference: string) {
+  async read(reference: string, options: { includeDelivery?: boolean; includeProductPayment?: boolean } = {}) {
     const order = await this.db().query<OrderRow>(`select id,order_reference as "orderReference",order_status as "orderStatus",
       fulfilment_status as "fulfilmentStatus",product_total_kobo::text as "productTotalKobo",to_char(updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt"
       from orders where order_reference=$1`, [reference]);
     const row = order.rows[0]; if (!row) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
     const [payment, delivery] = await Promise.all([
-      this.db().query(`select status from payment_attempts where order_id=$1 and provider='bachs' order by created_at desc,id desc limit 1`, [row.id]),
-      this.db().query<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }>(`with latest_quote as (
+      options.includeProductPayment === false ? Promise.resolve({ rows: [] as Array<{ status: string }> }) : this.db().query<{ status: string }>(`select status from payment_attempts where order_id=$1 and provider='bachs' order by created_at desc,id desc limit 1`, [row.id]),
+      options.includeDelivery === false ? Promise.resolve({ rows: [] as Array<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }> }) : this.db().query<{ quote: Record<string, unknown> | null; event: Record<string, unknown> | null }>(`with latest_quote as (
           select id,quoted_amount_kobo::text as "amountKobo",currency,status,notes,quoted_by as "quotedBy",quoted_at as "quotedAt",accepted_at as "acceptedAt",superseded_at as "supersededAt"
           from delivery_quotes where order_id=$1 order by quoted_at desc,id desc limit 1
         ), active_quote as (
@@ -72,7 +72,7 @@ export class FulfilmentService {
         ) select (select row_to_json(q) from latest_quote q) as quote, (select row_to_json(e) from latest_event e) as event`, [row.id]),
     ]);
     return { orderReference: row.orderReference, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
-      productPaymentStatus: payment.rows[0]?.status ?? "created", productTotal: { amountKobo: Number(row.productTotalKobo), currency: "NGN" },
+      productPaymentStatus: options.includeProductPayment === false ? null : payment.rows[0]?.status ?? "created", productTotal: { amountKobo: Number(row.productTotalKobo), currency: "NGN" },
       latestDeliveryQuote: delivery.rows[0]?.quote ?? null, latestDeliveryPayment: delivery.rows[0]?.event ?? null, version: row.updatedAt };
   }
   async history(reference: string) {
@@ -82,6 +82,27 @@ export class FulfilmentService {
       order by occurred_at desc,id desc limit 100`, [reference]);
     if (!result.rows.length) { const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]); if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" }); }
     return { data: result.rows };
+  }
+  async historyPage(reference: string, limit: number, cursor?: string) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException({ code: "FULFILMENT_HISTORY_PAGE_INVALID" });
+    const before = decodeFulfilmentCursor(cursor);
+    const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]);
+    if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
+    if (before) {
+      const anchor = await this.db().query(`select 1 from audit_events where id=$1 and entity_type in ('order','delivery_quote','delivery_payment_event')
+        and (entity_id=(select id::text from orders where order_reference=$2) or details->>'orderReference'=$2)`, [before.id, reference]);
+      if (anchor.rowCount !== 1) throw new BadRequestException({ code: "FULFILMENT_CURSOR_INVALID" });
+    }
+    const rows = (await this.db().query<{ id: string; at: string; action: string; entityType: string }>(
+      `select id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at,action,entity_type as "entityType" from audit_events
+       where entity_type in ('order','delivery_quote','delivery_payment_event')
+         and (entity_id=(select id::text from orders where order_reference=$1) or details->>'orderReference'=$1)
+         and ($2::timestamptz is null or (occurred_at,id)<($2::timestamptz,$3::uuid))
+       order by occurred_at desc,id desc limit $4`,
+      [reference, before?.at ?? null, before?.id ?? null, limit + 1],
+    )).rows;
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ at: last.at, id: last.id })).toString("base64url") : null };
   }
   async transition(reference: string, next: FulfilmentStatus, actorId: number, expectedUpdatedAt?: string) {
     return this.transaction(async client => {
@@ -121,6 +142,30 @@ export class FulfilmentService {
       from delivery_quotes dq join orders o on o.id=dq.order_id where o.order_reference=$1 order by dq.quoted_at desc,dq.id desc`, [reference]);
     if (!result.rowCount) { const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]); if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" }); }
     return { data: result.rows };
+  }
+  async quoteHistoryPage(reference: string, limit: number, cursor?: string) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException({ code: "DELIVERY_QUOTE_PAGE_INVALID" });
+    const before = decodeFulfilmentCursor(cursor);
+    if (before) {
+      const anchor = await this.db().query(`select 1 from delivery_quotes dq join orders o on o.id=dq.order_id
+        where dq.id=$1 and o.order_reference=$2`, [before.id, reference]);
+      if (anchor.rowCount !== 1) throw new BadRequestException({ code: "DELIVERY_QUOTE_CURSOR_INVALID" });
+    }
+    const rows = (await this.db().query<{ id: string; amountKobo: string; currency: string; status: string; quotedAt: string; acceptedAt: string | null; supersededAt: string | null }>(
+      `select dq.id,dq.quoted_amount_kobo::text as "amountKobo",dq.currency,dq.status,
+        to_char(dq.quoted_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "quotedAt",
+        case when dq.accepted_at is null then null else to_char(dq.accepted_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') end as "acceptedAt",
+        case when dq.superseded_at is null then null else to_char(dq.superseded_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') end as "supersededAt"
+       from delivery_quotes dq join orders o on o.id=dq.order_id where o.order_reference=$1
+         and ($2::timestamptz is null or (dq.quoted_at,dq.id)<($2::timestamptz,$3::uuid))
+       order by dq.quoted_at desc,dq.id desc limit $4`, [reference, before?.at ?? null, before?.id ?? null, limit + 1],
+    )).rows;
+    if (rows.length === 0 && !before) {
+      const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]);
+      if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
+    }
+    const more = rows.length > limit; const data = rows.slice(0, limit); const last = data.at(-1);
+    return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ at: last.quotedAt, id: last.id })).toString("base64url") : null };
   }
   async updateQuote(reference: string, quoteId: string, status: Exclude<DeliveryQuoteStatus,"quoted">, actorId: number) {
     return this.transaction(async client => {
@@ -164,4 +209,15 @@ export class FulfilmentService {
       return { ...event.rows[0], unchanged: false };
     });
   }
+}
+
+function decodeFulfilmentCursor(value: string | undefined): { at: string; id: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!value || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "FULFILMENT_CURSOR_INVALID" });
+  try {
+    const raw = Buffer.from(value, "base64url"); if (raw.toString("base64url") !== value) throw new Error();
+    const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+    if (Object.keys(parsed).sort().join(",") !== "at,id" || typeof parsed.at !== "string" || !Number.isFinite(Date.parse(parsed.at)) || typeof parsed.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.id)) throw new Error();
+    return { at: parsed.at, id: parsed.id };
+  } catch { throw new BadRequestException({ code: "FULFILMENT_CURSOR_INVALID" }); }
 }

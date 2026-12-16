@@ -170,7 +170,7 @@ test("OAuth provider publishes path-aware authorization-server metadata and acce
   assert.deepEqual(registeredClient?.response_types, ["code"]);
 });
 
-test("owner consent stores only the selected diagnostic grant and preserves the OAuth resume handoff", async () => {
+test("owner consent stores only selected read scopes and preserves the OAuth resume handoff", async () => {
   const futureExpiry = Math.floor(Date.now() / 1000) + 300;
   const savedGrants: unknown[] = [];
   const auditEvents: unknown[] = [];
@@ -246,13 +246,13 @@ test("owner consent stores only the selected diagnostic grant and preserves the 
   await assert.rejects(service.completeInteraction(request, {
     uid: interaction.uid,
     approve: true,
-    scopes: ["analytics:read"],
+    scopes: [],
     password: "fresh-owner-password",
     code: "123456",
   }));
 });
 
-test("MCP transport passes bounded JSON to the SDK only after the live grant and diagnostic scope checks", async (context) => {
+test("MCP transport passes bounded JSON to the SDK after the live grant checks without requiring diagnostic scope", async (context) => {
   const previousJwks = process.env.MCP_OAUTH_JWKS;
   const previousCookieKeys = process.env.MCP_COOKIE_KEYS;
   process.env.MCP_OAUTH_JWKS = "test-key-material";
@@ -291,6 +291,7 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   const response = new Response();
   const service = Object.create(McpService.prototype) as McpService;
   let sdkBody: unknown;
+  let requestScopes: string[] = [];
   let providerScopes = "mcp:diagnostic";
   const grant: { access_enabled: boolean; scopes: string[] } = { access_enabled: true, scopes: ["mcp:diagnostic"] };
   Object.assign(service, {
@@ -313,8 +314,9 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
       }) },
       Grant: { find: async () => ({ getResourceScope: () => providerScopes }) },
     },
-    handler: async (_request: unknown, handlerResponse: Response, parsedBody: unknown) => {
+    createRequestHandler: () => async (mcpRequest: { aurayMcp?: { scopes: string[] } }, handlerResponse: Response, parsedBody: unknown) => {
       sdkBody = parsedBody;
+      requestScopes = mcpRequest.aurayMcp?.scopes ?? [];
       handlerResponse.status(200).json({ accepted: true });
     },
   });
@@ -356,8 +358,8 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: resource.href, grantId: "grant-id", clientId: "client-id", scope: "analytics:read" }) }, Grant: { find: async () => ({ getResourceScope: () => providerScopes }) } } });
   grant.scopes = ["analytics:read"];
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, insufficientResponse as never);
-  assert.equal(insufficientResponse.statusCode, 403);
-  assert.equal((insufficientResponse.payload as { error: { code: string } }).error.code, "SCOPE_INSUFFICIENT");
+  assert.equal(insufficientResponse.statusCode, 200);
+  assert.deepEqual(requestScopes, ["analytics:read"]);
 });
 
 test("MCP runtime requires exact HTTPS resource and issuer URIs plus key material", () => {

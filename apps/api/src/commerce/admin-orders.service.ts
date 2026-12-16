@@ -51,11 +51,15 @@ type OrderRow = {
 export class AdminOrdersService {
   constructor(@Inject(DATABASE_POOL) private readonly pool: Pool | undefined) {}
 
-  async list(query: Readonly<{ q?: string; orderStatus?: string; productPaymentStatus?: string; page: number; pageSize: number }>) {
+  async list(query: Readonly<{ q?: string; orderStatus?: string; productPaymentStatus?: string; page: number; pageSize: number }>, includeCustomerSearch = true) {
     if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" });
     const filters: string[] = [];
     const values: unknown[] = [];
-    if (query.q) { values.push(query.q); filters.push(`(position(lower($${values.length}) in lower(o.order_reference)) > 0 or position(lower($${values.length}) in lower(o.customer_name)) > 0 or position(lower($${values.length}) in lower(o.customer_email)) > 0)`); }
+    if (query.q) {
+      values.push(query.q); const term = values.length;
+      values.push(includeCustomerSearch); const allowCustomerFields = values.length;
+      filters.push(`(position(lower($${term}) in lower(o.order_reference)) > 0 or ($${allowCustomerFields}::boolean and (position(lower($${term}) in lower(o.customer_name)) > 0 or position(lower($${term}) in lower(o.customer_email)) > 0)))`);
+    }
     if (query.orderStatus) {
       if (!orderStates.has(query.orderStatus)) throw new BadRequestException({ code: "ADMIN_ORDER_QUERY_INVALID" });
       values.push(query.orderStatus);
@@ -91,8 +95,10 @@ export class AdminOrdersService {
       : { id: entry.id, at: entry.at.toISOString(), kind: "payment_updated", summary: `Product payment status changed to ${safePaymentStatus(entry.nextStatus)}` }) };
   }
 
-  async fulfilmentQueue(query: Readonly<{ status: typeof fulfilmentQueueStates[number]; page: number; pageSize: number }>) {
+  async fulfilmentQueue(query: Readonly<{ status: typeof fulfilmentQueueStates[number]; page: number; pageSize: number }>, options: { includeDelivery?: boolean; includeCustomer?: boolean } = {}) {
     if (!this.pool) throw new ServiceUnavailableException({ code: "DATABASE_UNAVAILABLE" });
+    const includeDelivery = options.includeDelivery !== false;
+    const includeCustomer = options.includeCustomer !== false;
     const result = await this.pool.query<{ counts: unknown; total: string; data: unknown }>(`
       with ${fulfilmentEligibilityCtesSql}, counts as (
         select jsonb_build_object(
@@ -115,7 +121,7 @@ export class AdminOrdersService {
           end as status
         from selected s left join lateral (
           select q.id from delivery_quotes q where q.order_id=s.id and q.status in ('quoted','accepted') order by q.quoted_at desc,q.id desc limit 1
-        ) ld on true
+        ) ld on true where $4::boolean
       ), queue_rows as (
         select jsonb_build_object(
           'orderReference',o.order_reference,
@@ -123,9 +129,9 @@ export class AdminOrdersService {
           'orderStatus','confirmed','productPaymentStatus',s.payment_status,
           'fulfilmentStatus',s.fulfilment_status,'deliveryPaymentStatus',ds.status,
           'productTotalKobo',o.product_total_kobo::text,
-          'customer',jsonb_build_object('name',o.customer_name,'email',o.customer_email,'whatsapp',o.customer_whatsapp),
+          'customer',case when $5::boolean then jsonb_build_object('name',o.customer_name,'email',o.customer_email,'whatsapp',o.customer_whatsapp) else null end,
           'itemCount',coalesce(ic.item_count,0),
-          'locality',concat_ws(', ',nullif(o.delivery_address->>'city',''),nullif(o.delivery_address->>'state',''),nullif(o.delivery_address->>'country',''))
+          'locality',case when $5::boolean then concat_ws(', ',nullif(o.delivery_address->>'city',''),nullif(o.delivery_address->>'state',''),nullif(o.delivery_address->>'country','')) else null end
         ) as payload, s.created_at,s.id
         from selected s join orders o on o.id=s.id
         left join item_counts ic on ic.order_id=s.id
@@ -135,7 +141,7 @@ export class AdminOrdersService {
         (select count(*)::text from fulfilment_eligible where fulfilment_status=$1) as total,
         coalesce((select jsonb_agg(payload order by created_at desc,id desc) from queue_rows),'[]'::jsonb) as data
       from counts`,
-      [query.status, query.pageSize, (query.page - 1) * query.pageSize]);
+      [query.status, query.pageSize, (query.page - 1) * query.pageSize, includeDelivery, includeCustomer]);
     const value = result.rows[0];
     return {
       data: parseQueueRows(value?.data),
