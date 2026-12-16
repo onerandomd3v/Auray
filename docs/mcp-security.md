@@ -140,6 +140,8 @@ For CIMD or OAuth metadata fetching, defend against SSRF: HTTPS-only, validate h
 
 ## Implementation test gates
 
+**COD-491 verification evidence (2026-12-16):** API typecheck, ESLint and the 12 focused MCP tests passed locally. [API CI](https://github.com/onerandomd3v/Auray/actions/runs/49716238908) passed with the real PostgreSQL integration suite and API build. The `MCP OAuth registration, resource validation, code use, refresh replay, scope reduction and revocation use PostgreSQL` integration test verified atomic duplicate registration, unsupported-resource rejection, authorization-code single use, refresh rotation and reuse cleanup, scope reduction, concurrent revocation and fail-closed provider persistence errors. This is automated test evidence; no production deployment or real-client interoperability test was performed.
+
 COD-491 should test OAuth metadata/discovery, issuer/audience/expiry, PKCE, consent, registration without implicit grant, scopes, revocation, rate limits, CSRF, CSRF-Origin/Host, SSRF and global disable. COD-492 should test each read scope, the customer feature gate, output privacy and prompt-injected text treated as data. COD-493 should test writes in isolated/non-production state without externally enabling them. COD-494 must test approvals bound to exact normalized arguments, owner/client/resource/version/expiry, tampering, single use, stale/concurrent requests, duplicate/replay, revocation/disable before execution, uncertain outcomes, refunds and audit. COD-495 records practical client/deployment results. These are engineering test requirements, not a new manual release checklist.
 
 ## References
