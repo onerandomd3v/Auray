@@ -244,8 +244,8 @@ test("structured request logs include safe route metadata and omit headers, quer
 });
 
 test("environment configuration validates port and production database URL without printing values", () => {
-  assert.deepEqual(validateEnvironment({}), { port: 4000 });
-  assert.deepEqual(validateEnvironment({ PORT: "4400", NODE_ENV: "development" }), { port: 4400 });
+  assert.deepEqual(validateEnvironment({}), { port: 4000, mcpEnabled: false });
+  assert.deepEqual(validateEnvironment({ PORT: "4400", NODE_ENV: "development" }), { port: 4400, mcpEnabled: false });
   assert.throws(() => validateEnvironment({ PORT: "4abc" }), /PORT/);
   assert.throws(() => validateEnvironment({ PORT: "0" }), /PORT/);
   assert.throws(() => validateEnvironment({ NODE_ENV: "production" }), /DATABASE_URL/);
@@ -262,5 +262,6 @@ test("environment configuration validates port and production database URL witho
   }), {
     port: 4000,
     databaseUrl: "postgresql://user:secret@db.invalid/a",
+    mcpEnabled: false,
   });
 });

@@ -1325,6 +1325,32 @@ export class AdminAuthService implements CatalogueOwnerAuthorizer {
     };
   }
 
+  /** Rechecks the owner password and consumes a fresh, non-replayed TOTP step for sensitive external integrations. */
+  async verifyFreshOwner(password: string, code: string, request: AuthRequest): Promise<boolean> {
+    await this.authenticate(request, true);
+    if (typeof password !== "string" || password.length < 8 || password.length > 256 || !/^\d{6}$/.test(code)) return false;
+    return this.transaction(async (client) => {
+      const result = await client.query<AdminRecord>(
+        "select id,email,password_hash,totp_secret_encrypted,totp_enabled_at,totp_last_step,credential_version,disabled_at,mfa_state from admin_users where id=1 for update",
+      );
+      const owner = result.rows[0];
+      if (!owner || owner.disabled_at || owner.mfa_state !== "active" || !owner.totp_secret_encrypted || !owner.totp_enabled_at) return false;
+      const passwordValid = await verifyPassword(password, owner.password_hash);
+      const step = passwordValid ? matchingTotpStep(decryptTotpSecret(owner.totp_secret_encrypted, this.env), code) : undefined;
+      if (step === undefined || owner.totp_last_step !== null && BigInt(owner.totp_last_step) >= BigInt(step)) {
+        await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.fresh_verification_failed','admin_user','1','{}'::jsonb)");
+        return false;
+      }
+      const consumed = await client.query(
+        "update admin_users set totp_last_step=$1 where id=1 and (totp_last_step is null or totp_last_step<$1)",
+        [step],
+      );
+      if (consumed.rowCount !== 1) return false;
+      await client.query("insert into audit_events (actor_admin_id,action,entity_type,entity_id,details) values (1,'admin.fresh_verification_succeeded','admin_user','1','{}'::jsonb)");
+      return true;
+    });
+  }
+
   async logout(request: AuthRequest): Promise<{ ok: true }> {
     assertAdminOrigin(request, this.env);
     const authorization = oneHeader(request, "authorization");

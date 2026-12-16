@@ -1,6 +1,6 @@
-# Auray MCP capability inventory proposal
+# Auray MCP capability inventory
 
-**Status:** Proposed in COD-490; nothing below is implemented as an MCP tool. Mapped against API source on 2026-12-16. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
+**Status:** Future business-tool inventory mapped against API source on 2026-12-16. None of the business tools below is implemented; the current server exposes only `diagnostic_ping` under `mcp:diagnostic`. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
 
 ## Tool contract conventions
 

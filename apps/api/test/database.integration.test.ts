@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -12,6 +13,11 @@ import { Pool, type PoolClient } from "pg";
 import { test } from "node:test";
 import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
+import { McpService } from "../src/mcp/mcp.service.js";
+import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
+import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
+import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
+import type Provider from "oidc-provider";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
 import { queryInventoryAnalytics } from "../src/analytics/queries/inventory-analytics.js";
@@ -203,11 +209,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("truncate store_settings");
   await pool.query("insert into store_settings(id,business_name) values(1,'Legacy inventory threshold setting')");
   const inventoryThresholdMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0029_inventory_low_stock_threshold.sql", import.meta.url))).digest("hex");
+  const mcpFoundationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0030_mcp_foundation.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [inventoryThresholdMigrationHash]);
+    // Rewind the following MCP migration too, so Drizzle can replay 0029 and
+    // 0030 in order instead of treating the later migration as already current.
+    await businessSettingsMigrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash]]);
     await businessSettingsMigrationClient.query("commit");
   } catch (error) {
     await businessSettingsMigrationClient.query("rollback");
@@ -276,6 +286,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        // The new foundation migration is now the latest ledger entry. Rewind it
+        // before replaying this older migration history or Drizzle skips the
+        // intentionally simulated legacy migrations below.
+        await migrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [mcpFoundationMigrationHash]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");
         await migrationClient.query("drop table if exists customers");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [customerRecordsMigrationHash]);
@@ -372,6 +387,292 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     assert.equal(Number((await pool.query("select count(*)::int as count from admin_sessions where revoked_at is not null")).rows[0]!.count), 1,
       "0012 revokes a populated pre-auth legacy session before credentials can be used under the new auth model");
   });
+
+  await context.test("MCP OAuth registration, resource validation, code use, refresh replay, scope reduction and revocation use PostgreSQL", async () => {
+    const envKeys = ["MCP_ENABLED", "MCP_RESOURCE_URI", "MCP_OAUTH_ISSUER", "MCP_OAUTH_JWKS", "MCP_COOKIE_KEYS", "ADMIN_AUTH_ORIGIN"] as const;
+    const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const signingJwk = { ...(privateKey.export({ format: "jwk" }) as Record<string, unknown>), kid: `pg-${randomUUID()}`, alg: "RS256", use: "sig" };
+    const resourceUri = "https://api.example.test/mcp";
+    const issuer = "https://api.example.test/oauth";
+    process.env.MCP_ENABLED = "true";
+    process.env.MCP_RESOURCE_URI = resourceUri;
+    process.env.MCP_OAUTH_ISSUER = issuer;
+    process.env.MCP_OAUTH_JWKS = JSON.stringify({ keys: [signingJwk] });
+    process.env.MCP_COOKIE_KEYS = randomBytes(32).toString("base64url");
+    process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+
+    const ownerSetting = await pool.query<{ access_enabled: boolean }>("select access_enabled from mcp_owner_settings where id=1");
+    const wasEnabled = ownerSetting.rows[0]?.access_enabled === true;
+    const persistence = new McpPersistenceService(pool);
+    const service = new McpService(persistence, {
+      authenticate: async () => ({ adminId: 1 }),
+      verifyFreshOwner: async () => true,
+    } as unknown as AdminAuthService);
+    const provider = (service as unknown as { provider: InstanceType<typeof Provider> }).provider;
+    assert.ok(provider, "expected the production MCP service to initialize the OAuth provider against PostgreSQL");
+    const adapter = (model: string) => new PostgresOidcAdapter(model, pool);
+    const clientRecords: string[] = [];
+    const clientIds: string[] = [];
+    let orphanId: string | undefined;
+    let server: ReturnType<typeof createServer> | undefined;
+
+    const register = async (name: string) => {
+      const clientId = `https://agent-${randomUUID()}.example.test/mcp`;
+      const result = await service.registerClient({ headers: {} } as never, {
+        clientId, name, applicationType: "native", redirectUris: ["http://127.0.0.1:43123/callback"],
+      }) as { data: { id: string } };
+      clientIds.push(clientId);
+      clientRecords.push(result.data.id);
+      return { clientId, recordId: result.data.id };
+    };
+
+    const postToken = async (values: Record<string, string>) => {
+      const response = await fetch(tokenEndpoint, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(values),
+      });
+      const body = await response.json() as Record<string, unknown>;
+      return { response, body };
+    };
+
+    let tokenEndpoint = "";
+    try {
+      await persistence.setOwnerAccess(true, 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='access.enabled' and details->>'ownerId'='1'")).rows[0]!.count) > 0, true,
+        "global access state and its audit record are committed together");
+      const original = await register("Original client metadata");
+      const originalProviderClient = await adapter("Client").find(original.clientId);
+      assert.equal(originalProviderClient?.client_name, "Original client metadata");
+      await assert.rejects(service.registerClient({ headers: {} } as never, {
+        clientId: original.clientId, name: "Replacement metadata", applicationType: "native", redirectUris: ["http://127.0.0.1:43123/callback"],
+      }));
+      assert.equal((await adapter("Client").find(original.clientId))?.client_name, "Original client metadata",
+        "a duplicate Auray client ID cannot overwrite provider metadata");
+
+      orphanId = `https://orphan-${randomUUID()}.example.test/mcp`;
+      const orphanMetadata = { client_id: orphanId, client_name: "Pre-existing provider record", application_type: "native", redirect_uris: ["http://127.0.0.1:43123/callback"], response_types: ["code"], grant_types: ["authorization_code", "refresh_token"], token_endpoint_auth_method: "none" };
+      await adapter("Client").upsert(orphanId, orphanMetadata);
+      await assert.rejects(service.registerClient({ headers: {} } as never, {
+        clientId: orphanId, name: "Should roll back", applicationType: "native", redirectUris: ["http://127.0.0.1:43123/callback"],
+      }));
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_clients where client_id=$1", [orphanId])).rows[0]!.count), 0,
+        "a provider-side uniqueness conflict rolls back the Auray client row");
+      assert.deepEqual(await adapter("Client").find(orphanId), orphanMetadata,
+        "a provider-side uniqueness conflict preserves the existing provider metadata");
+
+      const callback = provider.callback();
+      server = createServer((request, response) => {
+        const url = request.url ?? "/";
+        if (!url.startsWith("/oauth/")) { response.statusCode = 404; response.end(); return; }
+        request.url = url.slice("/oauth".length);
+        callback(request, response);
+      });
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server!.once("error", rejectListen);
+        server!.listen(0, "127.0.0.1", resolveListen);
+      });
+      const address = server.address() as AddressInfo;
+      tokenEndpoint = `http://127.0.0.1:${address.port}/oauth/token`;
+
+      const resourceClient = await register("Resource validation client");
+      const consentUrl = new URL(`/oauth/auth`, `http://127.0.0.1:${address.port}`);
+      consentUrl.search = new URLSearchParams({
+        client_id: resourceClient.clientId,
+        redirect_uri: "http://127.0.0.1:43123/callback",
+        response_type: "code",
+        scope: "mcp:diagnostic",
+        code_challenge: createHash("sha256").update("h".repeat(43)).digest("base64url"),
+        code_challenge_method: "S256",
+        resource: resourceUri,
+        state: randomUUID(),
+      }).toString();
+      const consentResponse = await fetch(consentUrl, {
+        redirect: "manual",
+        headers: { "x-forwarded-proto": "https", "x-forwarded-host": "api.example.test" },
+      });
+      assert.equal(consentResponse.status, 303, "OAuth creates an owner consent interaction");
+      const consentLocation = new URL(consentResponse.headers.get("location")!);
+      assert.equal(consentLocation.origin, "https://admin.example.test");
+      const consentInteractionId = consentLocation.searchParams.get("interaction");
+      assert.ok(consentInteractionId);
+      const consentInteraction = await provider.Interaction.find(consentInteractionId);
+      assert.ok(consentInteraction);
+      assert.equal(new URL(consentInteraction.returnTo).protocol, "https:", "trusted TLS proxy scheme is retained in the OAuth resume URL");
+      assert.equal(new URL(consentInteraction.returnTo).host, "api.example.test");
+      const denied = await service.completeInteraction({ headers: {} } as never, { uid: consentInteractionId, approve: false, scopes: [] });
+      assert.equal((denied as { data: { approved: boolean } }).data.approved, false);
+      assert.equal((await provider.Interaction.find(consentInteractionId))?.result?.error, "access_denied",
+        "the denial decision is stored through the same transaction as its audit event");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='authorization.denied' and outcome='denied'")).rows[0]!.count) > 0, true);
+
+      const unsupportedResourceUrl = new URL(`/oauth/auth`, `http://127.0.0.1:${address.port}`);
+      unsupportedResourceUrl.search = new URLSearchParams({
+        client_id: resourceClient.clientId,
+        redirect_uri: "http://127.0.0.1:43123/callback",
+        response_type: "code",
+        scope: "mcp:diagnostic",
+        code_challenge: createHash("sha256").update("v".repeat(43)).digest("base64url"),
+        code_challenge_method: "S256",
+        resource: "https://attacker.example.test/mcp",
+        state: randomUUID(),
+      }).toString();
+      const unsupportedResourceResponse = await fetch(unsupportedResourceUrl, { redirect: "manual" });
+      assert.equal(unsupportedResourceResponse.status, 303,
+        "OAuth redirects a validated authorization error to the registered client callback");
+      const unsupportedResourceRedirect = new URL(unsupportedResourceResponse.headers.get("location")!);
+      assert.equal(unsupportedResourceRedirect.origin + unsupportedResourceRedirect.pathname, "http://127.0.0.1:43123/callback");
+      assert.equal(unsupportedResourceRedirect.searchParams.get("error"), "invalid_target",
+        "the authorization server rejects an unsupported resource indicator before issuing an interaction");
+
+      const issueCode = async (clientId: string, clientRecordId: string, scopes: string[]) => {
+        const client = await provider.Client.find(clientId);
+        assert.ok(client);
+        const grant = new provider.Grant({ accountId: "1", client });
+        grant.resources = { [resourceUri]: scopes.join(" ") };
+        const grantId = await grant.save();
+        await persistence.withClientMutationLock(clientRecordId, () => persistence.saveGrantLocked(clientRecordId, grantId, scopes));
+        const verifier = randomBytes(32).toString("base64url");
+        const authorizationCode = new provider.AuthorizationCode({
+          accountId: "1", client, grantId, redirectUri: "http://127.0.0.1:43123/callback",
+          authTime: Math.floor(Date.now() / 1000), acr: "urn:auray:owner-mfa", amr: ["pwd", "otp"],
+          codeChallenge: createHash("sha256").update(verifier).digest("base64url"), codeChallengeMethod: "S256",
+          resource: resourceUri, scope: scopes.join(" "),
+        });
+        return { grantId, verifier, code: await authorizationCode.save() };
+      };
+      const redeemCode = (clientId: string, code: string, verifier: string) => postToken({
+        grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier,
+        redirect_uri: "http://127.0.0.1:43123/callback", resource: resourceUri,
+      });
+
+      const rotationClient = await register("Refresh rotation client");
+      const firstAuthorization = await issueCode(rotationClient.clientId, rotationClient.recordId, ["mcp:diagnostic"]);
+      const initialTokenResponse = await redeemCode(rotationClient.clientId, firstAuthorization.code, firstAuthorization.verifier);
+      assert.equal(initialTokenResponse.response.status, 200, JSON.stringify(initialTokenResponse.body));
+      const initialTokens = initialTokenResponse.body as { access_token: string; refresh_token: string };
+      const consumedCode = await provider.AuthorizationCode.find(firstAuthorization.code);
+      assert.equal(consumedCode?.consumed !== undefined, true, "authorization code consumption is persisted by the real PostgreSQL adapter");
+
+      const rotatedResponse = await postToken({ grant_type: "refresh_token", client_id: rotationClient.clientId, refresh_token: initialTokens.refresh_token, resource: resourceUri });
+      assert.equal(rotatedResponse.response.status, 200, JSON.stringify(rotatedResponse.body));
+      const rotatedTokens = rotatedResponse.body as { access_token: string; refresh_token: string };
+      assert.notEqual(rotatedTokens.refresh_token, initialTokens.refresh_token, "refresh rotates to a distinct token family member");
+      assert.equal((await provider.RefreshToken.find(initialTokens.refresh_token))?.consumed !== undefined, true,
+        "rotation persists the consumed state of the previous refresh token");
+      assert.ok(await provider.RefreshToken.find(rotatedTokens.refresh_token), "the replacement refresh token is persisted");
+
+      const reusedRefreshResponse = await postToken({ grant_type: "refresh_token", client_id: rotationClient.clientId, refresh_token: initialTokens.refresh_token, resource: resourceUri });
+      assert.equal(reusedRefreshResponse.response.status, 400);
+      assert.equal(reusedRefreshResponse.body.error, "invalid_grant", "reuse of a rotated refresh token is rejected");
+      const revokeDeadline = Date.now() + 3_000;
+      while (Date.now() < revokeDeadline && await persistence.grantScopes(rotationClient.recordId)) await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      assert.equal(await persistence.grantScopes(rotationClient.recordId), undefined,
+        "provider reuse detection revokes Auray's durable grant as well as the provider grant");
+      assert.equal(await provider.AccessToken.find(initialTokens.access_token), undefined);
+      assert.equal(await provider.AccessToken.find(rotatedTokens.access_token), undefined,
+        "reuse detection removes the full access-token family");
+      assert.equal(await provider.RefreshToken.find(rotatedTokens.refresh_token), undefined,
+        "reuse detection removes the replacement refresh token, so replay cannot leave the family usable");
+
+      const replayClient = await register("Authorization code replay client");
+      const replayAuthorization = await issueCode(replayClient.clientId, replayClient.recordId, ["mcp:diagnostic"]);
+      const replayFirstResponse = await redeemCode(replayClient.clientId, replayAuthorization.code, replayAuthorization.verifier);
+      assert.equal(replayFirstResponse.response.status, 200, JSON.stringify(replayFirstResponse.body));
+      const replayedCode = await redeemCode(replayClient.clientId, replayAuthorization.code, replayAuthorization.verifier);
+      assert.equal(replayedCode.response.status, 400);
+      assert.equal(replayedCode.body.error, "invalid_grant", "a consumed authorization code cannot be exchanged twice");
+
+      const scopeClient = await register("Scope reduction client");
+      const scopeAuthorization = await issueCode(scopeClient.clientId, scopeClient.recordId, ["mcp:diagnostic", "analytics:read"]);
+      const scopeTokensResponse = await redeemCode(scopeClient.clientId, scopeAuthorization.code, scopeAuthorization.verifier);
+      assert.equal(scopeTokensResponse.response.status, 200, JSON.stringify(scopeTokensResponse.body));
+      const scopeTokens = scopeTokensResponse.body as { access_token: string; refresh_token: string };
+      await service.reduceScopes({ headers: {} } as never, scopeClient.recordId, ["mcp:diagnostic"]);
+      const reducedProviderGrant = await provider.Grant.find(scopeAuthorization.grantId);
+      assert.equal(reducedProviderGrant?.getResourceScope(resourceUri), "mcp:diagnostic");
+      assert.deepEqual((await persistence.grantScopes(scopeClient.recordId))?.scopes, ["mcp:diagnostic"]);
+      const oldAccessToken = await provider.AccessToken.find(scopeTokens.access_token);
+      assert.equal(oldAccessToken?.scope?.split(" ").includes("analytics:read"), true);
+      const narrowedAuthorization = await persistence.authorizeGrant(scopeAuthorization.grantId, scopeClient.clientId);
+      assert.ok(narrowedAuthorization);
+      assert.equal(oldAccessToken?.scope?.split(" ").every((scope) => narrowedAuthorization.scopes.includes(scope)), false,
+        "an already-issued wider access token fails the live scope-subset check after reduction");
+
+      const concurrentMutation = await Promise.allSettled([
+        service.reduceScopes({ headers: {} } as never, scopeClient.recordId, ["mcp:diagnostic"]),
+        service.revoke({ headers: {} } as never, scopeClient.recordId),
+      ]);
+      assert.ok(concurrentMutation.some((result) => result.status === "fulfilled"), "at least one serialized owner mutation completes");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where client_record_id=$1 and action='integration.revoked' and outcome='succeeded'", [scopeClient.recordId])).rows[0]!.count), 1,
+        "explicit revocation and its audit event commit in the same mutation transaction");
+      assert.equal(await persistence.authorizeGrant(scopeAuthorization.grantId, scopeClient.clientId), undefined,
+        "concurrent scope reduction and revocation leave the integration revoked");
+      assert.equal(await provider.AccessToken.find(scopeTokens.access_token), undefined,
+        "revocation removes the existing PostgreSQL-backed access token");
+      assert.equal(await provider.RefreshToken.find(scopeTokens.refresh_token), undefined,
+        "revocation removes the existing PostgreSQL-backed refresh token");
+
+      const failureClient = await register("Provider failure client");
+      const failureAuthorization = await issueCode(failureClient.clientId, failureClient.recordId, ["mcp:diagnostic", "analytics:read"]);
+      const failureTokensResponse = await redeemCode(failureClient.clientId, failureAuthorization.code, failureAuthorization.verifier);
+      assert.equal(failureTokensResponse.response.status, 200, JSON.stringify(failureTokensResponse.body));
+      const failureTokens = failureTokensResponse.body as { access_token: string };
+      const grantAdapter = provider.Grant.adapter as unknown as { upsert: (...args: unknown[]) => Promise<void> };
+      const originalUpsert = grantAdapter.upsert;
+      grantAdapter.upsert = async () => { throw new Error("injected provider grant persistence failure"); };
+      try {
+        await assert.rejects(service.reduceScopes({ headers: {} } as never, failureClient.recordId, ["mcp:diagnostic"]));
+      } finally {
+        grantAdapter.upsert = originalUpsert;
+      }
+      assert.equal(await persistence.authorizeGrant(failureAuthorization.grantId, failureClient.clientId), undefined,
+        "provider persistence failure after a scope restriction revokes the integration fail-closed");
+      assert.equal(await provider.AccessToken.find(failureTokens.access_token), undefined,
+        "provider failure cleanup makes the previous token unusable");
+
+      const concurrentFailureClient = await register("Concurrent compensation client");
+      const concurrentFailureAuthorization = await issueCode(concurrentFailureClient.clientId, concurrentFailureClient.recordId, ["mcp:diagnostic", "analytics:read"]);
+      const originalConcurrentUpsert = grantAdapter.upsert;
+      let signalStarted!: () => void;
+      const providerSaveStarted = new Promise<void>((resolveStarted) => { signalStarted = resolveStarted; });
+      let failProviderSave!: () => void;
+      const providerSaveGate = new Promise<void>((resolveFailure) => { failProviderSave = resolveFailure; });
+      grantAdapter.upsert = async () => { signalStarted(); await providerSaveGate; throw new Error("injected concurrent provider save failure"); };
+      let waitingMutationSettled = false;
+      const failedReduction = service.reduceScopes({ headers: {} } as never, concurrentFailureClient.recordId, ["mcp:diagnostic"]);
+      try {
+        await providerSaveStarted;
+        const waitingMutation = service.reduceScopes({ headers: {} } as never, concurrentFailureClient.recordId, ["mcp:diagnostic"])
+          .finally(() => { waitingMutationSettled = true; });
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        assert.equal(waitingMutationSettled, false, "a competing mutation remains blocked while compensation holds the client lock");
+        failProviderSave();
+        await assert.rejects(failedReduction);
+        await assert.rejects(waitingMutation, "the waiting mutation sees the completed revocation instead of reporting success");
+        assert.equal(await persistence.authorizeGrant(concurrentFailureAuthorization.grantId, concurrentFailureClient.clientId), undefined);
+      } finally {
+        failProviderSave();
+        grantAdapter.upsert = originalConcurrentUpsert;
+      }
+    } finally {
+      if (server) await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
+      for (const clientId of clientIds) await adapter("Client").destroy(clientId).catch(() => undefined);
+      for (const recordId of clientRecords) {
+        await pool.query("delete from mcp_grants where client_id=$1", [recordId]).catch(() => undefined);
+        await pool.query("delete from mcp_audit_events where client_record_id=$1", [recordId]).catch(() => undefined);
+      }
+      if (clientRecords.length) await pool.query("delete from mcp_clients where id=any($1::uuid[])", [clientRecords]).catch(() => undefined);
+      if (orphanId) await adapter("Client").destroy(orphanId).catch(() => undefined);
+      if (ownerSetting.rows[0]) await persistence.setOwnerAccess(wasEnabled, 1).catch(() => undefined);
+      for (const key of envKeys) {
+        const value = previousEnv[key];
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  });
+
   await pool.query(`TRUNCATE TABLE
     active_policy, admin_account_security_challenges, admin_auth_challenges, admin_auth_rate_limits, admin_mfa_recovery_grants, admin_recovery_codes, admin_sessions, admin_users, audit_events, checkout_attempts, checkout_rate_limits,
     delivery_payment_events, delivery_quotes, email_delivery_events, email_outbox,
@@ -759,7 +1060,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 36, "expected all commerce, customer, admin-auth and media-recovery tables in public schema");
+  assert.equal(Number(tables[0]?.count), 41, "expected all commerce, customer, admin-auth, media-recovery and MCP foundation tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(

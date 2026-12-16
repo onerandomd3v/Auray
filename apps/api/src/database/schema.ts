@@ -839,6 +839,69 @@ export const storeSettings = pgTable(
   ],
 );
 
+export const mcpOwnerSettings = pgTable("mcp_owner_settings", {
+  id: smallint("id").primaryKey().default(1),
+  accessEnabled: boolean("access_enabled").notNull().default(false),
+  updatedAt: updatedAt(),
+  updatedBy: smallint("updated_by").references(() => adminUsers.id, { onDelete: "restrict" }),
+}, (table) => [check("mcp_owner_settings_singleton_id", sql`${table.id} = 1`)]);
+
+export const mcpClients = pgTable("mcp_clients", {
+  id: id(),
+  clientId: text("client_id").notNull().unique(),
+  clientName: varchar("client_name", { length: 160 }).notNull(),
+  applicationType: varchar("application_type", { length: 16 }).notNull(),
+  redirectUris: jsonb("redirect_uris").notNull(),
+  createdAt: createdAt(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => [
+  check("mcp_clients_type_check", sql`${table.applicationType} in ('web', 'native')`),
+  check("mcp_clients_redirect_array", sql`jsonb_typeof(${table.redirectUris}) = 'array'`),
+]);
+
+export const mcpGrants = pgTable("mcp_grants", {
+  id: id(),
+  clientRecordId: uuid("client_id").notNull().references(() => mcpClients.id, { onDelete: "restrict" }),
+  providerGrantId: varchar("provider_grant_id", { length: 512 }).unique(),
+  scopes: text("scopes").array().notNull(),
+  version: integer("version").notNull().default(1),
+  consentedAt: timestamp("consented_at", { withTimezone: true }).notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => [
+  check("mcp_grants_version_positive", sql`${table.version} > 0`),
+  check("mcp_grants_scopes_nonempty", sql`cardinality(${table.scopes}) > 0`),
+  uniqueIndex("mcp_grants_one_active_per_client").on(table.clientRecordId).where(sql`${table.revokedAt} is null`),
+]);
+
+export const mcpOauthRecords = pgTable("mcp_oauth_records", {
+  model: varchar("model", { length: 64 }).notNull(),
+  recordId: varchar("record_id", { length: 512 }).notNull(),
+  payload: jsonb("payload").notNull(),
+  grantId: varchar("grant_id", { length: 512 }),
+  uid: varchar("uid", { length: 512 }),
+  userCode: varchar("user_code", { length: 512 }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  consumedAt: bigint("consumed_at", { mode: "bigint" }),
+}, (table) => [
+  primaryKey({ columns: [table.model, table.recordId], name: "mcp_oauth_records_pk" }),
+  index("mcp_oauth_records_expiry_idx").on(table.expiresAt).where(sql`${table.expiresAt} is not null`),
+  index("mcp_oauth_records_uid_idx").on(table.model, table.uid).where(sql`${table.uid} is not null`),
+  index("mcp_oauth_records_grant_idx").on(table.grantId).where(sql`${table.grantId} is not null`),
+]);
+
+export const mcpAuditEvents = pgTable("mcp_audit_events", {
+  id: id(),
+  clientRecordId: uuid("client_record_id").references(() => mcpClients.id, { onDelete: "set null" }),
+  action: varchar("action", { length: 64 }).notNull(),
+  outcome: varchar("outcome", { length: 24 }).notNull(),
+  details: jsonb("details").notNull().default({}),
+  occurredAt: createdAt(),
+}, (table) => [
+  check("mcp_audit_outcome_check", sql`${table.outcome} in ('succeeded', 'denied', 'failed')`),
+  index("mcp_audit_events_recent_idx").on(table.occurredAt),
+]);
+
 export const schema = {
   activePolicy,
   adminSessions,
@@ -852,6 +915,11 @@ export const schema = {
   emailDeliveryEvents,
   emailOutbox,
   guestOrderTokens,
+  mcpAuditEvents,
+  mcpClients,
+  mcpGrants,
+  mcpOauthRecords,
+  mcpOwnerSettings,
   orderItems,
   orders,
   paymentAttempts,

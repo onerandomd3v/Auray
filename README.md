@@ -31,6 +31,8 @@ pnpm --filter @auray/api policy:activate-initial
 
 Storefront and Admin use the NestJS API at runtime. Configure their server-side API origins and, for Admin, the authenticated BFF settings in the app-specific `.env.example` files. Automated suites retain synthetic fixtures under app test directories; no runtime flag enables mock commerce or owner data.
 
+The optional MCP foundation is disabled by default and currently exposes only a transport diagnostic. See [MCP development and deployment prerequisites](docs/mcp-architecture.md) and [operations](docs/operations.md) before configuring it.
+
 ## Verification
 
 ```bash
