@@ -487,8 +487,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         state: randomUUID(),
       }).toString();
       const unsupportedResourceResponse = await fetch(unsupportedResourceUrl, { redirect: "manual" });
-      assert.equal(unsupportedResourceResponse.status, 400);
-      assert.match(await unsupportedResourceResponse.text(), /invalid_target/,
+      assert.equal(unsupportedResourceResponse.status, 303,
+        "OAuth redirects a validated authorization error to the registered client callback");
+      const unsupportedResourceRedirect = new URL(unsupportedResourceResponse.headers.get("location")!);
+      assert.equal(unsupportedResourceRedirect.origin + unsupportedResourceRedirect.pathname, "http://127.0.0.1:43123/callback");
+      assert.equal(unsupportedResourceRedirect.searchParams.get("error"), "invalid_target",
         "the authorization server rejects an unsupported resource indicator before issuing an interaction");
 
       const issueCode = async (clientId: string, clientRecordId: string, scopes: string[]) => {
