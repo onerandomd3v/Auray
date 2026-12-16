@@ -280,6 +280,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        // The new foundation migration is now the latest ledger entry. Rewind it
+        // before replaying this older migration history or Drizzle skips the
+        // intentionally simulated legacy migrations below.
+        await migrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [mcpFoundationMigrationHash]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");
         await migrationClient.query("drop table if exists customers");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [customerRecordsMigrationHash]);
