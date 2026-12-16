@@ -84,6 +84,29 @@ test("routine catalogue copy stays routine and settings writes return only a rev
   assert.deepEqual(settingResult.result, { version: 8 });
 });
 
+test("category and variant risk reflects the current record and requested change", async () => {
+  const catalogue = {
+    adminCategory: async () => ({ id, parentId: null, isActive: true }),
+    adminCategoryUpdate: async () => ({ id, revision: 2 }),
+    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
+    adminVariantUpdate: async () => ({ id, productId: id, revision: 2 }),
+  };
+  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never);
+  const categoryName = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { name: "Summer" } }, actor);
+  const categoryParent = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { parentId: "00000000-0000-4000-8000-000000000003" } }, actor);
+  const categoryActivation = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { isActive: false } }, actor);
+  const variantDescription = await adapters.execute("update_variant_details", { id, expectedRevision: 1, patch: { color: "Olive" } }, actor);
+  const variantPrice = await adapters.execute("update_variant_details", { id, expectedRevision: 1, patch: { priceKobo: 1200 } }, actor);
+  const variantActivation = await adapters.execute("update_variant_details", { id, expectedRevision: 1, patch: { isActive: false } }, actor);
+
+  assert.equal(categoryName.risk, "routine");
+  assert.equal(categoryParent.risk, "sensitive");
+  assert.equal(categoryActivation.risk, "sensitive");
+  assert.equal(variantDescription.risk, "routine");
+  assert.equal(variantPrice.risk, "sensitive");
+  assert.equal(variantActivation.risk, "sensitive");
+});
+
 test("customer correction and refund adapters remain blocked without trusted COD-494 evidence", async () => {
   const adapters = new McpWriteAdapters({} as never, {} as never, {} as never);
   const correction = await adapters.execute("correct_order_customer_association", { orderReference: "ARY-1", expectedCustomerId: null, targetCustomerId: id, reasonCode: "CUSTOMER_REQUEST" }, actor);
