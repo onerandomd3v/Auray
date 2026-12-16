@@ -206,7 +206,7 @@ test("production startup requires bounded BFF and TOTP encryption keyrings plus 
       ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "current",
       ADMIN_AUTH_ORIGIN: "https://admin.example.invalid",
     } as NodeJS.ProcessEnv),
-    { port: 4000, databaseUrl: "postgresql://a:b@localhost/auray" },
+    { port: 4000, databaseUrl: "postgresql://a:b@localhost/auray", mcpEnabled: false },
   );
   assert.throws(
     () => validateEnvironment({

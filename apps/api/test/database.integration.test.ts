@@ -203,11 +203,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("truncate store_settings");
   await pool.query("insert into store_settings(id,business_name) values(1,'Legacy inventory threshold setting')");
   const inventoryThresholdMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0029_inventory_low_stock_threshold.sql", import.meta.url))).digest("hex");
+  const mcpFoundationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0030_mcp_foundation.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [inventoryThresholdMigrationHash]);
+    // Rewind the following MCP migration too, so Drizzle can replay 0029 and
+    // 0030 in order instead of treating the later migration as already current.
+    await businessSettingsMigrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash]]);
     await businessSettingsMigrationClient.query("commit");
   } catch (error) {
     await businessSettingsMigrationClient.query("rollback");
