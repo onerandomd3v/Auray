@@ -5,7 +5,7 @@ import { registerMcpAnalyticsTools, type McpIntegrationContext } from "../src/mc
 
 type Registered = { config: Record<string, unknown>; handler: (args: unknown) => Promise<unknown> };
 
-function fixture(scopes: McpIntegrationContext["scopes"]) {
+function fixture(scopes: McpIntegrationContext["scopes"], auditOverride?: (name: string, outcome: string) => Promise<void>) {
   const tools = new Map<string, Registered>();
   const server = { registerTool: (name: string, config: Record<string, unknown>, handler: (args: unknown) => Promise<unknown>) => tools.set(name, { config, handler }) } as unknown as McpServer;
   const calls: string[] = [];
@@ -19,7 +19,10 @@ function fixture(scopes: McpIntegrationContext["scopes"]) {
   };
   const context: McpIntegrationContext = { clientId: "client", integrationId: "integration", scopes, requestId: "correlation-123" };
   const audit: Array<[string, string]> = [];
-  registerMcpAnalyticsTools(server, context, reads as never, async (name, _actor, outcome) => { audit.push([name, outcome]); });
+  registerMcpAnalyticsTools(server, context, reads as never, async (name, _actor, outcome) => {
+    audit.push([name, outcome]);
+    await auditOverride?.(name, outcome);
+  });
   return { tools, calls, audit };
 }
 
@@ -53,4 +56,26 @@ test("overview and recent-order projections withhold customer identity and audit
   assert.equal(result.structuredContent.data[0]?.customerName, undefined);
   assert.deepEqual(result.structuredContent.data[0]?.customerDetails, { state: "not_authorized" });
   assert.deepEqual(recent.audit, [["get_recent_orders", "succeeded"]]);
+});
+
+test("analytics rejects a result whose complete serialized envelope exceeds 512 KB", async () => {
+  const tools = new Map<string, Registered>();
+  const server = { registerTool: (name: string, config: Record<string, unknown>, handler: (args: unknown) => Promise<unknown>) => tools.set(name, { config, handler }) } as unknown as McpServer;
+  const audit: string[] = [];
+  const reads = { overview: async () => ({ largeText: "x".repeat(300_000) }) };
+  const context: McpIntegrationContext = { clientId: "client", integrationId: "integration", scopes: ["analytics:read"], requestId: "correlation-123" };
+  registerMcpAnalyticsTools(server, context, reads as never, async (_name, _actor, outcome) => { audit.push(outcome); });
+
+  const response = await tools.get("get_business_overview")?.handler({}) as { isError?: boolean; content: Array<{ text: string }>; structuredContent: { error?: { code?: string } } };
+  assert.equal(response.isError, true);
+  assert.equal(response.structuredContent.error?.code, "OUTPUT_TOO_LARGE");
+  assert.deepEqual(audit, ["failed"]);
+});
+
+test("analytics audit rejection fails closed without exposing persistence details", async () => {
+  const result = fixture(["analytics:read"], async () => { throw new Error("secret audit table and role detail"); });
+  const response = await result.tools.get("get_business_overview")?.handler({}) as { isError?: boolean; content: Array<{ text: string }>; structuredContent: { error?: { code?: string } } };
+  assert.equal(response.isError, true);
+  assert.equal(response.structuredContent.error?.code, "TEMPORARY_UNAVAILABLE");
+  assert.doesNotMatch(response.content[0]?.text ?? "", /secret audit table and role detail/);
 });

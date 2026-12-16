@@ -5,6 +5,7 @@ import { z, type ZodRawShape } from "zod";
 import type { McpAnalyticsReadService, McpReadActor } from "./mcp-read-services.js";
 import { safeMcpToolFailure } from "./mcp-domain-tools.js";
 import { ForbiddenException } from "@nestjs/common";
+import { executeAuditedMcpRead, type McpReadAudit } from "./mcp-tool-results.js";
 
 export type McpIntegrationContext = Readonly<{
   clientId: string;
@@ -13,8 +14,7 @@ export type McpIntegrationContext = Readonly<{
   requestId: string;
 }>;
 type InputShape = ZodRawShape;
-type AuditRead = (tool: string, context: McpIntegrationContext, outcome: "succeeded" | "denied" | "failed") => Promise<void>;
-const MAX_TOOL_RESULT_BYTES = 512_000;
+type AuditRead = McpReadAudit;
 
 const noArgs: InputShape = {};
 const periodArgs: InputShape = {
@@ -39,23 +39,10 @@ function register(
 ): void {
   if (!context.scopes.includes(scope)) return;
   server.registerTool(name, { description, inputSchema: z.object(inputSchema).strict(), annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (args) => {
-    try {
+    return executeAuditedMcpRead(name, context, audit, async () => {
       if (!context.scopes.includes(scope)) throw new Error("NOT_AUTHORIZED");
-      const result = await run(context as McpReadActor, args as Record<string, unknown>);
-      const text = JSON.stringify(result) ?? "null";
-      if (Buffer.byteLength(text, "utf8") > MAX_TOOL_RESULT_BYTES) {
-        await audit(name, context, "failed");
-        const safe = { code: "OUTPUT_TOO_LARGE", message: "The result exceeds the allowed size. Narrow the request and try again." };
-        return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: safe }) }], structuredContent: { error: safe } };
-      }
-      await audit(name, context, "succeeded");
-      return { content: [{ type: "text" as const, text }], structuredContent: result as Record<string, unknown> };
-    } catch (error) {
-      const denied = error instanceof ForbiddenException;
-      await audit(name, context, denied ? "denied" : "failed");
-      const safe = safeMcpToolFailure(error);
-      return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: safe }) }], structuredContent: { error: safe } };
-    }
+      return run(context as McpReadActor, args as Record<string, unknown>);
+    }, safeMcpToolFailure, (error) => error instanceof ForbiddenException);
   });
 }
 

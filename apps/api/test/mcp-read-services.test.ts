@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { McpAnalyticsReadService, McpOrderReadService, McpCustomerReadService, McpRefundSettingsReadService, type McpReadActor } from "../src/mcp/mcp-read-services.js";
+import { McpAnalyticsReadService, McpCatalogueReadService, McpOrderReadService, McpCustomerReadService, McpRefundSettingsReadService, type McpReadActor } from "../src/mcp/mcp-read-services.js";
 import { registerMcpDomainTools } from "../src/mcp/mcp-domain-tools.js";
 
 const actor = (scopes: McpReadActor["scopes"]): McpReadActor => ({ clientId: "client", integrationId: "integration", scopes, requestId: "correlation-123" });
@@ -26,13 +26,73 @@ test("fulfilment queue asks the business service not to load restricted sections
   assert.deepEqual(result, { total: 0, counts: {}, data: [] });
 });
 
-test("fulfilment history preserves event timestamps in its allowlisted projection", async () => {
+test("fulfilment-only reads include a separate allowlisted history without loading delivery data", async () => {
+  let fulfilmentHistoryCalls = 0;
+  let deliveryHistoryCalls = 0;
   const service = new McpOrderReadService({} as never, {
     read: async () => ({ orderReference: "ARY-1", orderStatus: "confirmed", fulfilmentStatus: "processing", version: "v1", latestDeliveryQuote: null, latestDeliveryPayment: null }),
-    historyPage: async () => ({ data: [{ at: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order", details: { private: true } }], nextCursor: null }),
+    fulfilmentHistoryPage: async () => { fulfilmentHistoryCalls += 1; return { data: [{ at: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order", details: { private: true } }], nextCursor: "next-fulfilment" }; },
+    deliveryHistoryPage: async () => { deliveryHistoryCalls += 1; return { data: [{ at: "2026-12-01T12:30:45.000000Z", action: "delivery.payment.recorded", entityType: "delivery_payment_event", details: { private: true } }], nextCursor: "next-delivery" }; },
   } as never, { readsEnabled: () => true } as never);
-  const result = await service.getFulfilment(actor(["fulfilment:read", "delivery:read"]), { orderReference: "ARY-1" });
-  assert.deepEqual(result.deliveryDetails.history.data, [{ occurredAt: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order" }]);
+  const result = await service.getFulfilment(actor(["fulfilment:read"]), { orderReference: "ARY-1" });
+  assert.deepEqual(result.history, { data: [{ occurredAt: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order" }], nextCursor: "next-fulfilment" });
+  assert.deepEqual(result.deliveryDetails, { state: "not_authorized" });
+  assert.equal(fulfilmentHistoryCalls, 1);
+  assert.equal(deliveryHistoryCalls, 0);
+});
+
+test("delivery history uses its own cursor and does not replace the fulfilment event page", async () => {
+  const options: Array<[number, string | undefined]> = [];
+  const service = new McpOrderReadService({} as never, {
+    read: async () => ({ orderReference: "ARY-1", orderStatus: "confirmed", fulfilmentStatus: "processing", version: "v1", latestDeliveryQuote: { id: "quote", amountKobo: "10", currency: "NGN", status: "accepted" }, latestDeliveryPayment: { id: "event", status: "paid", quoteId: "quote", recordedAt: "2026-12-01T12:30:45.000000Z" } }),
+    fulfilmentHistoryPage: async (_reference: string, limit: number, cursor?: string) => { options.push([limit, cursor]); return { data: [{ at: "2026-12-01T12:30:45.000000Z", action: "order.fulfilment.processing", entityType: "order" }], nextCursor: "next-fulfilment" }; },
+    deliveryHistoryPage: async (_reference: string, limit: number, cursor?: string) => { options.push([limit, cursor]); return { data: [{ at: "2026-12-02T12:30:45.000000Z", action: "delivery.payment.recorded", entityType: "delivery_payment_event", details: { secret: true } }], nextCursor: "next-delivery" }; },
+  } as never, { readsEnabled: () => true } as never);
+  const result = await service.getFulfilment(actor(["fulfilment:read", "delivery:read"]), { orderReference: "ARY-1", historyCursor: "fulfilment-cursor", deliveryHistoryCursor: "delivery-cursor" });
+  assert.equal(result.history.data[0]?.action, "order.fulfilment.processing");
+  assert.equal(result.deliveryDetails.history.data[0]?.action, "delivery.payment.recorded");
+  assert.equal(result.deliveryDetails.history.data[0]?.occurredAt, "2026-12-02T12:30:45.000000Z");
+  assert.equal("details" in result.deliveryDetails.history.data[0]!, false);
+  assert.deepEqual(options, [[25, "fulfilment-cursor"], [25, "delivery-cursor"]]);
+});
+
+test("catalogue pagination normalizes equivalent UUID casing and accepts its generated variant cursor", async () => {
+  const upperId = "123E4567-E89B-42D3-A456-426614174000";
+  const lowerId = upperId.toLowerCase();
+  let continuation = false;
+  const catalogue = {
+    adminVariantsPage: async (productId: string, _limit: number, cursor?: string) => {
+      assert.equal(productId, lowerId);
+      if (!cursor) return { data: [{ sku: "A" }], nextCursor: Buffer.from(JSON.stringify({ productId, sku: "A" + "\u0001".repeat(98) + "X" })).toString("base64url") };
+      assert.equal(cursor.length > 512, true);
+      assert.equal(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")).productId, productId);
+      continuation = true;
+      return { data: [{ sku: "B" }], nextCursor: null };
+    },
+  };
+  const service = new McpCatalogueReadService(catalogue as never, {} as never);
+  const first = await service.listVariants(actor(["catalogue:read"]), { productId: upperId, limit: 1 });
+  assert.ok(first.nextCursor);
+  const second = await service.listVariants(actor(["catalogue:read"]), { productId: lowerId, limit: 1, cursor: first.nextCursor });
+  assert.equal(second.data[0]?.sku, "B");
+  assert.equal(continuation, true);
+});
+
+test("product, subcategory and media pagination calls use normalized UUIDs", async () => {
+  const upperId = "ABCDEF12-3456-4789-ABCD-1234567890AB";
+  const normalized = upperId.toLowerCase();
+  const seen: string[] = [];
+  const catalogue = {
+    adminProduct: async (id: string) => { seen.push(`product:${id}`); return { id }; },
+    adminVariantsPage: async (id: string) => { seen.push(`variants:${id}`); return { data: [], nextCursor: null }; },
+    adminSubcategoriesPage: async (id: string) => { seen.push(`subcategory:${id}`); return { data: [], nextCursor: null }; },
+  };
+  const media = { listPublicMetadata: async (id: string) => { seen.push(`media:${id}`); return { data: [], nextCursor: null }; } };
+  const service = new McpCatalogueReadService(catalogue as never, media as never);
+  await service.getProduct(actor(["catalogue:read"]), upperId, {});
+  await service.listSubcategories(actor(["catalogue:read"]), { categoryId: upperId });
+  await service.listProductImageMetadata(actor(["catalogue:read"]), { productId: upperId });
+  assert.deepEqual(seen, [`product:${normalized}`, `variants:${normalized}`, `subcategory:${normalized}`, `media:${normalized}`]);
 });
 
 test("customer projection omits direct identifiers and financial metrics without both customer scopes", async () => {
@@ -91,6 +151,43 @@ test("domain tool discovery follows scopes and rejects unknown schema properties
   assert.equal(registered.has("get_business_settings"), false);
   assert.equal(registered.get("list_products")?.inputSchema.safeParse({ limit: 10 }).success, true);
   assert.equal(registered.get("list_products")?.inputSchema.safeParse({ limit: 10, sql: "select 1" }).success, false);
+});
+
+test("variant cursor schemas accept cursors emitted by maximum-length escaped SKUs", () => {
+  const registered = new Map<string, { inputSchema: { safeParse(value: unknown): { success: boolean } } }>();
+  const server = { registerTool: (name: string, config: { inputSchema: { safeParse(value: unknown): { success: boolean } } }) => registered.set(name, config) } as never;
+  registerMcpDomainTools(server, actor(["catalogue:read"]), {} as never, {} as never, {} as never, {} as never, async () => undefined);
+  const productId = "123e4567-e89b-42d3-a456-426614174000";
+  const sku = `A${"\u0001".repeat(98)}X`;
+  const cursor = Buffer.from(JSON.stringify({ productId, sku })).toString("base64url");
+  assert.ok(cursor.length > 512);
+  assert.equal(registered.get("list_variants")?.inputSchema.safeParse({ productId, cursor, limit: 1 }).success, true);
+  assert.equal(registered.get("get_product")?.inputSchema.safeParse({ id: productId, cursor, limit: 1 }).success, true);
+});
+
+test("domain tool audit rejection fails closed and does not expose persistence details", async () => {
+  const registered = new Map<string, { handler: (args: unknown) => Promise<unknown> }>();
+  const server = { registerTool: (name: string, _config: unknown, handler: (args: unknown) => Promise<unknown>) => registered.set(name, { handler }) } as never;
+  const settings = { getBusinessSettings: async () => ({ businessName: "Auray" }) };
+  registerMcpDomainTools(server, actor(["settings:read"]), {} as never, {} as never, {} as never, settings as never, async () => { throw new Error("private database role and table name"); });
+  const response = await registered.get("get_business_settings")?.handler({}) as { isError?: boolean; content: Array<{ text: string }>; structuredContent: { error?: { code?: string } } };
+  assert.equal(response.isError, true);
+  assert.equal(response.structuredContent.error?.code, "TEMPORARY_UNAVAILABLE");
+  assert.doesNotMatch(response.content[0]?.text ?? "", /private database role and table name/);
+});
+
+test("domain tools measure the complete serialized result envelope", async () => {
+  const registered = new Map<string, { handler: (args: unknown) => Promise<unknown> }>();
+  const server = { registerTool: (name: string, _config: unknown, handler: (args: unknown) => Promise<unknown>) => registered.set(name, { handler }) } as never;
+  const payload = { data: [{ description: "\n".repeat(105_000) }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), "utf8") < 512_000);
+  const catalogue = { listProducts: async () => payload };
+  const outcomes: string[] = [];
+  registerMcpDomainTools(server, actor(["catalogue:read"]), catalogue as never, {} as never, {} as never, {} as never, async (_name, _actor, outcome) => { outcomes.push(outcome); });
+  const response = await registered.get("list_products")?.handler({}) as { isError?: boolean; structuredContent: { error?: { code?: string } } };
+  assert.equal(response.isError, true);
+  assert.equal(response.structuredContent.error?.code, "OUTPUT_TOO_LARGE");
+  assert.deepEqual(outcomes, ["failed"]);
 });
 
 test("the read registry exposes exactly the approved 20 domain capabilities when scopes are granted", () => {

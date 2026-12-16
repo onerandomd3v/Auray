@@ -77,6 +77,21 @@ test("OAuth consume rejects replay when the database compare-and-set updates no 
   await assert.rejects(adapter.consume("used-code"), /expired or already consumed/);
 });
 
+test("marking a grant used succeeds only while its owner gate, client, grant and scopes still match", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  let rowCount: number | null = 1;
+  const persistence = new McpPersistenceService({
+    query: async (sql: string, values: unknown[]) => { statements.push({ sql, values }); return { rowCount, rows: [] }; },
+  } as never);
+  assert.equal(await persistence.markGrantUsed("provider-grant", "client-id", ["orders:read"]), true);
+  rowCount = 0;
+  assert.equal(await persistence.markGrantUsed("provider-grant", "client-id", ["orders:read"]), false);
+  assert.match(statements[0]?.sql ?? "", /s\.access_enabled=true/);
+  assert.match(statements[0]?.sql ?? "", /c\.revoked_at is null and g\.revoked_at is null/);
+  assert.match(statements[0]?.sql ?? "", /g\.scopes=\$3::text\[\]/);
+  assert.deepEqual(statements[0]?.values, ["provider-grant", "client-id", ["orders:read"]]);
+});
+
 test("OAuth replay-detection records insert once unless the prior record expired", async () => {
   const statements: string[] = [];
   const pool = {
@@ -268,7 +283,7 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
     method: "tools/call",
     params: { name: "diagnostic_ping", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
   };
-  const makeRequest = (authorization?: string) => Object.assign(Readable.from([JSON.stringify(body)]), {
+  const makeRequest = (authorization?: string, bodySource: string | AsyncIterable<string> = JSON.stringify(body)) => Object.assign(Readable.from(typeof bodySource === "string" ? [bodySource] : bodySource), {
     method: "POST", url: "/mcp", originalUrl: "/mcp",
     headers: {
       host: resource.host, ...(authorization === undefined ? { authorization: `Bearer ${"a".repeat(40)}` } : authorization ? { authorization } : {}),
@@ -292,8 +307,10 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
   const service = Object.create(McpService.prototype) as McpService;
   let sdkBody: unknown;
   let requestScopes: string[] = [];
+  let handlerCalls = 0;
+  let markGrantUsedCalls = 0;
   let providerScopes = "mcp:diagnostic";
-  const grant: { access_enabled: boolean; scopes: string[] } = { access_enabled: true, scopes: ["mcp:diagnostic"] };
+  const grant: { access_enabled: boolean; scopes: string[]; revoked_at: Date | null } = { access_enabled: true, scopes: ["mcp:diagnostic"], revoked_at: null };
   Object.assign(service, {
     deploymentEnabled: true,
     resource,
@@ -301,8 +318,8 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
     requestBuckets: new Map(),
     persistence: {
       hasDatabase: () => true,
-      authorizeGrant: async () => grant,
-      markGrantUsed: async () => undefined,
+      authorizeGrant: async () => grant.revoked_at ? undefined : grant,
+      markGrantUsed: async () => { markGrantUsedCalls += 1; return true; },
     },
     provider: {
       AccessToken: { find: async () => ({
@@ -315,6 +332,7 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
       Grant: { find: async () => ({ getResourceScope: () => providerScopes }) },
     },
     createRequestHandler: () => async (mcpRequest: { aurayMcp?: { scopes: string[] } }, handlerResponse: Response, parsedBody: unknown) => {
+      handlerCalls += 1;
       sdkBody = parsedBody;
       requestScopes = mcpRequest.aurayMcp?.scopes ?? [];
       handlerResponse.status(200).json({ accepted: true });
@@ -326,6 +344,27 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
   assert.deepEqual(sdkBody, body);
   assert.deepEqual(response.payload, { accepted: true });
 
+  let releaseBody!: () => void;
+  let bodyReadStarted!: () => void;
+  const bodyRead = new Promise<void>((resolve) => { bodyReadStarted = resolve; });
+  const waitingForBody: AsyncIterable<string> = (async function* () {
+    bodyReadStarted();
+    await new Promise<void>((resolve) => { releaseBody = resolve; });
+    yield JSON.stringify(body);
+  })();
+  const inFlightResponse = new Response();
+  const handlerCallsBeforeRevocation = handlerCalls;
+  const inFlight = (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest(undefined, waitingForBody) as never, inFlightResponse as never);
+  await bodyRead;
+  grant.revoked_at = new Date();
+  releaseBody();
+  await inFlight;
+  assert.equal(inFlightResponse.statusCode, 403);
+  assert.equal((inFlightResponse.payload as { error: { code: string } }).error.code, "MCP_ACCESS_DISABLED");
+  assert.equal(handlerCalls, handlerCallsBeforeRevocation);
+  assert.equal(markGrantUsedCalls, 1);
+
+  grant.revoked_at = null;
   grant.access_enabled = false;
   const disabledResponse = new Response();
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, disabledResponse as never);

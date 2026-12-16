@@ -112,6 +112,15 @@ async function waitForCaddy(child: ChildProcess, recentLogs: () => string): Prom
   throw new Error(`Caddy did not become ready for the HTTP trust-boundary test: ${recentLogs()}`);
 }
 
+async function closeServerBounded(server: Server): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 2_000);
+    timer.unref();
+    server.close(() => { clearTimeout(timer); resolve(); });
+    server.closeAllConnections();
+  });
+}
+
 test("Caddy trust-boundary HTTP harness carries login and MFA through signer and real BFF routes", { timeout: 20_000 }, async (t) => {
   const { createAdminProxy } = await import("../../../../infra/admin-proxy/server.mjs") as unknown as { createAdminProxy: ProxyFactory };
   let apiCalls = 0;
@@ -199,6 +208,22 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
   let caddyProcess: ChildProcess | undefined;
   let caddyLogs = "";
   const caddyContainerName = `auray-caddy-e2e-${process.pid}`;
+  t.after(async () => {
+    if (caddyProcess) {
+      caddyProcess.kill("SIGTERM");
+      const removal = spawnSync("docker", ["rm", "-f", caddyContainerName], { stdio: "ignore", timeout: 10_000 });
+      if (removal.error) caddyProcess.kill("SIGKILL");
+      if (caddyProcess.exitCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2_000);
+          timer.unref();
+          caddyProcess?.once("exit", () => { clearTimeout(timer); resolve(); });
+        });
+        if (caddyProcess.exitCode === null) caddyProcess.kill("SIGKILL");
+      }
+    }
+    await Promise.all([api, admin, signer, ...(caddy ? [caddy] : [])].map(closeServerBounded));
+  });
   if (realCaddyRuntime) {
     const workspaceRoot = resolve(process.cwd(), "../../..");
     const certPath = process.env.CADDY_TEST_CERT_PATH;
@@ -241,14 +266,6 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
     });
   }
   const caddyPort = caddy ? await listen(caddy, "127.0.0.1") : 443;
-  t.after(async () => {
-    if (caddyProcess) {
-      caddyProcess.kill("SIGTERM");
-      spawnSync("docker", ["rm", "-f", caddyContainerName], { stdio: "ignore" });
-    }
-    await Promise.all([api, admin, signer, ...(caddy ? [caddy] : [])].map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
-  });
-
   const forgedHeaders = {
     host: realCaddyRuntime ? "admin.example.invalid" : "attacker.example.test",
     origin: publicOrigin,

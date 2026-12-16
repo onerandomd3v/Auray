@@ -84,18 +84,32 @@ export class FulfilmentService {
     return { data: result.rows };
   }
   async historyPage(reference: string, limit: number, cursor?: string) {
+    return this.eventHistoryPage(reference, limit, cursor, "all");
+  }
+  async fulfilmentHistoryPage(reference: string, limit: number, cursor?: string) {
+    return this.eventHistoryPage(reference, limit, cursor, "fulfilment");
+  }
+  async deliveryHistoryPage(reference: string, limit: number, cursor?: string) {
+    return this.eventHistoryPage(reference, limit, cursor, "delivery");
+  }
+  private async eventHistoryPage(reference: string, limit: number, cursor: string | undefined, kind: "all" | "fulfilment" | "delivery") {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException({ code: "FULFILMENT_HISTORY_PAGE_INVALID" });
     const before = decodeFulfilmentCursor(cursor);
+    const eventFilter = kind === "fulfilment"
+      ? "entity_type='order' and action like 'order!_fulfilment.%' escape '!'"
+      : kind === "delivery"
+        ? "entity_type in ('delivery_quote','delivery_payment_event')"
+        : "entity_type in ('order','delivery_quote','delivery_payment_event')";
     const exists = await this.db().query("select 1 from orders where order_reference=$1", [reference]);
     if (!exists.rowCount) throw new NotFoundException({ code: "ORDER_NOT_FOUND" });
     if (before) {
-      const anchor = await this.db().query(`select 1 from audit_events where id=$1 and entity_type in ('order','delivery_quote','delivery_payment_event')
+      const anchor = await this.db().query(`select 1 from audit_events where id=$1 and ${eventFilter}
         and (entity_id=(select id::text from orders where order_reference=$2) or details->>'orderReference'=$2)`, [before.id, reference]);
       if (anchor.rowCount !== 1) throw new BadRequestException({ code: "FULFILMENT_CURSOR_INVALID" });
     }
     const rows = (await this.db().query<{ id: string; at: string; action: string; entityType: string }>(
       `select id,to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at,action,entity_type as "entityType" from audit_events
-       where entity_type in ('order','delivery_quote','delivery_payment_event')
+       where ${eventFilter}
          and (entity_id=(select id::text from orders where order_reference=$1) or details->>'orderReference'=$1)
          and ($2::timestamptz is null or (occurred_at,id)<($2::timestamptz,$3::uuid))
        order by occurred_at desc,id desc limit $4`,

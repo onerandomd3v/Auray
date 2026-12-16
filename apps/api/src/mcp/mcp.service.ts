@@ -367,8 +367,37 @@ export class McpService {
         response.status(400).json(mcpHeaderMismatchResponse(parsed.body));
         return;
       }
-      await this.persistence.markGrantUsed(token.grantId);
-      request.aurayMcp = { clientId: token.clientId, integrationId: grant.client_record_id, scopes: tokenScopes, requestId };
+
+      // Authorization may change while the request body is being received.
+      // Re-read every token and grant source immediately before tool dispatch.
+      const currentToken = await this.provider.AccessToken.find(accessToken.slice(7));
+      if (!currentToken || currentToken.isExpired || currentToken.aud !== this.resource.href || currentToken.grantId !== token.grantId || currentToken.clientId !== token.clientId) {
+        response.setHeader("WWW-Authenticate", `${challenge}, error="invalid_token"`);
+        response.status(401).json({ error: { code: "TOKEN_INVALID", message: "The access token is invalid or expired." } });
+        return;
+      }
+      const currentGrant = await this.persistence.authorizeGrant(currentToken.grantId, currentToken.clientId);
+      if (!currentGrant || !currentGrant.access_enabled) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      const currentProviderGrant = await this.provider.Grant.find(currentToken.grantId);
+      if (!currentProviderGrant) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      const currentTokenScopes = parseMcpScopeString(currentToken.scope);
+      const currentProviderScopes = parseMcpScopeString(currentProviderGrant.getResourceScope(this.resource.href));
+      const effectiveScopes = currentTokenScopes?.filter((scope) => currentGrant.scopes.includes(scope) && currentProviderScopes?.includes(scope));
+      if (!currentTokenScopes || !currentProviderScopes || !effectiveScopes || effectiveScopes.length !== currentTokenScopes.length) {
+        response.status(403).json({ error: { code: "SCOPE_REVOKED", message: "The integration permissions have changed." } });
+        return;
+      }
+      if (!await this.persistence.markGrantUsed(currentToken.grantId, currentToken.clientId, currentGrant.scopes)) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      request.aurayMcp = { clientId: currentToken.clientId, integrationId: currentGrant.client_record_id, scopes: effectiveScopes, requestId };
       if (!request.aurayMcp) throw new ServiceUnavailableException();
       // The SDK builds a fresh protocol server for this request. Capturing the
       // validated grant here keeps tool discovery and dispatch request-scoped.

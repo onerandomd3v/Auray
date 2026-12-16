@@ -78,8 +78,17 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0];
   }
 
-  async markGrantUsed(grantId: string): Promise<void> {
-    await this.db().query("update mcp_grants set last_used_at=clock_timestamp() where provider_grant_id=$1 and revoked_at is null", [grantId]);
+  async markGrantUsed(grantId: string, clientId: string, expectedScopes: string[]): Promise<boolean> {
+    const result = await this.db().query(
+      `update mcp_grants g set last_used_at=clock_timestamp()
+       from mcp_owner_settings s,mcp_clients c
+       where g.provider_grant_id=$1 and g.client_id=c.id and c.client_id=$2
+         and c.revoked_at is null and g.revoked_at is null and s.id=1 and s.access_enabled=true
+         and g.scopes=$3::text[]
+       returning g.provider_grant_id`,
+      [grantId, clientId, expectedScopes],
+    );
+    return result.rowCount === 1;
   }
 
   async listClients(): Promise<McpClientRow[]> {

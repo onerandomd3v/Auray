@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, NotFoundExc
 import { sql, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { DATABASE, type Database } from "../database/database.module.js";
+import { VARIANT_CURSOR_MAX_LENGTH } from "./catalogue-cursors.js";
 
 type Row = Record<string, unknown>;
 const SAFE_MAX = Number.MAX_SAFE_INTEGER;
@@ -427,7 +428,7 @@ function decodeCategoryCursor(value: string | undefined, parentId?: string): { s
 
 function decodeVariantCursor(value: string | undefined, productId: string): { sku: string } | undefined {
   if (value === undefined) return undefined;
-  if (!value || value.length > 512 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "CATALOGUE_VARIANT_CURSOR_INVALID" });
+  if (!value || value.length > VARIANT_CURSOR_MAX_LENGTH || !/^[A-Za-z0-9_-]+$/.test(value)) throw new BadRequestException({ code: "CATALOGUE_VARIANT_CURSOR_INVALID" });
   try {
     const raw = Buffer.from(value, "base64url"); if (raw.toString("base64url") !== value) throw new Error();
     const parsed = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;

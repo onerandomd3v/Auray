@@ -83,7 +83,7 @@ export class McpCatalogueReadService {
   }
 
   async getProduct(actor: McpReadActor, id: string, input: RecordValue) {
-    requireScopes(actor, "catalogue:read"); uuid(id);
+    requireScopes(actor, "catalogue:read"); id = uuid(id);
     const [product, variants] = await Promise.all([this.catalogue.adminProduct(id), this.catalogue.adminVariantsPage(id, pageValue(input.limit, 25, 100), input.cursor as string | undefined)]);
     const inventoryAllowed = actor.scopes.includes("inventory:read");
     return {
@@ -102,8 +102,8 @@ export class McpCatalogueReadService {
     return this.catalogue.adminCategoriesPage(pageValue(input.limit, 50, 100), input.cursor as string | undefined);
   }
   async listSubcategories(actor: McpReadActor, input: RecordValue) {
-    requireScopes(actor, "catalogue:read"); uuid(String(input.categoryId ?? ""));
-    return this.catalogue.adminSubcategoriesPage(String(input.categoryId), pageValue(input.limit, 50, 100), input.cursor as string | undefined);
+    requireScopes(actor, "catalogue:read"); const categoryId = uuid(String(input.categoryId ?? ""));
+    return this.catalogue.adminSubcategoriesPage(categoryId, pageValue(input.limit, 50, 100), input.cursor as string | undefined);
   }
   async getCategory(actor: McpReadActor, id: string) { requireScopes(actor, "catalogue:read"); uuid(id); return this.catalogue.adminCategory(id); }
   async listVariants(actor: McpReadActor, input: RecordValue) {
@@ -119,8 +119,8 @@ export class McpCatalogueReadService {
     return { ...variant, ...(inventoryAllowed ? { onHand } : {}), inventory: inventoryAllowed ? { state: "available" } : { state: "not_authorized" } };
   }
   async listProductImageMetadata(actor: McpReadActor, input: RecordValue) {
-    requireScopes(actor, "catalogue:read"); uuid(String(input.productId ?? ""));
-    return this.media.listPublicMetadata(String(input.productId), pageValue(input.limit, 20, 50), input.cursor as string | undefined);
+    requireScopes(actor, "catalogue:read"); const productId = uuid(String(input.productId ?? ""));
+    return this.media.listPublicMetadata(productId, pageValue(input.limit, 20, 50), input.cursor as string | undefined);
   }
 }
 
@@ -192,17 +192,19 @@ export class McpOrderReadService {
   async getFulfilment(actor: McpReadActor, input: RecordValue) {
     requireScopes(actor, "fulfilment:read"); const reference = orderReference(String(input.orderReference ?? ""));
     const deliveryAllowed = actor.scopes.includes("delivery:read");
-    const [read, history] = await Promise.all([
+    const [read, fulfilmentHistory, deliveryHistory] = await Promise.all([
       this.fulfilment.read(reference, { includeDelivery: deliveryAllowed, includeProductPayment: false }),
-      deliveryAllowed ? this.fulfilment.historyPage(reference, pageValue(input.historyLimit, 25, 50), input.historyCursor as string | undefined) : Promise.resolve(null),
+      this.fulfilment.fulfilmentHistoryPage(reference, pageValue(input.historyLimit, 25, 50), input.historyCursor as string | undefined),
+      deliveryAllowed ? this.fulfilment.deliveryHistoryPage(reference, pageValue(input.deliveryHistoryLimit, 25, 50), input.deliveryHistoryCursor as string | undefined) : Promise.resolve(null),
     ]);
     return {
       orderReference: read.orderReference,
       orderStatus: read.orderStatus,
       fulfilmentStatus: read.fulfilmentStatus,
       version: read.version,
+      history: { data: fulfilmentHistory.data.map(safeFulfilmentEvent), nextCursor: fulfilmentHistory.nextCursor },
       deliveryDetails: deliveryAllowed
-        ? { latestQuote: safeQuote(read.latestDeliveryQuote), latestPayment: safeDeliveryEvent(read.latestDeliveryPayment), history: { data: history?.data.map(safeFulfilmentEvent) ?? [], nextCursor: history?.nextCursor ?? null } }
+        ? { latestQuote: safeQuote(read.latestDeliveryQuote), latestPayment: safeDeliveryEvent(read.latestDeliveryPayment), history: { data: deliveryHistory?.data.map(safeFulfilmentEvent) ?? [], nextCursor: deliveryHistory?.nextCursor ?? null } }
         : { state: "not_authorized" },
     };
   }
