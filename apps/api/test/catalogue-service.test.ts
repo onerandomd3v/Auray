@@ -58,7 +58,7 @@ test("variant unique constraints return distinct structured SKU and option confl
   ]) {
     const tx = { execute: async (query: { queryChunks: unknown[] }) => {
       const { sql: statement } = new PgDialect().sqlToQuery(query as never);
-      if (statement.startsWith("select id,deletion_state from products")) return { rows: [{ id: "00000000-0000-4000-8000-000000000001", deletion_state: "active" }] };
+      if (statement.startsWith("select id,deletion_state,revision from products")) return { rows: [{ id: "00000000-0000-4000-8000-000000000001", deletion_state: "active", revision: 1 }] };
       if (statement.startsWith("insert into product_variants"))
       throw { code: "23505", constraint };
       return { rows: [] };
@@ -74,4 +74,72 @@ test("variant unique constraints return distinct structured SKU and option confl
       },
     );
   }
+});
+
+function productStatusService(currentRevision: number, readyImage: boolean) {
+  const statements: string[] = [];
+  const productId = "00000000-0000-4000-8000-000000000001";
+  const tx = { execute: async (query: { queryChunks: unknown[] }) => {
+    const { sql: statement } = new PgDialect().sqlToQuery(query as never);
+    statements.push(statement);
+    if (statement.includes("from products where id=$1 for update")) return { rows: [{ id: productId, categoryId: "00000000-0000-4000-8000-000000000002", status: "draft", deletionState: "active", revision: currentRevision }] };
+    if (statement.startsWith("select c.parent_id as \"parentId\"")) return { rows: [{ parentId: "00000000-0000-4000-8000-000000000003", grandparentId: null }] };
+    if (statement.includes("from product_media")) return { rows: readyImage ? [{ one: 1 }] : [] };
+    if (statement.startsWith("update products set status")) return { rows: [{ id: productId, status: "published", revision: currentRevision + 1 }] };
+    return { rows: [] };
+  } };
+  const database = { transaction: async <T>(callback: (transaction: typeof tx) => Promise<T>) => callback(tx) } as unknown as Database;
+  return { service: new CatalogueService(database), statements, transaction: tx };
+}
+
+test("product publication is atomic with required ready image evidence and expected revision", async () => {
+  const mcpActor = {
+    kind: "mcp-integration" as const, integrationId: "integration-1", clientId: "client-1", requestId: "request-1", scopes: ["catalogue:write" as const],
+  };
+  const withoutImage = productStatusService(3, false);
+  await assert.rejects(withoutImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft", mcpActor), (error: unknown) => {
+    const value = error as { getStatus?: () => number; getResponse?: () => unknown };
+    return value.getStatus?.() === 422 && JSON.stringify(value.getResponse?.()).includes("PRODUCT_IMAGE_REQUIRED");
+  });
+  assert.ok(withoutImage.statements.some((statement) => statement.includes("storage_state='ready'")));
+  assert.equal(withoutImage.statements.some((statement) => statement.startsWith("update products set status")), false);
+
+  const adminWithoutImage = productStatusService(3, false);
+  const adminSaved = await adminWithoutImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft");
+  assert.equal(adminSaved.status, "published", "existing Admin publication behavior remains unchanged");
+  assert.equal(adminWithoutImage.statements.some((statement) => statement.includes("from product_media")), false);
+
+  const withImage = productStatusService(3, true);
+  let hookTransaction: unknown;
+  const saved = await withImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft", {
+    ...mcpActor,
+    transactionHook: async (transaction) => { hookTransaction = transaction; },
+  });
+  assert.equal(saved.status, "published");
+  assert.equal(saved.revision, 4);
+  assert.equal((hookTransaction as { kind?: string; handle?: unknown }).kind, "drizzle");
+  assert.equal((hookTransaction as { handle?: unknown }).handle, withImage.transaction, "the future shared coordinator receives the same transaction used by the domain mutation");
+  assert.equal(withImage.statements.some((statement) => statement.startsWith("update products set status")), true);
+});
+
+test("stale product status versions are rejected before publication requirements are checked", async () => {
+  const { service, statements } = productStatusService(4, true);
+  await assert.rejects(service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft"), (error: unknown) => {
+    const value = error as { getStatus?: () => number; getResponse?: () => unknown };
+    return value.getStatus?.() === 409 && JSON.stringify(value.getResponse?.()).includes("PRODUCT_REVISION_CONFLICT");
+  });
+  assert.equal(statements.some((statement) => statement.includes("from product_media")), false);
+});
+
+test("unchanged MCP product status still enlists the transaction coordinator hook", async () => {
+  const { service, statements, transaction } = productStatusService(3, false);
+  let hookTransaction: unknown;
+  const result = await service.adminProductStatus("00000000-0000-4000-8000-000000000001", "draft", 3, "draft", {
+    kind: "mcp-integration", integrationId: "integration-1", clientId: "client-1", requestId: "request-1", scopes: ["catalogue:write"],
+    transactionHook: async (value) => { hookTransaction = value; },
+  });
+  assert.equal(result.status, "draft");
+  assert.equal(result.revision, 3);
+  assert.equal(hookTransaction && (hookTransaction as { handle?: unknown }).handle, transaction);
+  assert.equal(statements.some((statement) => statement.startsWith("update products set status")), false);
 });

@@ -12,7 +12,7 @@ import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { loadMcpRouteConfiguration } from "../runtime-config.js";
-import { MCP_SCOPES, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
+import { MCP_CONSENT_SCOPES, MCP_SCOPES, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
 import { McpPersistenceService } from "./mcp-persistence.service.js";
 import { MCP_PROTOCOL_VERSION, matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "./mcp-request-headers.js";
 import { registerMcpAnalyticsTools, type McpIntegrationContext } from "./mcp-analytics-tools.js";
@@ -471,7 +471,7 @@ export class McpService {
     const clientId = String(interaction.params.client_id ?? "");
     const record = await this.persistence.clientForConsent(clientId);
     if (!record || record.revoked_at || !this.deploymentEnabled) throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
-    return { data: safeInteraction(interaction, record.client_name, [...MCP_SCOPES]) };
+    return { data: safeInteraction(interaction, record.client_name, [...MCP_CONSENT_SCOPES]) };
   }
 
   async completeInteraction(request: OwnerRequest, input: { uid: string; approve: boolean; scopes: unknown; password?: string; code?: string }): Promise<Record<string, unknown>> {
@@ -483,7 +483,7 @@ export class McpService {
       if (!(await this.persistence.ownerAccessEnabled())) throw new ForbiddenException({ code: "MCP_ACCESS_DISABLED" });
     }
     const scopes = input.approve ? parseMcpScopes(input.scopes) : [];
-    if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.requestedScopes.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+    if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.requestedScopes.includes(scope) || !MCP_CONSENT_SCOPES.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!scopes || scopes.length === 0)) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!input.password || !input.code || !(await this.adminAuth.verifyFreshOwner(input.password, input.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
     if (!input.approve) {
@@ -505,8 +505,8 @@ export class McpService {
         }
         const currentInteraction = await this.getInteraction(input.uid);
         if (String(currentInteraction.params.client_id ?? "") !== clientId) throw new ForbiddenException({ code: "MCP_INTERACTION_INVALID" });
-        const currentDetails = safeInteraction(currentInteraction, data.clientName, data.requestedScopes) as { requestedScopes: McpScope[] };
-        if (scopes!.some((scope) => !currentDetails.requestedScopes.includes(scope))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+        const currentDetails = safeInteraction(currentInteraction, data.clientName, [...MCP_CONSENT_SCOPES]) as { requestedScopes: McpScope[] };
+        if (scopes!.some((scope) => !currentDetails.requestedScopes.includes(scope) || !MCP_CONSENT_SCOPES.includes(scope))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
 
         let providerGrant = currentInteraction.grantId ? await this.provider?.Grant.find(currentInteraction.grantId) : undefined;
         if (!providerGrant) providerGrant = new this.provider!.Grant({ accountId: "1", clientId });

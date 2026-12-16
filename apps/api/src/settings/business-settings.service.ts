@@ -9,6 +9,7 @@ import { isEmail } from "class-validator";
 import { sql } from "drizzle-orm";
 import { DATABASE, type Database } from "../database/database.module.js";
 import type { AdminCredential } from "../admin-auth/admin-auth.service.js";
+import { assertMcpWriteScopes, runMcpWriteTransactionHook, type McpWriteActor } from "../mcp/mcp-write-capabilities.js";
 import { DEFAULT_LOW_STOCK_THRESHOLD, MAX_LOW_STOCK_THRESHOLD, MIN_LOW_STOCK_THRESHOLD } from "./low-stock-threshold.js";
 
 const BUSINESS_SETTINGS_ADVISORY_LOCK = 432432;
@@ -132,8 +133,12 @@ export class BusinessSettingsService {
     };
   }
 
-  async update(input: BusinessSettingsInput, actor: AdminCredential): Promise<BusinessSettingsRecord> {
+  async update(input: BusinessSettingsInput, actor: AdminCredential | McpWriteActor): Promise<BusinessSettingsRecord> {
     const value = normalizeInput(input);
+    const integrationActor = "kind" in actor && actor.kind === "mcp-integration" ? actor : null;
+    if (integrationActor) assertMcpWriteScopes(integrationActor, "update_business_settings");
+    if (integrationActor && (!integrationActor.integrationId || !integrationActor.clientId || !integrationActor.requestId)) throw new ConflictException({ code: "MCP_ACTOR_INVALID" });
+    const actorAdminId = integrationActor ? null : (actor as AdminCredential).adminId;
     return this.db().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${BUSINESS_SETTINGS_ADVISORY_LOCK})`);
       const current = (await this.queryRows(tx, sql`
@@ -149,7 +154,7 @@ export class BusinessSettingsService {
       const saved = input.expectedVersion === null
         ? (await this.queryRows(tx, sql`
           insert into store_settings(id,business_name,support_email,support_phone,whatsapp_url,support_address,low_stock_threshold,version,updated_by)
-          values(1,${value.businessName},${value.supportEmail},${value.supportPhone},${value.whatsappUrl},${value.businessAddress},${value.lowStockThreshold},1,${actor.adminId})
+          values(1,${value.businessName},${value.supportEmail},${value.supportPhone},${value.whatsappUrl},${value.businessAddress},${value.lowStockThreshold},1,${actorAdminId})
           returning business_name as "businessName", support_email as "supportEmail", support_phone as "supportPhone",
             whatsapp_url as "whatsappUrl", support_address as "businessAddress", low_stock_threshold as "lowStockThreshold", version,
             created_at as "createdAt", updated_at as "updatedAt"
@@ -157,7 +162,7 @@ export class BusinessSettingsService {
         : (await this.queryRows(tx, sql`
           update store_settings set business_name=${value.businessName}, support_email=${value.supportEmail},
             support_phone=${value.supportPhone}, whatsapp_url=${value.whatsappUrl}, support_address=${value.businessAddress}, low_stock_threshold=${value.lowStockThreshold},
-            version=version+1, updated_by=${actor.adminId}, updated_at=clock_timestamp()
+            version=version+1, updated_by=${actorAdminId}, updated_at=clock_timestamp()
           where id=1 and version=${input.expectedVersion}
           returning business_name as "businessName", support_email as "supportEmail", support_phone as "supportPhone",
             whatsapp_url as "whatsappUrl", support_address as "businessAddress", low_stock_threshold as "lowStockThreshold", version,
@@ -171,8 +176,9 @@ export class BusinessSettingsService {
       const action = current ? "business_settings.updated" : "business_settings.created";
       await tx.execute(sql`
         insert into audit_events(actor_admin_id,action,entity_type,entity_id,details)
-        values(${actor.adminId},${action},'business_settings','1',${JSON.stringify({ version: Number(saved.version), changedFields })}::jsonb)
+        values(${actorAdminId},${action},'business_settings','1',${JSON.stringify({ version: Number(saved.version), changedFields, ...(integrationActor ? { actorType: integrationActor.kind, integrationId: integrationActor.integrationId, clientId: integrationActor.clientId, requestId: integrationActor.requestId, tool: "update_business_settings", ...(integrationActor.operationIdentity ? { operationIdentity: integrationActor.operationIdentity } : {}) } : {}) })}::jsonb)
       `);
+      await runMcpWriteTransactionHook(integrationActor ?? undefined, { kind: "drizzle", handle: tx });
       return mapRecord(saved);
     });
   }
