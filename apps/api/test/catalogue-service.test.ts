@@ -130,3 +130,16 @@ test("stale product status versions are rejected before publication requirements
   });
   assert.equal(statements.some((statement) => statement.includes("from product_media")), false);
 });
+
+test("unchanged MCP product status still enlists the transaction coordinator hook", async () => {
+  const { service, statements, transaction } = productStatusService(3, false);
+  let hookTransaction: unknown;
+  const result = await service.adminProductStatus("00000000-0000-4000-8000-000000000001", "draft", 3, "draft", {
+    kind: "mcp-integration", integrationId: "integration-1", clientId: "client-1", requestId: "request-1", scopes: ["catalogue:write"],
+    transactionHook: async (value) => { hookTransaction = value; },
+  });
+  assert.equal(result.status, "draft");
+  assert.equal(result.revision, 3);
+  assert.equal(hookTransaction && (hookTransaction as { handle?: unknown }).handle, transaction);
+  assert.equal(statements.some((statement) => statement.startsWith("update products set status")), false);
+});

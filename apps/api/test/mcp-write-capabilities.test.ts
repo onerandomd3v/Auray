@@ -154,7 +154,7 @@ test("all service-backed write adapters use domain services and return safe comm
   assert.deepEqual(results.map((result) => result.result), [
     { id, status: "draft", revision: 1 },
     { id, status: "draft", revision: 2 },
-    { id, status: "archived", revision: 2 },
+    { id, status: "archived", revision: 2, unchanged: false },
     { id, revision: 1 },
     { id, revision: 2 },
     { id, productId: id, revision: 1 },

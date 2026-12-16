@@ -57,7 +57,7 @@ export class McpWriteAdapters {
       }
       case "set_product_status": {
         const saved = await this.catalogue.adminProductStatus(String(input.id), String(input.status), Number(input.expectedRevision), String(input.expectedStatus), executionActor);
-        return committed(capability, operationIdentity, risk, { id: saved.id, status: saved.status, revision: Number(saved.revision) });
+        return committed(capability, operationIdentity, risk, { id: saved.id, status: saved.status, revision: Number(saved.revision), unchanged: Number(saved.revision) === Number(input.expectedRevision) });
       }
       case "create_category": {
         const saved = await this.catalogue.adminCategoryCreate(input, executionActor);
