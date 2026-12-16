@@ -107,6 +107,67 @@ test("category and variant risk reflects the current record and requested change
   assert.equal(variantActivation.risk, "sensitive");
 });
 
+test("all service-backed write adapters use domain services and return safe committed projections", async () => {
+  const calls: string[] = [];
+  const catalogue = {
+    adminProductCreate: async () => { calls.push("create_product_draft"); return { id, status: "draft", revision: 1, description: "private copy" }; },
+    adminProduct: async () => ({ id, status: "draft", categoryId: id, slug: "linen-top" }),
+    adminProductUpdate: async () => { calls.push("update_product_content"); return { id, status: "draft", revision: 2, description: "private copy" }; },
+    adminProductStatus: async () => { calls.push("set_product_status"); return { id, status: "archived", revision: 2, description: "private copy" }; },
+    adminCategoryCreate: async () => { calls.push("create_category"); return { id, revision: 1, description: "private copy" }; },
+    adminCategory: async () => ({ id, parentId: null, isActive: true }),
+    adminCategoryUpdate: async () => { calls.push("update_category"); return { id, revision: 2, description: "private copy" }; },
+    adminVariantCreate: async () => { calls.push("create_variant"); return { id, productId: id, revision: 1, priceKobo: "1000" }; },
+    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
+    adminVariantUpdate: async () => { calls.push("update_variant_details"); return { id, productId: id, revision: 2, priceKobo: "1200", onHand: 5 }; },
+    adjustVariantStock: async () => { calls.push("adjust_variant_stock"); return { id, before: 5, onHand: 4, reserved: 1, available: 3, revision: 2 }; },
+  };
+  const fulfilment = {
+    transition: async () => { calls.push("transition_fulfilment"); return { orderReference: "ARY-1", fulfilmentStatus: "processing", version: "2026-01-01T00:00:00.000000Z", unchanged: false }; },
+    createQuote: async () => { calls.push("create_delivery_quote"); return { id, amountKobo: "1000", currency: "NGN", status: "quoted", notes: "private note" }; },
+    updateQuote: async () => { calls.push("update_delivery_quote_status"); return { id, status: "accepted", notes: "private note" }; },
+    recordDeliveryPayment: async () => { calls.push("record_delivery_payment"); return { id, quoteId: id, status: "paid", unchanged: false, notes: "private note" }; },
+  };
+  const settings = { update: async () => { calls.push("update_business_settings"); return { version: 2, supportEmail: "private@example.test" }; } };
+  const adapters = new McpWriteAdapters(catalogue as never, fulfilment as never, settings as never);
+  const fullActor = { ...actor, scopes: [...actor.scopes, "fulfilment:write" as const, "delivery:write" as const, "settings:write" as const] };
+  const expectedVersion = "2026-01-01T00:00:00.000000Z";
+  const inputs: Array<[Parameters<typeof adapters.execute>[0], unknown]> = [
+    ["create_product_draft", { categoryId: id, slug: "linen-top", name: "Linen top" }],
+    ["update_product_content", { id, expectedRevision: 1, patch: { name: "Linen top" } }],
+    ["set_product_status", { id, expectedRevision: 1, expectedStatus: "draft", status: "archived" }],
+    ["create_category", { name: "Summer", slug: "summer" }],
+    ["update_category", { id, expectedRevision: 1, patch: { name: "Summer" } }],
+    ["create_variant", { productId: id, expectedProductRevision: 1, sku: "LINEN-M", size: "M", color: "Olive", priceKobo: 1000 }],
+    ["update_variant_details", { id, expectedRevision: 1, patch: { color: "Olive" } }],
+    ["adjust_variant_stock", { id, expectedStockRevision: 1, onHand: 4, reason: "Counted stock" }],
+    ["transition_fulfilment", { orderReference: "ARY-1", expectedVersion, status: "processing" }],
+    ["create_delivery_quote", { orderReference: "ARY-1", expectedVersion, expectedCurrentQuote: null, expectedCurrentPayment: null, amountKobo: 1000 }],
+    ["update_delivery_quote_status", { orderReference: "ARY-1", quoteId: id, expectedVersion, expectedCurrentQuote: { id, status: "quoted" }, expectedCurrentPayment: null, expectedStatus: "quoted", status: "accepted" }],
+    ["record_delivery_payment", { orderReference: "ARY-1", expectedVersion, expectedCurrentQuote: { id, status: "accepted" }, expectedCurrentPayment: null, quoteId: id, status: "paid" }],
+    ["update_business_settings", { expectedVersion: 1, businessName: "Auray", supportEmail: null, supportPhone: null, whatsappUrl: null, businessAddress: null, lowStockThreshold: 5 }],
+  ];
+  const results = [];
+  for (const [capability, input] of inputs) results.push(await adapters.execute(capability, input, fullActor));
+  assert.deepEqual(calls, inputs.map(([capability]) => capability));
+  assert.ok(results.every((result) => result.outcome === "committed"));
+  assert.deepEqual(results.map((result) => result.result), [
+    { id, status: "draft", revision: 1 },
+    { id, status: "draft", revision: 2 },
+    { id, status: "archived", revision: 2 },
+    { id, revision: 1 },
+    { id, revision: 2 },
+    { id, productId: id, revision: 1 },
+    { id, productId: id, revision: 2 },
+    { id, before: 5, onHand: 4, reserved: 1, available: 3, revision: 2 },
+    { orderReference: "ARY-1", fulfilmentStatus: "processing", version: expectedVersion, unchanged: false },
+    { id, amountKobo: "1000", currency: "NGN", status: "quoted" },
+    { id, status: "accepted" },
+    { id, quoteId: id, status: "paid", unchanged: false },
+    { version: 2 },
+  ]);
+});
+
 test("customer correction and refund adapters remain blocked without trusted COD-494 evidence", async () => {
   const adapters = new McpWriteAdapters({} as never, {} as never, {} as never);
   const correction = await adapters.execute("correct_order_customer_association", { orderReference: "ARY-1", expectedCustomerId: null, targetCustomerId: id, reasonCode: "CUSTOMER_REQUEST" }, actor);
