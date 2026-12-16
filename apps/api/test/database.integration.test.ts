@@ -768,7 +768,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 36, "expected all commerce, customer, admin-auth and media-recovery tables in public schema");
+  assert.equal(Number(tables[0]?.count), 41, "expected all commerce, customer, admin-auth, media-recovery and MCP foundation tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(
