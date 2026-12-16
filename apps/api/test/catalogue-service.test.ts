@@ -93,18 +93,26 @@ function productStatusService(currentRevision: number, readyImage: boolean) {
 }
 
 test("product publication is atomic with required ready image evidence and expected revision", async () => {
+  const mcpActor = {
+    kind: "mcp-integration" as const, integrationId: "integration-1", clientId: "client-1", requestId: "request-1", scopes: ["catalogue:write" as const],
+  };
   const withoutImage = productStatusService(3, false);
-  await assert.rejects(withoutImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft"), (error: unknown) => {
+  await assert.rejects(withoutImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft", mcpActor), (error: unknown) => {
     const value = error as { getStatus?: () => number; getResponse?: () => unknown };
     return value.getStatus?.() === 422 && JSON.stringify(value.getResponse?.()).includes("PRODUCT_IMAGE_REQUIRED");
   });
   assert.ok(withoutImage.statements.some((statement) => statement.includes("storage_state='ready'")));
   assert.equal(withoutImage.statements.some((statement) => statement.startsWith("update products set status")), false);
 
+  const adminWithoutImage = productStatusService(3, false);
+  const adminSaved = await adminWithoutImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft");
+  assert.equal(adminSaved.status, "published", "existing Admin publication behavior remains unchanged");
+  assert.equal(adminWithoutImage.statements.some((statement) => statement.includes("from product_media")), false);
+
   const withImage = productStatusService(3, true);
   let hookTransaction: unknown;
   const saved = await withImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft", {
-    kind: "mcp-integration", integrationId: "integration-1", clientId: "client-1", requestId: "request-1", scopes: ["catalogue:write"],
+    ...mcpActor,
     transactionHook: async (transaction) => { hookTransaction = transaction; },
   });
   assert.equal(saved.status, "published");
