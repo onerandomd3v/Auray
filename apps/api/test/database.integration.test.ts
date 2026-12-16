@@ -475,7 +475,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       tokenEndpoint = `http://127.0.0.1:${address.port}/oauth/token`;
 
       const resourceClient = await register("Resource validation client");
-      const unsupportedResourceUrl = new URL(`${issuer}/auth`);
+      const unsupportedResourceUrl = new URL(`/oauth/auth`, `http://127.0.0.1:${address.port}`);
       unsupportedResourceUrl.search = new URLSearchParams({
         client_id: resourceClient.clientId,
         redirect_uri: "http://127.0.0.1:43123/callback",
