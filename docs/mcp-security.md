@@ -1,6 +1,6 @@
 # Auray MCP security design
 
-**Status:** COD-491 implements the OAuth, Streamable HTTP and owner-consent foundation. Business tools, pending action approvals and provider effects described below remain unavailable until separately implemented and reviewed.
+**Status:** COD-491 implements the OAuth, Streamable HTTP and owner-consent foundation. COD-492 implements the scoped business read tools listed in the capability inventory. Pending action approvals, action status and provider effects described below remain unavailable.
 **Research checked:** 2026-12-16. See [architecture](mcp-architecture.md) and [tool inventory](mcp-tool-inventory.md).
 
 ## Trust boundaries
@@ -115,7 +115,7 @@ Operational logs and business audit records have different access and retention.
 
 ## Rate and resource limits
 
-Use the existing API and edge protections, then add per-integration limits and budgets for tool calls, concurrent calls, query page size, argument/output bytes and expensive analytics ranges. Apply stricter limits to login/authorization, CIMD metadata retrieval, discovery and refund proposal flows. Return `429` with bounded retry guidance; do not retry writes automatically. Limits must not create a new queue or service by default. COD-491 sets initial MCP request limits; tune production values from observed workload and client testing during COD-495.
+Use the existing API and edge protections, then add per-integration limits and budgets for tool calls, concurrent calls, query page size, argument/output bytes and expensive analytics ranges. MCP admission slots remain occupied until the request handler and its downstream read work settle, even if the HTTP response times out or the client disconnects. This bounds outstanding MCP work but does not cancel a database query. Apply stricter limits to login/authorization, CIMD metadata retrieval, discovery and refund proposal flows. Return `429` with bounded retry guidance; do not retry writes automatically. Limits must not create a new queue or service by default. COD-491 sets initial MCP request limits; tune production values from observed workload and client testing during COD-495.
 
 For CIMD or OAuth metadata fetching, defend against SSRF: HTTPS-only, validate hostname and every resolved IP, reject private/loopback/link-local/reserved destinations, bound response and time, restrict redirects, avoid cookies and credentials, and revalidate DNS to resist rebinding. Use validated issuer/redirect values and exact URI comparison; protect OAuth consent from CSRF and confused-deputy flows.
 

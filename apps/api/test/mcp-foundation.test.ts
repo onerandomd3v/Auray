@@ -309,6 +309,9 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
   let requestScopes: string[] = [];
   let handlerCalls = 0;
   let markGrantUsedCalls = 0;
+  let handlerGate: Promise<void> | undefined;
+  let handlerStarted: () => void = () => undefined;
+  const activeRequests = () => (service as unknown as { activeRequests: number }).activeRequests;
   let providerScopes = "mcp:diagnostic";
   const grant: { access_enabled: boolean; scopes: string[]; revoked_at: Date | null } = { access_enabled: true, scopes: ["mcp:diagnostic"], revoked_at: null };
   Object.assign(service, {
@@ -333,6 +336,7 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
     },
     createRequestHandler: () => async (mcpRequest: { aurayMcp?: { scopes: string[] } }, handlerResponse: Response, parsedBody: unknown) => {
       handlerCalls += 1;
+      if (handlerGate) { handlerStarted(); await handlerGate; }
       sdkBody = parsedBody;
       requestScopes = mcpRequest.aurayMcp?.scopes ?? [];
       handlerResponse.status(200).json({ accepted: true });
@@ -343,6 +347,23 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
   assert.equal(response.statusCode, 200);
   assert.deepEqual(sdkBody, body);
   assert.deepEqual(response.payload, { accepted: true });
+
+  let finishHandler!: () => void;
+  let startedHandler!: () => void;
+  const handlerStartedPromise = new Promise<void>((resolve) => { startedHandler = resolve; });
+  handlerStarted = startedHandler;
+  handlerGate = new Promise<void>((resolve) => { finishHandler = resolve; });
+  const disconnectedResponse = new Response();
+  const disconnectedRequest = (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, disconnectedResponse as never);
+  await handlerStartedPromise;
+  disconnectedResponse.destroyed = true;
+  disconnectedResponse.emit("close");
+  assert.equal(activeRequests(), 1);
+  finishHandler();
+  await disconnectedRequest;
+  handlerGate = undefined;
+  handlerStarted = () => undefined;
+  assert.equal(activeRequests(), 0);
 
   let releaseBody!: () => void;
   let bodyReadStarted!: () => void;
@@ -362,7 +383,7 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
   assert.equal(inFlightResponse.statusCode, 403);
   assert.equal((inFlightResponse.payload as { error: { code: string } }).error.code, "MCP_ACCESS_DISABLED");
   assert.equal(handlerCalls, handlerCallsBeforeRevocation);
-  assert.equal(markGrantUsedCalls, 1);
+  assert.equal(markGrantUsedCalls, 2);
 
   grant.revoked_at = null;
   grant.access_enabled = false;

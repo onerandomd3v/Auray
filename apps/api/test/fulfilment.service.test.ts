@@ -28,14 +28,15 @@ test("fulfilment and delivery history pages query separate allowlisted event cla
       if (sql.startsWith("select 1 from orders")) return { rowCount: 1, rows: [{}] };
       if (sql.startsWith("select 1 from audit_events")) return { rowCount: 1, rows: [{}] };
       const delivery = sql.includes("entity_type in ('delivery_quote','delivery_payment_event')");
-      return { rowCount: 1, rows: [{ id: "123e4567-e89b-42d3-a456-426614174000", at: "2026-12-01T12:30:45.000000Z", action: delivery ? "delivery.payment.recorded" : "order.fulfilment.processing", entityType: delivery ? "delivery_payment_event" : "order" }] };
+      const fulfilment = sql.includes("entity_type='order' and action like 'order.fulfilment.%'");
+      return { rowCount: 1, rows: fulfilment || delivery ? [{ id: "123e4567-e89b-42d3-a456-426614174000", at: "2026-12-01T12:30:45.000000Z", action: delivery ? "delivery.payment.recorded" : "order.fulfilment.processing", entityType: delivery ? "delivery_payment_event" : "order" }] : [] };
     },
   };
   const service = new FulfilmentService(pool as never);
   const fulfilment = await service.fulfilmentHistoryPage("ARY-1", 10);
   const delivery = await service.deliveryHistoryPage("ARY-1", 10);
   assert.equal(fulfilment.data[0]?.action, "order.fulfilment.processing");
-  assert.match(statements[1] ?? "", /action like 'order!_fulfilment\.%' escape '!'/);
+  assert.match(statements[1] ?? "", /entity_type='order' and action like 'order\.fulfilment\.%'/);
   assert.doesNotMatch(statements[1] ?? "", /delivery_quote|delivery_payment_event/);
   assert.match(statements[3] ?? "", /entity_type in \('delivery_quote','delivery_payment_event'\)/);
   assert.doesNotMatch(statements[3]?.split("from audit_events", 1)[0] ?? "", /details/);

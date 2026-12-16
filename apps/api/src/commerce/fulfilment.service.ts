@@ -96,7 +96,7 @@ export class FulfilmentService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new BadRequestException({ code: "FULFILMENT_HISTORY_PAGE_INVALID" });
     const before = decodeFulfilmentCursor(cursor);
     const eventFilter = kind === "fulfilment"
-      ? "entity_type='order' and action like 'order!_fulfilment.%' escape '!'"
+      ? "entity_type='order' and action like 'order.fulfilment.%'"
       : kind === "delivery"
         ? "entity_type in ('delivery_quote','delivery_payment_event')"
         : "entity_type in ('order','delivery_quote','delivery_payment_event')";

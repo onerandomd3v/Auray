@@ -310,8 +310,6 @@ export class McpService {
       clearTimeout(timeout);
       this.activeRequests--;
     };
-    response.once("finish", release);
-    response.once("close", release);
     request.setTimeout(20_000);
     try {
       const accessToken = request.headers.authorization;
@@ -405,6 +403,9 @@ export class McpService {
       await handler(request, response, parsed.body);
     } catch {
       if (!response.headersSent && !response.destroyed) response.status(503).json({ error: { code: "MCP_TEMPORARY_UNAVAILABLE", message: "The MCP request could not be completed." } });
+    } finally {
+      // A disconnected or timed-out response does not cancel downstream work.
+      // Keep the admission slot until the handler and its database work settle.
       release();
     }
   }
