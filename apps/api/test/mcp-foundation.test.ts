@@ -5,9 +5,9 @@ import test from "node:test";
 import { generateKeyPairSync } from "node:crypto";
 import type { Pool } from "pg";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
-import type { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
+import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
 import { McpService, type McpHttpApp } from "../src/mcp/mcp.service.js";
-import { validateEnvironment } from "../src/runtime-config.js";
+import { loadMcpRouteConfiguration, validateEnvironment } from "../src/runtime-config.js";
 import { hasDiagnosticScope, parseMcpScopeString, parseMcpScopes } from "../src/mcp/mcp-scopes.js";
 import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import { matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "../src/mcp/mcp-request-headers.js";
@@ -118,7 +118,7 @@ test("OAuth provider publishes path-aware authorization-server metadata and acce
   context.after(() => { for (const key of variables) { const value = previous[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const signingJwk = { ...(privateKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "test-signing-key", alg: "RS256", use: "sig" };
-  process.env.MCP_ENABLED = "false";
+  process.env.MCP_ENABLED = "true";
   process.env.MCP_RESOURCE_URI = "https://api.example.test/mcp";
   process.env.MCP_OAUTH_ISSUER = "https://api.example.test/oauth";
   process.env.MCP_OAUTH_JWKS = JSON.stringify({ keys: [signingJwk] });
@@ -375,4 +375,117 @@ test("MCP runtime requires exact HTTPS resource and issuer URIs plus key materia
   assert.equal(validateEnvironment(env).mcpEnabled, true);
   assert.throws(() => validateEnvironment({ ...env, MCP_RESOURCE_URI: "https://api.example.test/mcp/" }), /MCP_RESOURCE_URI/);
   assert.throws(() => validateEnvironment({ ...env, MCP_ENABLED: "yes" }), /MCP_ENABLED/);
+  for (const issuerPath of ["/mcp", "/mcp/oauth", "/v1", "/v1/oauth", "/health", "/ready", "/.well-known/oauth-protected-resource/mcp"]) {
+    assert.throws(() => validateEnvironment({ ...env, MCP_OAUTH_ISSUER: `https://api.example.test${issuerPath}` }), /must not overlap/);
+  }
+  const routes = loadMcpRouteConfiguration({ ...env, MCP_OAUTH_ISSUER: "https://api.example.test/oauth" });
+  assert.deepEqual(routes?.jsonParserExclusions, ["/mcp", "/.well-known/oauth-protected-resource/mcp", "/oauth"]);
+});
+
+test("disabled MCP ignores invalid MCP settings and contributes no parser or mounted routes", async (context) => {
+  const variables = ["MCP_ENABLED", "MCP_RESOURCE_URI", "MCP_OAUTH_ISSUER", "MCP_OAUTH_JWKS", "MCP_COOKIE_KEYS", "ADMIN_AUTH_ORIGIN"] as const;
+  const previous = Object.fromEntries(variables.map((key) => [key, process.env[key]]));
+  context.after(() => { for (const key of variables) { const value = previous[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  process.env.MCP_ENABLED = "false";
+  process.env.MCP_RESOURCE_URI = "not a URI";
+  process.env.MCP_OAUTH_ISSUER = "https://api.example.test/v1";
+  process.env.MCP_OAUTH_JWKS = "invalid private key settings";
+  process.env.MCP_COOKIE_KEYS = "invalid";
+  process.env.ADMIN_AUTH_ORIGIN = "not an origin";
+  assert.equal(loadMcpRouteConfiguration(process.env), null);
+  assert.equal(validateEnvironment(process.env).mcpEnabled, false);
+  const service = new McpService({ hasDatabase: () => false } as unknown as McpPersistenceService, {} as AdminAuthService);
+  const paths: string[] = [];
+  service.mount({ get: (path) => { paths.push(path); }, use: (path) => { paths.push(path); } } as unknown as McpHttpApp);
+  assert.deepEqual(paths, []);
+});
+
+test("OAuth provider initialization errors omit private signing JWK material", async (context) => {
+  const variables = ["MCP_ENABLED", "MCP_RESOURCE_URI", "MCP_OAUTH_ISSUER", "MCP_OAUTH_JWKS", "MCP_COOKIE_KEYS", "ADMIN_AUTH_ORIGIN"] as const;
+  const previous = Object.fromEntries(variables.map((key) => [key, process.env[key]]));
+  context.after(() => { for (const key of variables) { const value = previous[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const privateJwk = privateKey.export({ format: "jwk" }) as Record<string, unknown>;
+  process.env.MCP_ENABLED = "true";
+  process.env.MCP_RESOURCE_URI = "https://api.example.test/mcp";
+  process.env.MCP_OAUTH_ISSUER = "https://api.example.test/oauth";
+  process.env.MCP_OAUTH_JWKS = JSON.stringify({ keys: [{ ...privateJwk, kid: "bad-key", alg: "RS256", use: "sig", key_ops: ["encrypt"] }] });
+  process.env.MCP_COOKIE_KEYS = Buffer.alloc(32, 4).toString("base64url");
+  process.env.ADMIN_AUTH_ORIGIN = "https://admin.example.test";
+  let failure: unknown;
+  try { new McpService({ hasDatabase: () => true, oidcAdapter: () => ({}) } as unknown as McpPersistenceService, {} as AdminAuthService); }
+  catch (error) { failure = error; }
+  assert.ok(failure instanceof Error);
+  assert.match(failure.message, /provider initialization failed/);
+  assert.equal(JSON.stringify(failure).includes(String(privateJwk.d)), false);
+  assert.equal((failure as Error & { cause?: unknown }).cause, undefined);
+});
+
+test("global access and denial persistence roll back when their audit insert fails", async () => {
+  for (const operation of ["access", "denial"] as const) {
+    const statements: string[] = [];
+    const connection = {
+      query: async (sql: string) => {
+        statements.push(sql.trim().split(/\s+/).slice(0, 3).join(" "));
+        if (sql.includes("insert into mcp_audit_events")) throw new Error("injected audit failure");
+        return { rowCount: 1, rows: [] };
+      },
+      release: () => undefined,
+    };
+    const persistence = new McpPersistenceService({ connect: async () => connection } as unknown as Pool);
+    if (operation === "access") {
+      await assert.rejects(persistence.setOwnerAccess(true, 1), /injected audit failure/);
+    } else {
+      await assert.rejects(persistence.saveDeniedInteraction("interaction-uid", { jti: "interaction-uid", kind: "Interaction" }, 60), /injected audit failure/);
+    }
+    assert.equal(statements[0], "begin");
+    assert.ok(statements.some((statement) => statement.startsWith(operation === "access" ? "update mcp_owner_settings" : "insert into mcp_oauth_records")));
+    assert.ok(statements.some((statement) => statement.startsWith("insert into mcp_audit_events")));
+    assert.equal(statements.at(-1), "rollback");
+  }
+});
+
+test("consent approval compensation uses the existing client lock", async () => {
+  const interaction = {
+    uid: "interaction_uid_approval",
+    exp: Math.floor(Date.now() / 1000) + 300,
+    params: { client_id: "https://agent.example.test/client", redirect_uri: "http://127.0.0.1:43123/callback", code_challenge_method: "S256", scope: "mcp:diagnostic" },
+    prompt: { name: "consent" }, session: null, returnTo: "https://api.example.test/oauth/resume", result: undefined,
+    save: async () => interaction.uid,
+  };
+  class Grant {
+    resources: Record<string, string> = {};
+    rejected: { resources: Record<string, string> } = { resources: {} };
+    constructor() {}
+    getResourceScope(resource: string) { return this.resources[resource] ?? ""; }
+    getRejectedResourceScope(resource: string) { return this.rejected.resources[resource] ?? ""; }
+    async save() { return "provider-grant-id"; }
+    static async find() { return undefined; }
+  }
+  let locked = false;
+  let compensationCalls = 0;
+  const persistence = {
+    ownerAccessEnabled: async () => true,
+    registeredRedirects: async () => ({ redirect_uris: [interaction.params.redirect_uri], revoked_at: null }),
+    clientForConsent: async () => ({ client_name: "Test agent", revoked_at: null }),
+    activeClientRecord: async () => "00000000-0000-4000-8000-000000000001",
+    withClientMutationLock: async (_id: string, operation: () => Promise<unknown>) => { locked = true; try { return await operation(); } finally { locked = false; } },
+    saveGrantLocked: async () => undefined,
+    audit: async () => { throw new Error("injected audit failure"); },
+    revokeClientLocked: async () => { assert.equal(locked, true); compensationCalls += 1; },
+    revokeClient: async () => { assert.fail("compensation must not reacquire the client lock"); },
+  } as unknown as McpPersistenceService;
+  const service = Object.create(McpService.prototype) as McpService;
+  Object.assign(service, {
+    deploymentEnabled: true,
+    resource: new URL("https://api.example.test/mcp"),
+    issuer: new URL("https://api.example.test/oauth"),
+    adminAuth: { authenticate: async () => ({ adminId: 1 }), verifyFreshOwner: async () => true },
+    persistence,
+    provider: { Interaction: { find: async () => interaction }, Grant },
+  });
+  await assert.rejects(service.completeInteraction({ headers: {} } as never, {
+    uid: interaction.uid, approve: true, scopes: ["mcp:diagnostic"], password: "owner-password", code: "123456",
+  }), /injected audit failure/);
+  assert.equal(compensationCalls, 1);
 });

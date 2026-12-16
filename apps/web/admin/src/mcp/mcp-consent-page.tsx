@@ -91,7 +91,7 @@ export function McpConsentPage({ interactionId }: { interactionId: string }) {
           </fieldset>
           <div className="grid gap-4 sm:grid-cols-2"><Input id="mcp-consent-password" label="Confirm owner password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} required /><Input id="mcp-consent-code" label="Authenticator code" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.currentTarget.value)} required /></div>
           <p className="m-0 text-caption text-text-muted">Approving requires your password and current authenticator code. You can choose fewer permissions than requested.</p>
-          <div className="flex flex-wrap gap-3"><Button disabled={saving || selected.length === 0 || !/^\d{6}$/.test(code)}>Approve selected permissions</Button><Button variant="secondary" disabled={saving} onClick={(event) => { event.preventDefault(); void decide(false); }}>Deny</Button></div>
+          <div className="flex flex-wrap gap-3"><Button type="submit" disabled={saving || selected.length === 0 || !/^\d{6}$/.test(code)}>Approve selected permissions</Button><Button type="button" variant="secondary" disabled={saving} onClick={(event) => { event.preventDefault(); void decide(false); }}>Deny</Button></div>
         </form>
       </section>
     </>}

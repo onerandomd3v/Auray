@@ -440,6 +440,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     let tokenEndpoint = "";
     try {
       await persistence.setOwnerAccess(true, 1);
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='access.enabled' and details->>'ownerId'='1'")).rows[0]!.count) > 0, true,
+        "global access state and its audit record are committed together");
       const original = await register("Original client metadata");
       const originalProviderClient = await adapter("Client").find(original.clientId);
       assert.equal(originalProviderClient?.client_name, "Original client metadata");
@@ -475,6 +477,36 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       tokenEndpoint = `http://127.0.0.1:${address.port}/oauth/token`;
 
       const resourceClient = await register("Resource validation client");
+      const consentUrl = new URL(`/oauth/auth`, `http://127.0.0.1:${address.port}`);
+      consentUrl.search = new URLSearchParams({
+        client_id: resourceClient.clientId,
+        redirect_uri: "http://127.0.0.1:43123/callback",
+        response_type: "code",
+        scope: "mcp:diagnostic",
+        code_challenge: createHash("sha256").update("h".repeat(43)).digest("base64url"),
+        code_challenge_method: "S256",
+        resource: resourceUri,
+        state: randomUUID(),
+      }).toString();
+      const consentResponse = await fetch(consentUrl, {
+        redirect: "manual",
+        headers: { "x-forwarded-proto": "https", "x-forwarded-host": "api.example.test" },
+      });
+      assert.equal(consentResponse.status, 303, "OAuth creates an owner consent interaction");
+      const consentLocation = new URL(consentResponse.headers.get("location")!);
+      assert.equal(consentLocation.origin, "https://admin.example.test");
+      const consentInteractionId = consentLocation.searchParams.get("interaction");
+      assert.ok(consentInteractionId);
+      const consentInteraction = await provider.Interaction.find(consentInteractionId);
+      assert.ok(consentInteraction);
+      assert.equal(new URL(consentInteraction.returnTo).protocol, "https:", "trusted TLS proxy scheme is retained in the OAuth resume URL");
+      assert.equal(new URL(consentInteraction.returnTo).host, "api.example.test");
+      const denied = await service.completeInteraction({ headers: {} } as never, { uid: consentInteractionId, approve: false, scopes: [] });
+      assert.equal((denied as { data: { approved: boolean } }).data.approved, false);
+      assert.equal((await provider.Interaction.find(consentInteractionId))?.result?.error, "access_denied",
+        "the denial decision is stored through the same transaction as its audit event");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='authorization.denied' and outcome='denied'")).rows[0]!.count) > 0, true);
+
       const unsupportedResourceUrl = new URL(`/oauth/auth`, `http://127.0.0.1:${address.port}`);
       unsupportedResourceUrl.search = new URLSearchParams({
         client_id: resourceClient.clientId,
@@ -573,6 +605,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         service.revoke({ headers: {} } as never, scopeClient.recordId),
       ]);
       assert.ok(concurrentMutation.some((result) => result.status === "fulfilled"), "at least one serialized owner mutation completes");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where client_record_id=$1 and action='integration.revoked' and outcome='succeeded'", [scopeClient.recordId])).rows[0]!.count), 1,
+        "explicit revocation and its audit event commit in the same mutation transaction");
       assert.equal(await persistence.authorizeGrant(scopeAuthorization.grantId, scopeClient.clientId), undefined,
         "concurrent scope reduction and revocation leave the integration revoked");
       assert.equal(await provider.AccessToken.find(scopeTokens.access_token), undefined,
@@ -597,6 +631,31 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "provider persistence failure after a scope restriction revokes the integration fail-closed");
       assert.equal(await provider.AccessToken.find(failureTokens.access_token), undefined,
         "provider failure cleanup makes the previous token unusable");
+
+      const concurrentFailureClient = await register("Concurrent compensation client");
+      const concurrentFailureAuthorization = await issueCode(concurrentFailureClient.clientId, concurrentFailureClient.recordId, ["mcp:diagnostic", "analytics:read"]);
+      const originalConcurrentUpsert = grantAdapter.upsert;
+      let signalStarted!: () => void;
+      const providerSaveStarted = new Promise<void>((resolveStarted) => { signalStarted = resolveStarted; });
+      let failProviderSave!: () => void;
+      const providerSaveGate = new Promise<void>((resolveFailure) => { failProviderSave = resolveFailure; });
+      grantAdapter.upsert = async () => { signalStarted(); await providerSaveGate; throw new Error("injected concurrent provider save failure"); };
+      let waitingMutationSettled = false;
+      const failedReduction = service.reduceScopes({ headers: {} } as never, concurrentFailureClient.recordId, ["mcp:diagnostic"]);
+      try {
+        await providerSaveStarted;
+        const waitingMutation = service.reduceScopes({ headers: {} } as never, concurrentFailureClient.recordId, ["mcp:diagnostic"])
+          .finally(() => { waitingMutationSettled = true; });
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        assert.equal(waitingMutationSettled, false, "a competing mutation remains blocked while compensation holds the client lock");
+        failProviderSave();
+        await assert.rejects(failedReduction);
+        await assert.rejects(waitingMutation, "the waiting mutation sees the completed revocation instead of reporting success");
+        assert.equal(await persistence.authorizeGrant(concurrentFailureAuthorization.grantId, concurrentFailureClient.clientId), undefined);
+      } finally {
+        failProviderSave();
+        grantAdapter.upsert = originalConcurrentUpsert;
+      }
     } finally {
       if (server) await new Promise<void>((resolveClose) => server!.close(() => resolveClose()));
       for (const clientId of clientIds) await adapter("Client").destroy(clientId).catch(() => undefined);

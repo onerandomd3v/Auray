@@ -6,6 +6,56 @@ export interface RuntimeConfig {
   mcpEnabled: boolean;
 }
 
+export interface McpRouteConfiguration {
+  resourceUri: string;
+  issuerUri: string;
+  adminOrigin: string;
+  resourceMetadataPath: string;
+  issuerPath: string;
+  issuerMetadataPath: string;
+  jsonParserExclusions: string[];
+}
+
+function exactHttpsUri(value: string | undefined, name: string): URL {
+  try {
+    const uri = new URL(value ?? "");
+    if (uri.href !== value || uri.protocol !== "https:" || uri.username || uri.password || uri.search || uri.hash || uri.pathname === "/" || uri.pathname.endsWith("/")) throw new Error();
+    return uri;
+  } catch {
+    throw new Error(`${name} must be an exact HTTPS URI with a path.`);
+  }
+}
+
+function pathsOverlap(left: string, right: string): boolean {
+  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+}
+
+/** Parses MCP routes only when enabled; both route mounting and parser exclusions use this result. */
+export function loadMcpRouteConfiguration(env: NodeJS.ProcessEnv): McpRouteConfiguration | null {
+  if (env.MCP_ENABLED !== "true") return null;
+  const resource = exactHttpsUri(env.MCP_RESOURCE_URI, "MCP_RESOURCE_URI");
+  const issuer = exactHttpsUri(env.MCP_OAUTH_ISSUER, "MCP_OAUTH_ISSUER");
+  const adminOrigin = new URL(env.ADMIN_AUTH_ORIGIN ?? "");
+  if (adminOrigin.protocol !== "https:" || adminOrigin.origin !== env.ADMIN_AUTH_ORIGIN || adminOrigin.username || adminOrigin.password || adminOrigin.search || adminOrigin.hash) {
+    throw new Error("ADMIN_AUTH_ORIGIN must be an exact HTTPS origin when MCP_ENABLED=true.");
+  }
+  const reserved = ["/mcp", "/v1", "/health", "/ready", "/.well-known"];
+  if (reserved.some((path) => pathsOverlap(issuer.pathname, path))) {
+    throw new Error("MCP_OAUTH_ISSUER path must not overlap MCP, REST, health, readiness, or well-known routes.");
+  }
+  const resourceMetadataPath = "/.well-known/oauth-protected-resource/mcp";
+  const issuerMetadataPath = `/.well-known/oauth-authorization-server${issuer.pathname}`;
+  return {
+    resourceUri: resource.href,
+    issuerUri: issuer.href,
+    adminOrigin: adminOrigin.origin,
+    resourceMetadataPath,
+    issuerPath: issuer.pathname,
+    issuerMetadataPath,
+    jsonParserExclusions: ["/mcp", resourceMetadataPath, issuer.pathname],
+  };
+}
+
 function validKeyring(value: string | undefined): boolean {
   if (!value) return false;
   try {
@@ -96,19 +146,9 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
   }
   if (env.MCP_ENABLED !== undefined && env.MCP_ENABLED !== "true" && env.MCP_ENABLED !== "false")
     throw new Error("MCP_ENABLED must be exactly true or false.");
-  const mcpEnabled = env.MCP_ENABLED === "true";
-  if (mcpEnabled) {
-    const exactMcpUri = (key: "MCP_RESOURCE_URI" | "MCP_OAUTH_ISSUER"): URL => {
-      try {
-        const uri = new URL(env[key] ?? "");
-        if (uri.href !== env[key] || uri.protocol !== "https:" || uri.username || uri.password || uri.search || uri.hash || uri.pathname === "/" || uri.pathname.endsWith("/")) throw new Error();
-        return uri;
-      } catch {
-        throw new Error(`${key} must be an exact HTTPS URI with a path.`);
-      }
-    };
-    exactMcpUri("MCP_RESOURCE_URI");
-    exactMcpUri("MCP_OAUTH_ISSUER");
+  const mcpRoutes = loadMcpRouteConfiguration(env);
+  const mcpEnabled = mcpRoutes !== null;
+  if (mcpRoutes) {
     if (!databaseUrl) throw new Error("DATABASE_URL is required when MCP_ENABLED=true.");
     const cookieKeys = (env.MCP_COOKIE_KEYS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
     if (cookieKeys.length < 1 || cookieKeys.length > 2 || cookieKeys.some((key) => {
@@ -121,12 +161,6 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
       if (!Array.isArray(parsed.keys) || parsed.keys.length < 1 || parsed.keys.length > 3 || new Set(parsed.keys.map((key) => key.kid)).size !== parsed.keys.length || parsed.keys.some((key) => typeof key.kid !== "string" || (key.kty === "RSA" ? typeof key.d !== "string" || typeof key.n !== "string" || typeof key.e !== "string" : key.kty === "EC" ? typeof key.d !== "string" || typeof key.x !== "string" || typeof key.y !== "string" : key.kty === "OKP" ? typeof key.d !== "string" || typeof key.x !== "string" : true))) throw new Error();
     } catch {
       throw new Error("MCP_OAUTH_JWKS must contain one to three unique private signing JWKs.");
-    }
-    try {
-      const origin = new URL(env.ADMIN_AUTH_ORIGIN ?? "");
-      if (origin.protocol !== "https:" || origin.origin !== env.ADMIN_AUTH_ORIGIN || origin.username || origin.password || origin.search || origin.hash) throw new Error();
-    } catch {
-      throw new Error("ADMIN_AUTH_ORIGIN must be an exact HTTPS origin when MCP_ENABLED=true.");
     }
   }
   return { port, ...(databaseUrl ? { databaseUrl } : {}), mcpEnabled };

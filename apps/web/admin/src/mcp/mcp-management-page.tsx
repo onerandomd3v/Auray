@@ -118,7 +118,7 @@ export function McpManagementPage() {
         {!state.endpointConfigured && <p className="m-0 border border-warning-border bg-warning-bg p-3 text-small">Configure the public endpoint and OAuth signing keys in the API deployment before connecting an agent.</p>}
         <form className="grid gap-3 border-t border-border pt-4 sm:grid-cols-[1fr_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void submit("/api/admin/mcp/access", "PATCH", state.ownerAccessEnabled ? { enabled: false } : { enabled: true, password, code }); }}>
           {!state.ownerAccessEnabled && <><InputField id="mcp-password" label="Confirm owner password" type="password" value={password} onChange={setPassword} /><InputField id="mcp-code" label="Authenticator code" value={code} onChange={setCode} /></>}
-          <div className="flex items-end"><Button variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled || !password || !/^\d{6}$/.test(code)))}>{state.ownerAccessEnabled ? "Disable access" : "Enable access"}</Button></div>
+          <div className="flex items-end"><Button type="submit" variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled || !password || !/^\d{6}$/.test(code)))}>{state.ownerAccessEnabled ? "Disable access" : "Enable access"}</Button></div>
         </form>
       </section>
 
@@ -143,7 +143,7 @@ export function McpManagementPage() {
           <InputField id="client-name" label="Display name" value={clientName} onChange={setClientName} />
           <Select id="client-type" label="Application type" value={applicationType} onChange={(event) => setApplicationType(event.currentTarget.value)}><option value="native">Native app</option><option value="web">Web app</option></Select>
           <Textarea id="redirect-uris" label="Redirect URIs" value={redirectUris} onChange={(event) => setRedirectUris(event.currentTarget.value)} hint="One per line. Web redirects must use HTTPS. Native HTTP redirects must use literal loopback IPs." />
-          <div className="md:col-span-2"><Button disabled={saving || !clientId || !clientName || !redirectUris.trim()}>Register client</Button></div>
+          <div className="md:col-span-2"><Button type="submit" disabled={saving || !clientId || !clientName || !redirectUris.trim()}>Register client</Button></div>
         </form>
       </section>
 

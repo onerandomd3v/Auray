@@ -10,8 +10,8 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toNodeHandler, type NodeMcpRequestHandler } from "@modelcontextprotocol/node";
 import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isIP } from "node:net";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
+import { loadMcpRouteConfiguration } from "../runtime-config.js";
 import { MCP_SCOPES, hasDiagnosticScope, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
 import { McpPersistenceService } from "./mcp-persistence.service.js";
 import { MCP_PROTOCOL_VERSION, matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "./mcp-request-headers.js";
@@ -34,31 +34,9 @@ type InteractionRecord = {
   uid: string; exp: number; params: Record<string, unknown>; prompt: { name: string; details?: Record<string, unknown> };
   session?: { accountId?: string } | null; grantId?: string; lastSubmission?: Record<string, unknown>; returnTo: string;
   result?: Record<string, unknown>;
+  getValueAndPayload(): Promise<{ value: string; payload: Record<string, unknown> }>;
   save(ttl?: number): Promise<string>;
 };
-
-function configuredUri(value: string | undefined, name: string): URL | null {
-  if (!value?.trim()) return null;
-  try {
-    const parsed = new URL(value);
-    if (parsed.href !== value || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname === "/" || parsed.pathname.endsWith("/")) throw new Error();
-    if (process.env.NODE_ENV === "production" ? parsed.protocol !== "https:" : parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isIP(parsed.hostname) > 0)) throw new Error();
-    return parsed;
-  } catch {
-    throw new ServiceUnavailableException(`${name} is not configured as an exact public URI.`);
-  }
-}
-
-function configuredAdminOrigin(value: string | undefined): URL | null {
-  if (!value?.trim()) return null;
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "https:" || parsed.origin !== value || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error();
-    return parsed;
-  } catch {
-    throw new ServiceUnavailableException("ADMIN_AUTH_ORIGIN must be an exact HTTPS origin.");
-  }
-}
 
 function parseJwks(value: string | undefined): { keys: Array<Record<string, unknown>> } | undefined {
   if (!value) return undefined;
@@ -139,20 +117,26 @@ export class McpService {
   private handler?: NodeMcpRequestHandler;
   private activeRequests = 0;
   private readonly requestBuckets = new Map<string, { startedAt: number; count: number }>();
-  private readonly issuer = configuredUri(process.env.MCP_OAUTH_ISSUER, "MCP_OAUTH_ISSUER");
-  private readonly resource = configuredUri(process.env.MCP_RESOURCE_URI, "MCP_RESOURCE_URI");
-  private readonly adminOrigin = configuredAdminOrigin(process.env.ADMIN_AUTH_ORIGIN);
-  private readonly deploymentEnabled = process.env.MCP_ENABLED === "true";
+  private readonly routeConfiguration = loadMcpRouteConfiguration(process.env);
+  private readonly issuer = this.routeConfiguration ? new URL(this.routeConfiguration.issuerUri) : null;
+  private readonly resource = this.routeConfiguration ? new URL(this.routeConfiguration.resourceUri) : null;
+  private readonly adminOrigin = this.routeConfiguration ? new URL(this.routeConfiguration.adminOrigin) : null;
+  private readonly deploymentEnabled = this.routeConfiguration !== null;
 
   constructor(
     private readonly persistence: McpPersistenceService,
     private readonly adminAuth: AdminAuthService,
   ) {
+    if (!this.routeConfiguration) return;
     const signingJwks = parseJwks(process.env.MCP_OAUTH_JWKS);
     const cookieKeys = parseCookieKeys(process.env.MCP_COOKIE_KEYS);
+    if (!signingJwks || cookieKeys.length === 0 || !this.persistence.hasDatabase()) {
+      throw new ServiceUnavailableException("MCP OAuth configuration is incomplete.");
+    }
     if (this.issuer && this.resource && this.persistence.hasDatabase() && signingJwks && cookieKeys.length > 0) {
       const configuredResource = this.resource.href;
-      this.provider = new Provider(this.issuer.href, {
+      try {
+        this.provider = new Provider(this.issuer.href, {
         adapter: (model) => this.persistence.oidcAdapter(model),
         jwks: signingJwks,
         pkce: { required: () => true },
@@ -188,7 +172,13 @@ export class McpService {
         },
         cookies: { keys: cookieKeys },
         findAccount: async (_ctx, id) => id === "1" ? { accountId: "1", claims: async () => ({ sub: "1" }) } : undefined,
-      });
+        });
+        // Caddy overwrites forwarded host/scheme before requests reach the API.
+        (this.provider as Provider & { proxy: boolean }).proxy = true;
+      } catch {
+        // Provider exceptions may contain private JWKs in their cause; never retain or log them.
+        throw new ServiceUnavailableException("MCP OAuth provider initialization failed; verify the configured provider settings.");
+      }
       this.provider.on("grant.revoked", (_ctx, grantId) => {
         void this.persistence.revokeProviderGrant(grantId).catch(() => process.stderr.write(`${JSON.stringify({ event: "mcp_provider_grant_revoke_sync_failed" })}\n`));
       });
@@ -197,7 +187,8 @@ export class McpService {
   }
 
   mount(app: McpHttpApp): void {
-    app.get("/.well-known/oauth-protected-resource/mcp", (_request, response) => {
+    if (!this.routeConfiguration) return;
+    app.get(this.routeConfiguration.resourceMetadataPath, (_request, response) => {
       const metadata = this.resource && this.issuer ? {
         resource: this.resource.href,
         authorization_servers: [this.issuer.href],
@@ -222,13 +213,13 @@ export class McpService {
         code_challenge_methods_supported: ["S256"],
         scopes_supported: [...MCP_SCOPES],
       };
-      const metadataPath = `/.well-known/oauth-authorization-server${this.issuer.pathname}`;
+      const metadataPath = this.routeConfiguration.issuerMetadataPath;
       app.get(metadataPath, (_request, response) => {
         response.setHeader("Cache-Control", "public, max-age=300");
         response.json(authorizationServerMetadata);
       });
       const callback = this.provider.callback();
-      app.use(this.issuer.pathname, (request, response) => {
+      app.use(this.routeConfiguration.issuerPath, (request, response) => {
         if (!this.deploymentEnabled) return response.status(503).json({ error: "mcp_disabled" });
         callback(request, response);
       });
@@ -424,7 +415,6 @@ export class McpService {
     const owner = await this.adminAuth.authenticate(request, true);
     if (enabled && (!proof || !(await this.adminAuth.verifyFreshOwner(proof.password, proof.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
     await this.persistence.setOwnerAccess(enabled, owner.adminId);
-    await this.audit(null, enabled ? "access.enabled" : "access.disabled", "succeeded", {});
     return { data: { accessEnabled: enabled } };
   }
 
@@ -452,17 +442,17 @@ export class McpService {
     if (!input.approve) {
       interaction.result = { error: "access_denied", error_description: "The owner declined this authorization request." };
       const ttl = Math.max(0, interaction.exp - Math.floor(Date.now() / 1000));
-      await interaction.save(ttl);
-      await this.audit(null, "authorization.denied", "denied", { scopeCount: 0 });
+      const stored = await interaction.getValueAndPayload();
+      await this.persistence.saveDeniedInteraction(interaction.uid, stored.payload, ttl);
       return { data: { redirectTo: interaction.returnTo, approved: false } };
     }
 
     const clientId = String(interaction.params.client_id ?? "");
     const clientRecordId = await this.persistence.activeClientRecord(clientId);
     if (!clientRecordId) throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
-    let providerGrantWritten = false;
-    try {
-      return await this.persistence.withClientMutationLock(clientRecordId, async () => {
+    return this.persistence.withClientMutationLock(clientRecordId, async () => {
+      let providerGrantWritten = false;
+      try {
         if (!await this.persistence.ownerAccessEnabled() || await this.persistence.activeClientRecord(clientId) !== clientRecordId) {
           throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
         }
@@ -496,17 +486,20 @@ export class McpService {
         await currentInteraction.save(ttl);
         await this.audit(clientRecordId, "authorization.approved", "succeeded", { scopeCount: grantedScopes.length });
         return { data: { redirectTo: currentInteraction.returnTo, approved: true } };
-      });
-    } catch (error) {
-      if (providerGrantWritten) await this.persistence.revokeClient(clientRecordId).catch(() => undefined);
-      throw error;
-    }
+      } catch (error) {
+        if (providerGrantWritten) await this.persistence.revokeClientLocked(clientRecordId, {
+          action: "authorization.approval_compensated", outcome: "failed", details: { reason: "approval_persistence_failed" },
+        });
+        throw error;
+      }
+    });
   }
 
   async revoke(request: OwnerRequest, clientRecordId: string): Promise<Record<string, unknown>> {
     const owner = await this.adminAuth.authenticate(request, true);
-    if (!(await this.persistence.revokeClient(clientRecordId))) throw new BadRequestException({ code: "MCP_CLIENT_NOT_FOUND" });
-    await this.audit(clientRecordId, "integration.revoked", "succeeded", { ownerId: owner.adminId });
+    if (!(await this.persistence.revokeClient(clientRecordId, {
+      action: "integration.revoked", outcome: "succeeded", details: { ownerId: owner.adminId },
+    }))) throw new BadRequestException({ code: "MCP_CLIENT_NOT_FOUND" });
     return { data: { revoked: true } };
   }
 
@@ -515,25 +508,28 @@ export class McpService {
     const scopes = parseMcpScopes(nextScopes);
     if (!scopes || scopes.length === 0) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (!this.provider || !this.resource) throw new ServiceUnavailableException();
-    let restrictionCommitted = false;
-    try {
-      return await this.persistence.withClientMutationLock(clientRecordId, async () => {
+    return this.persistence.withClientMutationLock(clientRecordId, async () => {
+      let restrictionCommitted = false;
+      try {
         const current = await this.persistence.grantScopes(clientRecordId);
         if (!current?.provider_grant_id || scopes.some((scope) => !current.scopes.includes(scope))) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
-        const reduced = await this.persistence.reduceGrantScopesLocked(clientRecordId, scopes);
+        const reduced = await this.persistence.reduceGrantScopesLocked(clientRecordId, scopes, {
+          action: "integration.scopes_reduced", outcome: "succeeded", details: { scopeCount: scopes.length },
+        });
         if (!reduced) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
         restrictionCommitted = true;
         const providerGrant = await this.provider!.Grant.find(reduced.provider_grant_id);
         if (!providerGrant) throw new ConflictException({ code: "MCP_GRANT_UNAVAILABLE" });
         providerGrant.resources = { ...providerGrant.resources, [this.resource!.href]: scopes.join(" ") };
         await providerGrant.save();
-        await this.audit(clientRecordId, "integration.scopes_reduced", "succeeded", { scopeCount: reduced.scopes.length });
         return { data: { scopes: reduced.scopes } };
-      });
-    } catch (error) {
-      if (restrictionCommitted) await this.persistence.revokeClient(clientRecordId).catch(() => undefined);
-      throw error;
-    }
+      } catch (error) {
+        if (restrictionCommitted) await this.persistence.revokeClientLocked(clientRecordId, {
+          action: "integration.scope_reduction_compensated", outcome: "failed", details: { reason: "scope_reduction_persistence_failed" },
+        });
+        throw error;
+      }
+    });
   }
 
   async recentActivity(request: OwnerRequest): Promise<Record<string, unknown>> {

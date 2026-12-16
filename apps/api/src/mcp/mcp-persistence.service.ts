@@ -12,6 +12,7 @@ export type McpClientRow = {
   grant_id: string | null; scopes: string[] | null; consented_at: Date | null; last_used_at: Date | null; grant_revoked_at: Date | null;
 };
 export type McpActivityRow = { action: string; outcome: string; occurred_at: Date; client_name: string | null; details: Record<string, unknown> };
+type AuditEvent = { action: string; outcome: "succeeded" | "denied" | "failed"; details: Record<string, unknown> };
 
 /** Persistence boundary for OAuth records and the small MCP authorization data model. */
 @Injectable()
@@ -116,8 +117,30 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async setOwnerAccess(enabled: boolean, adminId: number): Promise<void> {
-    const result = await this.db().query("update mcp_owner_settings set access_enabled=$1,updated_at=clock_timestamp(),updated_by=$2 where id=1", [enabled, adminId]);
-    if (result.rowCount !== 1) throw new ServiceUnavailableException();
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const result = await connection.query("update mcp_owner_settings set access_enabled=$1,updated_at=clock_timestamp(),updated_by=$2 where id=1", [enabled, adminId]);
+      if (result.rowCount !== 1) throw new ServiceUnavailableException();
+      await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values(null,$1,'succeeded',$2::jsonb)", [enabled ? "access.enabled" : "access.disabled", JSON.stringify({ ownerId: adminId })]);
+      await connection.query("commit");
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally { connection.release(); }
+  }
+
+  async saveDeniedInteraction(uid: string, payload: Record<string, unknown>, ttl: number): Promise<void> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      await this.oidcAdapter("Interaction").upsertUsing(connection, uid, payload as never, ttl);
+      await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values(null,'authorization.denied','denied',$1::jsonb)", [JSON.stringify({ scopeCount: 0 })]);
+      await connection.query("commit");
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally { connection.release(); }
   }
 
   async clientForConsent(clientId: string): Promise<{ id: string; client_name: string; revoked_at: Date | null } | undefined> {
@@ -130,7 +153,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0]?.id;
   }
 
-  async saveGrantLocked(clientRecordId: string, grantId: string, scopes: string[]): Promise<void> {
+  async saveGrantLocked(clientRecordId: string, grantId: string, scopes: string[], audit?: AuditEvent): Promise<void> {
     const connection = await this.db().connect();
     try {
       await connection.query("begin");
@@ -149,6 +172,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
           [clientRecordId, grantId, scopes],
         );
       }
+      if (audit) await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,$2,$3,$4::jsonb)", [clientRecordId, audit.action, audit.outcome, JSON.stringify(audit.details)]);
       await connection.query("commit");
     } catch (error) {
       await connection.query("rollback").catch(() => undefined);
@@ -158,11 +182,11 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async revokeClient(clientRecordId: string): Promise<string | undefined> {
-    return this.withClientMutationLock(clientRecordId, () => this.revokeClientLocked(clientRecordId));
+  async revokeClient(clientRecordId: string, audit?: AuditEvent): Promise<string | undefined> {
+    return this.withClientMutationLock(clientRecordId, () => this.revokeClientLocked(clientRecordId, audit));
   }
 
-  async revokeClientLocked(clientRecordId: string): Promise<string | undefined> {
+  async revokeClientLocked(clientRecordId: string, audit?: AuditEvent): Promise<string | undefined> {
     const connection = await this.db().connect();
     try {
       await connection.query("begin");
@@ -171,6 +195,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
       await connection.query("update mcp_clients set revoked_at=coalesce(revoked_at,clock_timestamp()) where id=$1", [clientRecordId]);
       await connection.query("update mcp_grants set revoked_at=coalesce(revoked_at,clock_timestamp()),version=version+1 where client_id=$1 and revoked_at is null", [clientRecordId]);
       await connection.query("delete from mcp_oauth_records where model<>'Client' and payload->>'clientId'=$1", [client.rows[0].client_id]);
+      if (audit) await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,$2,$3,$4::jsonb)", [clientRecordId, audit.action, audit.outcome, JSON.stringify(audit.details)]);
       await connection.query("commit");
       return client.rows[0].client_id;
     } catch (error) {
@@ -220,7 +245,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0];
   }
 
-  async reduceGrantScopesLocked(clientRecordId: string, scopes: string[]): Promise<{ provider_grant_id: string; scopes: string[] } | undefined> {
+  async reduceGrantScopesLocked(clientRecordId: string, scopes: string[], audit?: AuditEvent): Promise<{ provider_grant_id: string; scopes: string[] } | undefined> {
     const connection = await this.db().connect();
     try {
       await connection.query("begin");
@@ -235,6 +260,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
         "update mcp_grants set scopes=$2,version=version+1 where id=$1 and revoked_at is null returning scopes",
         [grant.id, scopes],
       );
+      if (audit) await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,$2,$3,$4::jsonb)", [clientRecordId, audit.action, audit.outcome, JSON.stringify(audit.details)]);
       await connection.query("commit");
       return updated.rows[0] ? { provider_grant_id: grant.provider_grant_id, scopes: updated.rows[0].scopes } : undefined;
     } catch (error) {
