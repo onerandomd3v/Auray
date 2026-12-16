@@ -88,8 +88,8 @@ importers:
         specifier: ^0.35.5
         version: 0.35.5(@types/node@24.9.1)
       zod:
-        specifier: 4.2.0
-        version: 4.2.0
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/oidc-provider':
         specifier: 9.16.1
@@ -2656,8 +2656,8 @@ packages:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
 
-  zod@4.2.0:
-    resolution: {integrity: sha512-Bd5fw9wlIhtqCCxotZgdTOMwGm1a0u75wARVEY9HMs1X17trvA/lMi4+MGK5EUfYkXVTbX8UDiDKW4OgzHVUZw==}
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
 
@@ -3238,7 +3238,7 @@ snapshots:
 
   '@modelcontextprotocol/core@2.5.0':
     dependencies:
-      zod: 4.2.0
+      zod: 4.6.7
 
   '@modelcontextprotocol/node@2.1.2(@modelcontextprotocol/server@2.5.0)':
     dependencies:
@@ -3250,7 +3250,7 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/core': 2.5.0
       '@opentelemetry/api': 1.9.1
-      zod: 4.2.0
+      zod: 4.6.7
 
   '@nestjs/common@12.3.0(class-transformer@0.5.1)(class-validator@0.14.3)(reflect-metadata@0.2.2)(rxjs@7.8.2)':
     dependencies:
@@ -4974,4 +4974,4 @@ snapshots:
 
   yocto-queue@0.1.0: {}
 
-  zod@4.2.0: {}
+  zod@4.6.7: {}
