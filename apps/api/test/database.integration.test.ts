@@ -522,9 +522,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const initialTokens = initialTokenResponse.body as { access_token: string; refresh_token: string };
       const consumedCode = await provider.AuthorizationCode.find(firstAuthorization.code);
       assert.equal(consumedCode?.consumed !== undefined, true, "authorization code consumption is persisted by the real PostgreSQL adapter");
-      const replayedCode = await redeemCode(rotationClient.clientId, firstAuthorization.code, firstAuthorization.verifier);
-      assert.equal(replayedCode.response.status, 400);
-      assert.equal(replayedCode.body.error, "invalid_grant", "a consumed authorization code cannot be exchanged twice");
 
       const rotatedResponse = await postToken({ grant_type: "refresh_token", client_id: rotationClient.clientId, refresh_token: initialTokens.refresh_token, resource: resourceUri });
       assert.equal(rotatedResponse.response.status, 200, JSON.stringify(rotatedResponse.body));
@@ -546,6 +543,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "reuse detection removes the full access-token family");
       assert.equal(await provider.RefreshToken.find(rotatedTokens.refresh_token), undefined,
         "reuse detection removes the replacement refresh token, so replay cannot leave the family usable");
+
+      const replayClient = await register("Authorization code replay client");
+      const replayAuthorization = await issueCode(replayClient.clientId, replayClient.recordId, ["mcp:diagnostic"]);
+      const replayFirstResponse = await redeemCode(replayClient.clientId, replayAuthorization.code, replayAuthorization.verifier);
+      assert.equal(replayFirstResponse.response.status, 200, JSON.stringify(replayFirstResponse.body));
+      const replayedCode = await redeemCode(replayClient.clientId, replayAuthorization.code, replayAuthorization.verifier);
+      assert.equal(replayedCode.response.status, 400);
+      assert.equal(replayedCode.body.error, "invalid_grant", "a consumed authorization code cannot be exchanged twice");
 
       const scopeClient = await register("Scope reduction client");
       const scopeAuthorization = await issueCode(scopeClient.clientId, scopeClient.recordId, ["mcp:diagnostic", "analytics:read"]);
