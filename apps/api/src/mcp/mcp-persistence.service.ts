@@ -3,6 +3,8 @@ import type { Pool } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { PostgresOidcAdapter } from "./postgres-oidc-adapter.js";
 
+const MCP_CLIENT_LOCK_NAMESPACE = 5_065_552;
+
 export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
 export type McpClientRow = {
   id: string; client_id: string; client_name: string; application_type: "web" | "native";
@@ -38,6 +40,24 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
   hasDatabase(): boolean { return Boolean(this.pool); }
   oidcAdapter(model: string): PostgresOidcAdapter { return new PostgresOidcAdapter(model, this.db()); }
 
+  /** Serializes provider and Auray mutations for one client across database connections. */
+  async withClientMutationLock<T>(clientRecordId: string, operation: () => Promise<T>): Promise<T> {
+    const connection = await this.db().connect();
+    let locked = false;
+    let discardConnection = false;
+    try {
+      await connection.query("select pg_advisory_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, clientRecordId]);
+      locked = true;
+      return await operation();
+    } finally {
+      if (locked) {
+        try { await connection.query("select pg_advisory_unlock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, clientRecordId]); }
+        catch { discardConnection = true; }
+      }
+      connection.release(discardConnection);
+    }
+  }
+
   async ownerAccessEnabled(): Promise<boolean> {
     const result = await this.db().query<{ access_enabled: boolean }>("select access_enabled from mcp_owner_settings where id=1");
     return result.rows[0]?.access_enabled === true;
@@ -70,13 +90,29 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows;
   }
 
-  async insertClient(clientId: string, name: string, applicationType: "web" | "native", redirects: string[]): Promise<string> {
-    const result = await this.db().query<{ id: string }>(
-      "insert into mcp_clients(client_id,client_name,application_type,redirect_uris) values($1,$2,$3,$4::jsonb) returning id",
-      [clientId, name, applicationType, JSON.stringify(redirects)],
-    );
-    if (!result.rows[0]) throw new ServiceUnavailableException();
-    return result.rows[0].id;
+  async registerClient(clientId: string, name: string, applicationType: "web" | "native", redirects: string[], providerMetadata: Record<string, unknown>): Promise<string> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const result = await connection.query<{ id: string }>(
+        "insert into mcp_clients(client_id,client_name,application_type,redirect_uris) values($1,$2,$3,$4::jsonb) returning id",
+        [clientId, name, applicationType, JSON.stringify(redirects)],
+      );
+      const id = result.rows[0]?.id;
+      if (!id) throw new ServiceUnavailableException();
+      await this.oidcAdapter("Client").insertClientUsing(connection, clientId, providerMetadata as never);
+      await connection.query(
+        "insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,'client.registered','succeeded',$2::jsonb)",
+        [id, JSON.stringify({ applicationType, redirectCount: redirects.length })],
+      );
+      await connection.query("commit");
+      return id;
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   async setOwnerAccess(enabled: boolean, adminId: number): Promise<void> {
@@ -94,21 +130,86 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0]?.id;
   }
 
-  async saveGrant(clientRecordId: string, grantId: string, scopes: string[]): Promise<void> {
-    await this.db().query(
-      `insert into mcp_grants(client_id,provider_grant_id,scopes,consented_at)
-       values($1,$2,$3,clock_timestamp())
-       on conflict (client_id) where revoked_at is null do update set provider_grant_id=excluded.provider_grant_id,scopes=excluded.scopes,version=mcp_grants.version+1,consented_at=excluded.consented_at,last_used_at=null,revoked_at=null`,
-      [clientRecordId, grantId, scopes],
-    );
+  async saveGrantLocked(clientRecordId: string, grantId: string, scopes: string[]): Promise<void> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const client = await connection.query<{ id: string }>("select id from mcp_clients where id=$1 and revoked_at is null for update", [clientRecordId]);
+      if (!client.rows[0]) throw new Error("MCP client is revoked or unavailable.");
+      const grants = await connection.query<{ id: string; revoked_at: Date | null }>("select id,revoked_at from mcp_grants where client_id=$1 for update", [clientRecordId]);
+      const active = grants.rows.find((grant) => grant.revoked_at === null);
+      if (active) {
+        await connection.query(
+          "update mcp_grants set provider_grant_id=$2,scopes=$3,version=version+1,consented_at=clock_timestamp(),last_used_at=null where id=$1 and revoked_at is null",
+          [active.id, grantId, scopes],
+        );
+      } else {
+        await connection.query(
+          "insert into mcp_grants(client_id,provider_grant_id,scopes,consented_at) values($1,$2,$3,clock_timestamp())",
+          [clientRecordId, grantId, scopes],
+        );
+      }
+      await connection.query("commit");
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   async revokeClient(clientRecordId: string): Promise<string | undefined> {
-    const client = await this.db().query<{ client_id: string }>("update mcp_clients set revoked_at=coalesce(revoked_at,clock_timestamp()) where id=$1 returning client_id", [clientRecordId]);
-    if (!client.rows[0]) return undefined;
-    await this.db().query("update mcp_grants set revoked_at=coalesce(revoked_at,clock_timestamp()),version=version+1 where client_id=$1 and revoked_at is null", [clientRecordId]);
-    await this.db().query("delete from mcp_oauth_records where payload->>'clientId'=$1", [client.rows[0].client_id]);
-    return client.rows[0].client_id;
+    return this.withClientMutationLock(clientRecordId, () => this.revokeClientLocked(clientRecordId));
+  }
+
+  async revokeClientLocked(clientRecordId: string): Promise<string | undefined> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const client = await connection.query<{ client_id: string }>("select client_id from mcp_clients where id=$1 for update", [clientRecordId]);
+      if (!client.rows[0]) { await connection.query("commit"); return undefined; }
+      await connection.query("update mcp_clients set revoked_at=coalesce(revoked_at,clock_timestamp()) where id=$1", [clientRecordId]);
+      await connection.query("update mcp_grants set revoked_at=coalesce(revoked_at,clock_timestamp()),version=version+1 where client_id=$1 and revoked_at is null", [clientRecordId]);
+      await connection.query("delete from mcp_oauth_records where model<>'Client' and payload->>'clientId'=$1", [client.rows[0].client_id]);
+      await connection.query("commit");
+      return client.rows[0].client_id;
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  /** Mirrors provider-side refresh-token reuse revocation into Auray's authorization gate. */
+  async revokeProviderGrant(providerGrantId: string): Promise<void> {
+    const existing = await this.db().query<{ client_id: string }>(
+      "select client_id from mcp_grants where provider_grant_id=$1 and revoked_at is null",
+      [providerGrantId],
+    );
+    const clientRecordId = existing.rows[0]?.client_id;
+    if (!clientRecordId) return;
+    await this.withClientMutationLock(clientRecordId, async () => {
+      const connection = await this.db().connect();
+      try {
+        await connection.query("begin");
+        await connection.query(
+          "update mcp_grants set revoked_at=clock_timestamp(),version=version+1 where client_id=$1 and provider_grant_id=$2 and revoked_at is null",
+          [clientRecordId, providerGrantId],
+        );
+        await connection.query("delete from mcp_oauth_records where grant_id=$1", [providerGrantId]);
+        await connection.query(
+          "insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,'authorization.provider_grant_revoked','succeeded',$2::jsonb)",
+          [clientRecordId, JSON.stringify({ reason: "provider_reuse_detection" })],
+        );
+        await connection.query("commit");
+      } catch (error) {
+        await connection.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        connection.release();
+      }
+    });
   }
 
   async grantScopes(clientRecordId: string): Promise<{ provider_grant_id: string; scopes: string[] } | undefined> {
@@ -119,13 +220,29 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0];
   }
 
-  async reduceGrantScopes(clientRecordId: string, scopes: string[]): Promise<string[] | undefined> {
-    const result = await this.db().query<{ scopes: string[] }>(
-      `update mcp_grants g set scopes=$2,version=version+1
-       from mcp_clients c where c.id=g.client_id and c.id=$1 and c.revoked_at is null and g.revoked_at is null
-         and $2::text[] <@ g.scopes returning g.scopes`, [clientRecordId, scopes],
-    );
-    return result.rows[0]?.scopes;
+  async reduceGrantScopesLocked(clientRecordId: string, scopes: string[]): Promise<{ provider_grant_id: string; scopes: string[] } | undefined> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const client = await connection.query<{ id: string }>("select id from mcp_clients where id=$1 and revoked_at is null for update", [clientRecordId]);
+      if (!client.rows[0]) { await connection.query("rollback"); return undefined; }
+      const current = await connection.query<{ id: string; provider_grant_id: string; scopes: string[] }>(
+        "select id,provider_grant_id,scopes from mcp_grants where client_id=$1 and revoked_at is null for update", [clientRecordId],
+      );
+      const grant = current.rows[0];
+      if (!grant || !scopes.every((scope) => grant.scopes.includes(scope))) { await connection.query("rollback"); return undefined; }
+      const updated = await connection.query<{ scopes: string[] }>(
+        "update mcp_grants set scopes=$2,version=version+1 where id=$1 and revoked_at is null returning scopes",
+        [grant.id, scopes],
+      );
+      await connection.query("commit");
+      return updated.rows[0] ? { provider_grant_id: grant.provider_grant_id, scopes: updated.rows[0].scopes } : undefined;
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   async recentActivity(): Promise<McpActivityRow[]> {

@@ -131,7 +131,11 @@ test("OAuth provider publishes path-aware authorization-server metadata and acce
       upsert: async (id: string, payload: Record<string, unknown>) => { oidcClients.set(id, payload); },
       find: async (id: string) => oidcClients.get(id),
     } : {},
-    insertClient: async () => "00000000-0000-4000-8000-000000000001",
+    registerClient: async (clientId: string, name: string, applicationType: string, redirects: string[], metadata: Record<string, unknown>) => {
+      oidcClients.set(clientId, metadata);
+      void name; void applicationType; void redirects;
+      return "00000000-0000-4000-8000-000000000001";
+    },
     audit: async () => undefined,
   } as unknown as McpPersistenceService;
   const service = new McpService(persistence, { authenticate: async () => ({ adminId: "owner-id" }) } as unknown as AdminAuthService);
@@ -209,7 +213,8 @@ test("owner consent stores only the selected diagnostic grant and preserves the 
       registeredRedirects: async () => ({ redirect_uris: [interaction.params.redirect_uri], revoked_at: null }),
       clientForConsent: async () => ({ client_name: "Test agent", revoked_at: null }),
       activeClientRecord: async () => "00000000-0000-4000-8000-000000000001",
-      saveGrant: async (...args: unknown[]) => { savedGrants.push(args); },
+      withClientMutationLock: async (_id: string, operation: () => Promise<unknown>) => operation(),
+      saveGrantLocked: async (...args: unknown[]) => { savedGrants.push(args); },
       audit: async (...args: unknown[]) => { auditEvents.push(args); },
     },
     provider: {
@@ -263,10 +268,10 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
     method: "tools/call",
     params: { name: "diagnostic_ping", arguments: {}, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } },
   };
-  const makeRequest = () => Object.assign(Readable.from([JSON.stringify(body)]), {
+  const makeRequest = (authorization?: string) => Object.assign(Readable.from([JSON.stringify(body)]), {
     method: "POST", url: "/mcp", originalUrl: "/mcp",
     headers: {
-      host: resource.host, authorization: `Bearer ${"a".repeat(40)}`,
+      host: resource.host, ...(authorization === undefined ? { authorization: `Bearer ${"a".repeat(40)}` } : authorization ? { authorization } : {}),
       "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "diagnostic_ping",
       "content-type": "application/json", accept: "application/json, text/event-stream",
     },
@@ -286,6 +291,7 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   const response = new Response();
   const service = Object.create(McpService.prototype) as McpService;
   let sdkBody: unknown;
+  let providerScopes = "mcp:diagnostic";
   const grant: { access_enabled: boolean; scopes: string[] } = { access_enabled: true, scopes: ["mcp:diagnostic"] };
   Object.assign(service, {
     deploymentEnabled: true,
@@ -305,6 +311,7 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
         clientId: "client-id",
         scope: "mcp:diagnostic",
       }) },
+      Grant: { find: async () => ({ getResourceScope: () => providerScopes }) },
     },
     handler: async (_request: unknown, handlerResponse: Response, parsedBody: unknown) => {
       sdkBody = parsedBody;
@@ -324,14 +331,29 @@ test("MCP transport passes bounded JSON to the SDK only after the live grant and
   assert.equal((disabledResponse.payload as { error: { code: string } }).error.code, "MCP_ACCESS_DISABLED");
 
   grant.access_enabled = true;
-  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: "https://other.example.test/mcp", grantId: "grant-id", clientId: "client-id", scope: "mcp:diagnostic" }) } } });
+  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: "https://other.example.test/mcp", grantId: "grant-id", clientId: "client-id", scope: "mcp:diagnostic" }) }, Grant: { find: async () => ({ getResourceScope: () => providerScopes }) } } });
   const wrongAudienceResponse = new Response();
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, wrongAudienceResponse as never);
   assert.equal(wrongAudienceResponse.statusCode, 401);
   assert.equal((wrongAudienceResponse.payload as { error: { code: string } }).error.code, "TOKEN_INVALID");
+  assert.match(wrongAudienceResponse.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+
+  Object.assign(service, { provider: { AccessToken: { find: async () => undefined }, Grant: { find: async () => undefined } } });
+  const missingCredentialsResponse = new Response();
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest("") as never, missingCredentialsResponse as never);
+  assert.equal(missingCredentialsResponse.statusCode, 401);
+  assert.match(missingCredentialsResponse.headers.get("www-authenticate") ?? "", /^Bearer resource_metadata=/);
+  assert.doesNotMatch(missingCredentialsResponse.headers.get("www-authenticate") ?? "", /invalid_token/);
+
+  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: true }) }, Grant: { find: async () => undefined } } });
+  const expiredTokenResponse = new Response();
+  await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, expiredTokenResponse as never);
+  assert.equal(expiredTokenResponse.statusCode, 401);
+  assert.match(expiredTokenResponse.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
 
   const insufficientResponse = new Response();
-  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: resource.href, grantId: "grant-id", clientId: "client-id", scope: "analytics:read" }) } } });
+  providerScopes = "analytics:read";
+  Object.assign(service, { provider: { AccessToken: { find: async () => ({ isExpired: false, aud: resource.href, grantId: "grant-id", clientId: "client-id", scope: "analytics:read" }) }, Grant: { find: async () => ({ getResourceScope: () => providerScopes }) } } });
   grant.scopes = ["analytics:read"];
   await (service as unknown as { handleMcp(request: never, response: never): Promise<void> }).handleMcp(makeRequest() as never, insufficientResponse as never);
   assert.equal(insufficientResponse.statusCode, 403);

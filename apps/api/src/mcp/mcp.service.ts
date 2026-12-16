@@ -8,7 +8,7 @@ import {
 } from "@nestjs/common";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { toNodeHandler, type NodeMcpRequestHandler } from "@modelcontextprotocol/node";
-import Provider from "oidc-provider";
+import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
@@ -151,6 +151,7 @@ export class McpService {
     const signingJwks = parseJwks(process.env.MCP_OAUTH_JWKS);
     const cookieKeys = parseCookieKeys(process.env.MCP_COOKIE_KEYS);
     if (this.issuer && this.resource && this.persistence.hasDatabase() && signingJwks && cookieKeys.length > 0) {
+      const configuredResource = this.resource.href;
       this.provider = new Provider(this.issuer.href, {
         adapter: (model) => this.persistence.oidcAdapter(model),
         jwks: signingJwks,
@@ -158,19 +159,28 @@ export class McpService {
         ttl: { AccessToken: ACCESS_TOKEN_SECONDS, RefreshToken: REFRESH_TOKEN_SECONDS },
         issueRefreshToken: () => true,
         rotateRefreshToken: true,
+        revokeGrantPolicy: () => true,
         features: {
           devInteractions: { enabled: false },
           clientIdMetadataDocument: { enabled: false },
           registration: { enabled: false },
           resourceIndicators: {
             enabled: true,
-            defaultResource: async (_ctx, _client, resources) => resources?.[0],
-            getResourceServerInfo: async (_ctx, resourceIndicator) => ({
-              audience: resourceIndicator,
-              scope: MCP_SCOPES.join(" "),
-              accessTokenFormat: "opaque",
-              accessTokenTTL: ACCESS_TOKEN_SECONDS,
-            }),
+            defaultResource: async (_ctx, _client, resources) => {
+              if (resources && (resources.length !== 1 || resources[0] !== configuredResource)) {
+                throw new OidcErrors.InvalidTarget("Only Auray's configured MCP resource is supported.");
+              }
+              return configuredResource;
+            },
+            getResourceServerInfo: async (_ctx, resourceIndicator) => {
+              if (resourceIndicator !== configuredResource) throw new OidcErrors.InvalidTarget("Only Auray's configured MCP resource is supported.");
+              return {
+                audience: configuredResource,
+                scope: MCP_SCOPES.join(" "),
+                accessTokenFormat: "opaque",
+                accessTokenTTL: ACCESS_TOKEN_SECONDS,
+              };
+            },
           },
         },
         interactions: {
@@ -178,6 +188,9 @@ export class McpService {
         },
         cookies: { keys: cookieKeys },
         findAccount: async (_ctx, id) => id === "1" ? { accountId: "1", claims: async () => ({ sub: "1" }) } : undefined,
+      });
+      this.provider.on("grant.revoked", (_ctx, grantId) => {
+        void this.persistence.revokeProviderGrant(grantId).catch(() => process.stderr.write(`${JSON.stringify({ event: "mcp_provider_grant_revoke_sync_failed" })}\n`));
       });
       this.handler = toNodeHandler(createMcpHandler(() => this.createMcpServer()));
     }
@@ -293,17 +306,28 @@ export class McpService {
     request.setTimeout(20_000);
     try {
       const accessToken = request.headers.authorization;
-      if (typeof accessToken !== "string" || !/^Bearer [A-Za-z0-9_-]{32,512}$/.test(accessToken)) {
-        response.setHeader("WWW-Authenticate", `Bearer resource_metadata="${this.resource.origin}/.well-known/oauth-protected-resource/mcp"`).status(401).json({ error: { code: "AUTH_REQUIRED", message: "A valid OAuth access token is required." } });
+      const challenge = `Bearer resource_metadata="${this.resource.origin}/.well-known/oauth-protected-resource/mcp"`;
+      if (typeof accessToken !== "string" || !/^Bearer\s/i.test(accessToken)) {
+        response.setHeader("WWW-Authenticate", challenge).status(401).json({ error: { code: "AUTH_REQUIRED", message: "A valid OAuth access token is required." } });
+        return;
+      }
+      if (!/^Bearer [A-Za-z0-9_-]{32,512}$/.test(accessToken)) {
+        response.setHeader("WWW-Authenticate", `${challenge}, error="invalid_token"`).status(401).json({ error: { code: "TOKEN_INVALID", message: "The access token is invalid or expired." } });
         return;
       }
       const token = await this.provider.AccessToken.find(accessToken.slice(7));
       if (!token || token.isExpired || token.aud !== this.resource.href || !token.grantId || !token.clientId) {
+        response.setHeader("WWW-Authenticate", `${challenge}, error="invalid_token"`);
         response.status(401).json({ error: { code: "TOKEN_INVALID", message: "The access token is invalid or expired." } });
         return;
       }
       const grant = await this.persistence.authorizeGrant(token.grantId, token.clientId);
       if (!grant || !grant.access_enabled) {
+        response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
+        return;
+      }
+      const providerGrant = await this.provider.Grant.find(token.grantId);
+      if (!providerGrant) {
         response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
         return;
       }
@@ -316,7 +340,8 @@ export class McpService {
         return;
       } else bucket.count++;
       const tokenScopes = parseMcpScopeString(token.scope);
-      if (!tokenScopes || !tokenScopes.every((scope) => grant.scopes.includes(scope))) {
+      const providerScopes = parseMcpScopeString(providerGrant.getResourceScope(this.resource.href));
+      if (!tokenScopes || !providerScopes || !tokenScopes.every((scope) => grant.scopes.includes(scope) && providerScopes.includes(scope))) {
         response.status(403).json({ error: { code: "SCOPE_REVOKED", message: "The integration permissions have changed." } });
         return;
       }
@@ -384,9 +409,14 @@ export class McpService {
       adapter: { upsert(id: string, payload: Record<string, unknown>): Promise<void> };
     };
     const oidcClient = new ClientModel({ client_id: input.clientId, client_name: input.name.trim(), application_type: input.applicationType, redirect_uris: redirects, response_types: ["code"], grant_types: ["authorization_code", "refresh_token"], token_endpoint_auth_method: "none" });
-    await ClientModel.adapter.upsert(oidcClient.clientId, oidcClient.metadata());
-    const id = await this.persistence.insertClient(input.clientId, input.name.trim(), input.applicationType, redirects);
-    await this.audit(id, "client.registered", "succeeded", { applicationType: input.applicationType, redirectCount: redirects.length });
+    let id: string;
+    try {
+      id = await this.persistence.registerClient(input.clientId, input.name.trim(), input.applicationType, redirects, oidcClient.metadata());
+    } catch (error) {
+      const databaseError = error as { code?: string; message?: string };
+      if (databaseError.code === "23505" || databaseError.message === "OAuth client metadata already exists.") throw new ConflictException({ code: "MCP_CLIENT_EXISTS" });
+      throw error;
+    }
     return { data: { id, clientId: input.clientId, name: input.name.trim(), applicationType: input.applicationType, redirectUris: redirects } };
   }
 
@@ -419,39 +449,58 @@ export class McpService {
     if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.requestedScopes.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!scopes || !hasDiagnosticScope(scopes))) throw new BadRequestException({ code: "MCP_DIAGNOSTIC_SCOPE_REQUIRED" });
     if (input.approve && (!input.password || !input.code || !(await this.adminAuth.verifyFreshOwner(input.password, input.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
-    let grantId: string | undefined;
-    let clientRecordId: string | null = null;
-    if (input.approve) {
-      const clientId = String(interaction.params.client_id ?? "");
-      clientRecordId = (await this.persistence.activeClientRecord(clientId)) ?? null;
-      if (!clientRecordId) throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
-      let providerGrant = interaction.grantId ? await this.provider?.Grant.find(interaction.grantId) : undefined;
-      if (!providerGrant) providerGrant = new this.provider!.Grant({ accountId: "1", clientId });
-      const resource = this.resource!.href;
-      const grantedScopes = [...new Set([...providerGrant.getResourceScope(resource).split(" ").filter(Boolean), ...scopes!])];
-      const rejectedScopes = new Set([
-        ...providerGrant.getRejectedResourceScope(resource).split(" ").filter(Boolean),
-        ...data.requestedScopes.filter((scope) => !scopes!.includes(scope)),
-      ]);
-      for (const scope of grantedScopes) rejectedScopes.delete(scope);
-      const rejectedResources = { ...providerGrant.rejected?.resources };
-      delete rejectedResources[resource];
-      if (rejectedScopes.size > 0) rejectedResources[resource] = [...rejectedScopes].join(" ");
-      providerGrant.resources = { ...providerGrant.resources, [resource]: grantedScopes.join(" ") };
-      providerGrant.rejected = { ...providerGrant.rejected, resources: rejectedResources };
-      grantId = await providerGrant.save();
-      await this.persistence.saveGrant(clientRecordId, grantId, grantedScopes);
-      interaction.result = {
-        ...(interaction.session?.accountId === "1" ? {} : { login: { accountId: "1", authTime: Math.floor(Date.now() / 1000), acr: "urn:auray:owner-mfa", amr: ["pwd", "otp"] } }),
-        consent: { grantId },
-      };
-    } else {
+    if (!input.approve) {
       interaction.result = { error: "access_denied", error_description: "The owner declined this authorization request." };
+      const ttl = Math.max(0, interaction.exp - Math.floor(Date.now() / 1000));
+      await interaction.save(ttl);
+      await this.audit(null, "authorization.denied", "denied", { scopeCount: 0 });
+      return { data: { redirectTo: interaction.returnTo, approved: false } };
     }
-    const ttl = Math.max(0, interaction.exp - Math.floor(Date.now() / 1000));
-    await interaction.save(ttl);
-    await this.audit(clientRecordId, input.approve ? "authorization.approved" : "authorization.denied", input.approve ? "succeeded" : "denied", { scopeCount: scopes?.length ?? 0 });
-    return { data: { redirectTo: interaction.returnTo, approved: input.approve } };
+
+    const clientId = String(interaction.params.client_id ?? "");
+    const clientRecordId = await this.persistence.activeClientRecord(clientId);
+    if (!clientRecordId) throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
+    let providerGrantWritten = false;
+    try {
+      return await this.persistence.withClientMutationLock(clientRecordId, async () => {
+        if (!await this.persistence.ownerAccessEnabled() || await this.persistence.activeClientRecord(clientId) !== clientRecordId) {
+          throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
+        }
+        const currentInteraction = await this.getInteraction(input.uid);
+        if (String(currentInteraction.params.client_id ?? "") !== clientId) throw new ForbiddenException({ code: "MCP_INTERACTION_INVALID" });
+        const currentDetails = safeInteraction(currentInteraction, data.clientName, data.requestedScopes) as { requestedScopes: McpScope[] };
+        if (scopes!.some((scope) => !currentDetails.requestedScopes.includes(scope))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+
+        let providerGrant = currentInteraction.grantId ? await this.provider?.Grant.find(currentInteraction.grantId) : undefined;
+        if (!providerGrant) providerGrant = new this.provider!.Grant({ accountId: "1", clientId });
+        const resource = this.resource!.href;
+        const grantedScopes = [...new Set([...providerGrant.getResourceScope(resource).split(" ").filter(Boolean), ...scopes!])];
+        const rejectedScopes = new Set([
+          ...providerGrant.getRejectedResourceScope(resource).split(" ").filter(Boolean),
+          ...currentDetails.requestedScopes.filter((scope) => !scopes!.includes(scope)),
+        ]);
+        for (const scope of grantedScopes) rejectedScopes.delete(scope);
+        const rejectedResources = { ...providerGrant.rejected?.resources };
+        delete rejectedResources[resource];
+        if (rejectedScopes.size > 0) rejectedResources[resource] = [...rejectedScopes].join(" ");
+        providerGrant.resources = { ...providerGrant.resources, [resource]: grantedScopes.join(" ") };
+        providerGrant.rejected = { ...providerGrant.rejected, resources: rejectedResources };
+        const grantId = await providerGrant.save();
+        providerGrantWritten = true;
+        await this.persistence.saveGrantLocked(clientRecordId, grantId, grantedScopes);
+        currentInteraction.result = {
+          ...(currentInteraction.session?.accountId === "1" ? {} : { login: { accountId: "1", authTime: Math.floor(Date.now() / 1000), acr: "urn:auray:owner-mfa", amr: ["pwd", "otp"] } }),
+          consent: { grantId },
+        };
+        const ttl = Math.max(0, currentInteraction.exp - Math.floor(Date.now() / 1000));
+        await currentInteraction.save(ttl);
+        await this.audit(clientRecordId, "authorization.approved", "succeeded", { scopeCount: grantedScopes.length });
+        return { data: { redirectTo: currentInteraction.returnTo, approved: true } };
+      });
+    } catch (error) {
+      if (providerGrantWritten) await this.persistence.revokeClient(clientRecordId).catch(() => undefined);
+      throw error;
+    }
   }
 
   async revoke(request: OwnerRequest, clientRecordId: string): Promise<Record<string, unknown>> {
@@ -465,16 +514,26 @@ export class McpService {
     await this.adminAuth.authenticate(request, true);
     const scopes = parseMcpScopes(nextScopes);
     if (!scopes || scopes.length === 0) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
-    const current = await this.persistence.grantScopes(clientRecordId);
-    if (!current?.provider_grant_id || !this.provider || !this.resource || scopes.some((scope) => !current.scopes.includes(scope))) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
-    const persistedScopes = await this.persistence.reduceGrantScopes(clientRecordId, scopes);
-    if (!persistedScopes) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
-    const providerGrant = await this.provider.Grant.find(current.provider_grant_id);
-    if (!providerGrant) throw new ConflictException({ code: "MCP_GRANT_UNAVAILABLE" });
-    providerGrant.resources = { ...providerGrant.resources, [this.resource.href]: scopes.join(" ") };
-    await providerGrant.save();
-    await this.audit(clientRecordId, "integration.scopes_reduced", "succeeded", { scopeCount: scopes.length });
-    return { data: { scopes: persistedScopes } };
+    if (!this.provider || !this.resource) throw new ServiceUnavailableException();
+    let restrictionCommitted = false;
+    try {
+      return await this.persistence.withClientMutationLock(clientRecordId, async () => {
+        const current = await this.persistence.grantScopes(clientRecordId);
+        if (!current?.provider_grant_id || scopes.some((scope) => !current.scopes.includes(scope))) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
+        const reduced = await this.persistence.reduceGrantScopesLocked(clientRecordId, scopes);
+        if (!reduced) throw new ConflictException({ code: "MCP_SCOPE_ELEVATION_REQUIRES_NEW_CONSENT" });
+        restrictionCommitted = true;
+        const providerGrant = await this.provider!.Grant.find(reduced.provider_grant_id);
+        if (!providerGrant) throw new ConflictException({ code: "MCP_GRANT_UNAVAILABLE" });
+        providerGrant.resources = { ...providerGrant.resources, [this.resource!.href]: scopes.join(" ") };
+        await providerGrant.save();
+        await this.audit(clientRecordId, "integration.scopes_reduced", "succeeded", { scopeCount: reduced.scopes.length });
+        return { data: { scopes: reduced.scopes } };
+      });
+    } catch (error) {
+      if (restrictionCommitted) await this.persistence.revokeClient(clientRecordId).catch(() => undefined);
+      throw error;
+    }
   }
 
   async recentActivity(request: OwnerRequest): Promise<Record<string, unknown>> {
