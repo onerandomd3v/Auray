@@ -806,6 +806,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "insert into mcp_oauth_records(model,record_id,payload,grant_id,expires_at) values('AccessToken',$1,$2::jsonb,$3,clock_timestamp()+interval '5 minutes')",
         [siblingRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId],
       );
+      const tokenBinding = {
+        accessTokenRecordId: executionIdentity.accessTokenRecordId,
+        providerGrantId: executionIdentity.providerGrantId,
+        providerGrantRecordId: executionIdentity.providerGrantRecordId,
+        resourceAudience: executionIdentity.resourceAudience,
+      };
       const assertExactTokenRejected = async () => {
         const client = await pool.connect();
         try {
@@ -831,6 +837,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         [executionIdentity.accessTokenRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId, exactToken.expires_at],
       );
       await pool.query("delete from mcp_oauth_records where model='AccessToken' and record_id=$1", [siblingRecordId]);
+      await pool.query(
+        "insert into mcp_oauth_records(model,record_id,payload,grant_id,expires_at) values('AccessToken',$1,$2::jsonb,$3,clock_timestamp()+interval '5 minutes')",
+        [siblingRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId],
+      );
       const delegatedArguments = { ...arguments_, patch: { name: "Delegated title" } };
       const delegatedRequiredScopes = ["catalogue:write", "actions:delegate"];
       const delegatedAuthorization = await persistence.actionAuthorizationSnapshot(actionClient.recordId, actionClient.clientId, delegatedRequiredScopes);
@@ -855,10 +865,82 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await delegatedClaimClient.query("rollback");
       } catch (error) { await delegatedClaimClient.query("rollback").catch(() => undefined); throw error; }
       finally { delegatedClaimClient.release(); }
-      const delegatedRejected = await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes);
+      const rejectWhileTokenChanges = async (invalidState: "expired" | "revoked") => {
+        const proposal = await persistence.createActionProposal({
+          ownerAdminId: delegatedAuthorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+          capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+          requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `reject-token-race-${randomUUID()}`,
+          operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+          grantVersion: delegatedAuthorization.grantVersion, ownerAccessGeneration: delegatedAuthorization.ownerAccessGeneration,
+          writeGateGeneration: delegatedAuthorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+          expiresAt: new Date(Date.now() + 5 * 60_000),
+        });
+        const holder = await pool.connect();
+        try {
+          await holder.query("begin");
+          await holder.query("select pg_advisory_xact_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+          const rejection = persistence.rejectDelegatedAction(proposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes, tokenBinding);
+          await waitForLockWaiters(pool, 1, "pg_advisory_xact_lock");
+          if (invalidState === "expired") {
+            await pool.query("update mcp_oauth_records set expires_at=clock_timestamp()-interval '1 millisecond' where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+          } else {
+            await pool.query("delete from mcp_oauth_records where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+          }
+          assert.equal((await pool.query("select 1 from mcp_oauth_records where model='AccessToken' and record_id=$1 and expires_at>clock_timestamp()", [siblingRecordId])).rowCount, 1,
+            "a sibling bearer remains live while the exact request bearer is invalidated");
+          await holder.query("commit");
+          await assert.rejects(rejection, (error: unknown) => hasApiError(error, 409, "MCP_ACTION_ACCESS_TOKEN_INVALID"));
+          assert.equal((await persistence.actionForExecution(proposal.action.id, actionClient.recordId, actionClient.clientId))?.status, "pending",
+            "an expired or revoked request bearer cannot persist rejection after waiting for the client lock");
+          assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='rejected'", [proposal.action.id])).rows[0]!.count), 0);
+        } finally {
+          await holder.query("rollback").catch(() => undefined);
+          holder.release();
+          if (invalidState === "expired") {
+            await pool.query("update mcp_oauth_records set expires_at=$2 where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId, exactToken.expires_at]);
+          } else {
+            await pool.query("insert into mcp_oauth_records(model,record_id,payload,grant_id,expires_at) values('AccessToken',$1,$2::jsonb,$3,$4)",
+              [executionIdentity.accessTokenRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId, exactToken.expires_at]);
+          }
+        }
+      };
+      await rejectWhileTokenChanges("expired");
+      await rejectWhileTokenChanges("revoked");
+      const staleProposal = await persistence.createActionProposal({
+        ownerAdminId: delegatedAuthorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `stale-token-race-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+        grantVersion: delegatedAuthorization.grantVersion, ownerAccessGeneration: delegatedAuthorization.ownerAccessGeneration,
+        writeGateGeneration: delegatedAuthorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      const staleHolder = await pool.connect();
+      try {
+        await staleHolder.query("begin");
+        await staleHolder.query("select pg_advisory_xact_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+        const staleAttempt = persistence.recordStaleClassificationFailure(staleProposal.action.id, {
+          integrationId: actionClient.recordId, oauthClientId: actionClient.clientId, scopes: delegatedRequiredScopes, ...tokenBinding,
+        }, "PRODUCT_REVISION_CONFLICT");
+        await waitForLockWaiters(pool, 1, "pg_advisory_xact_lock");
+        await pool.query("update mcp_oauth_records set expires_at=clock_timestamp()-interval '1 millisecond' where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+        assert.equal((await pool.query("select 1 from mcp_oauth_records where model='AccessToken' and record_id=$1 and expires_at>clock_timestamp()", [siblingRecordId])).rowCount, 1,
+          "the sibling token remains valid during the stale-classification authorization race");
+        await staleHolder.query("commit");
+        await assert.rejects(staleAttempt, (error: unknown) => hasApiError(error, 409, "MCP_ACTION_ACCESS_TOKEN_INVALID"));
+        assert.equal((await persistence.actionForExecution(staleProposal.action.id, actionClient.recordId, actionClient.clientId))?.status, "pending",
+          "a token that expires while classification waits cannot stale the proposal");
+        assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='stale'", [staleProposal.action.id])).rows[0]!.count), 0,
+          "rejected stale classification leaves no integration-attributed lifecycle event");
+      } finally {
+        await staleHolder.query("rollback").catch(() => undefined);
+        staleHolder.release();
+        await pool.query("update mcp_oauth_records set expires_at=$2 where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId, exactToken.expires_at]);
+      }
+      const delegatedRejected = await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes, tokenBinding);
       assert.equal(delegatedRejected?.status, "rejected", "the same delegated integration can reject its own pending proposal by action ID");
       assert.equal(delegatedRejected?.authorization_basis, "integration_delegated", "delegated rejection preserves the original execution basis");
-      assert.equal((await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes))?.status, "rejected",
+      assert.equal((await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes, tokenBinding))?.status, "rejected",
         "repeated delegated rejection returns the same terminal outcome idempotently");
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and actor_type='integration' and details->>'decisionSource'='integration_request'", [delegatedProposal.action.id])).rows[0]!.count), 1,
         "integration rejection is distinguished from independently verified owner approval");
@@ -907,7 +989,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         expiresAt: new Date(Date.now() + 5 * 60_000),
       });
       await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [expiredDelegatedProposal.action.id]);
-      assert.equal((await persistence.rejectDelegatedAction(expiredDelegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes))?.status, "expired",
+      assert.equal((await persistence.rejectDelegatedAction(expiredDelegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes, tokenBinding))?.status, "expired",
         "delegated rejection transitions an expired proposal to the terminal expired state");
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='rejected'", [expiredDelegatedProposal.action.id])).rows[0]!.count), 0,
         "an expired proposal cannot receive a successful delegated rejection event");
