@@ -26,7 +26,7 @@ test("action detail GET is read-only and only explicit approval submits a decisi
   try {
     await view.findByRole("heading", { name: "create product draft" });
     assert.equal(view.getByText("Linen set").textContent, "Linen set");
-    assert.equal(view.getByText("https://agent.example.test/mcp").textContent, "https://agent.example.test/mcp");
+    assert.equal(view.queryByText("https://agent.example.test/mcp"), null, "business summary is primary and raw OAuth identifiers stay out of the action view");
     assert.match(view.getByText(/Creates an unpublished product draft/).textContent ?? "", /manual.*Auray Admin/i);
     assert.equal(view.queryByText("private@example.test"), null);
     assert.deepEqual(requests.map((request) => request.method), ["GET"]);

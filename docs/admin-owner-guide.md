@@ -111,3 +111,8 @@ Run this checklist with an approved non-production account and synthetic records
 - [ ] Repeat navigation at phone and desktop widths and confirm keyboard focus is visible, dialogs can be dismissed, and no content is clipped.
 
 Automated unit, integration and browser test results are recorded in the PR/CI and [admin QA coverage matrix](admin-qa-matrix.md). They are not owner UAT evidence. Owner acceptance is established only when the owner completes this checklist on the intended deployment and records the outcome separately.
+# MCP integration consent and review
+
+The Connect an agent screen separates read permissions, business mutation permissions and conversational execution authority. Only grant `actions:delegate` when the selected integration should be allowed to execute eligible stored proposals using its granted mutation scopes without a separate Admin verification for each action. Granting it requires fresh password and authenticator verification. A client may display a confirmation prompt, but Auray cannot independently prove that the person clicked it. Keep delegation unselected if that trust is not acceptable.
+
+The MCP settings workspace remains the place to register/revoke integrations, reduce permissions, inspect pending proposals, use the alternate owner approval or rejection flow, and review activity. Reducing or revoking delegated access invalidates pending proposals. Customer association corrections continue to require fresh owner verification, and refund initiation and image upload remain unavailable to conversational execution.

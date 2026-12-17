@@ -3,6 +3,7 @@ export type PendingAction = {
   capability: string;
   status: string;
   risk: string;
+  authorizationBasis?: "integration_scope" | "integration_delegated" | "owner_verified";
   integrationName: string | null;
   oauthClientId: string;
   target: string;

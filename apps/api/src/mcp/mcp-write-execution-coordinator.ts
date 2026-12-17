@@ -7,6 +7,7 @@ import { McpWriteAdapters, projectMcpWriteResult } from "./mcp-write-adapters.js
 
 const ACTION_LIFETIME_MS = 15 * 60 * 1000;
 const UNFINISHED_CAPABILITIES = new Set<McpWriteCapability>(["initiate_refund"]);
+const DELEGATION_INELIGIBLE = new Set<McpWriteCapability>(["correct_order_customer_association", "initiate_refund"]);
 
 function targetFor(capability: McpWriteCapability, input: Record<string, unknown>): string {
   const target = input.id ?? input.productId ?? input.orderReference ?? input.paymentAttemptId ?? input.categoryId ?? "new";
@@ -15,6 +16,23 @@ function targetFor(capability: McpWriteCapability, input: Record<string, unknown
 
 function expectedStateFor(input: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(input).filter(([key]) => key.startsWith("expected")));
+}
+
+function proposalConsequence(capability: McpWriteCapability): string {
+  switch (capability) {
+    case "update_product_content": return "Changes the stored product fields. Published-product, slug, or category changes can affect storefront visibility and routing.";
+    case "set_product_status": return "Changes product storefront availability. Publication still requires a ready image and valid category.";
+    case "update_category": return "Changes catalogue taxonomy and may affect product categorization or visibility.";
+    case "create_variant": return "Adds a purchasable product option with its initial price. New variant stock starts at zero.";
+    case "update_variant_details": return "Changes variant metadata, price, or activation, which can affect future purchase availability.";
+    case "adjust_variant_stock": return "Sets on-hand stock to the proposed quantity. Reserved units remain unchanged.";
+    case "transition_fulfilment": return "Advances the fulfilment state of an eligible paid order without changing product payment status.";
+    case "create_delivery_quote": return "Creates an off-platform delivery quote. Delivery payment remains separate from product payment.";
+    case "update_delivery_quote_status": return "Changes the selected delivery quote state and may affect which quote is current.";
+    case "record_delivery_payment": return "Records an owner-entered delivery payment event. It does not verify or change product payment.";
+    case "update_business_settings": return "Changes public business contact or storefront settings shown to customers.";
+    default: return `Applies the stored ${capability.replaceAll("_", " ")} operation.`;
+  }
 }
 
 function safeFailureCode(error: unknown): string {
@@ -73,6 +91,7 @@ export class McpWriteExecutionCoordinator {
       throw error;
     }
 
+    const delegated = risk === "sensitive" && !DELEGATION_INELIGIBLE.has(capability) && context.scopes.includes("actions:delegate");
     const reservation = await this.persistence.createActionProposal({
       ownerAdminId: snapshot.ownerAdminId,
       integrationId: context.integrationId,
@@ -87,7 +106,8 @@ export class McpWriteExecutionCoordinator {
         ...expectedStateFor(input),
         ...(Object.keys(proposalCurrentState).length > 0 ? { proposalCurrentState } : {}),
       },
-      requiredScopes: [...MCP_WRITE_CAPABILITIES[capability].requiredScopes],
+      requiredScopes: [...MCP_WRITE_CAPABILITIES[capability].requiredScopes, ...(delegated ? ["actions:delegate"] : [])],
+      authorizationBasis: risk === "routine" ? "integration_scope" : delegated ? "integration_delegated" : "owner_verified",
       grantVersion: snapshot.grantVersion,
       ownerAccessGeneration: snapshot.ownerAccessGeneration,
       writeGateGeneration: snapshot.writeGateGeneration,
@@ -121,9 +141,16 @@ export class McpWriteExecutionCoordinator {
       throw new ServiceUnavailableException({ code: "MCP_CAPABILITY_UNAVAILABLE" });
     }
     if (action.status === "committed") return this.actionProjection(action, true);
-    if (action.risk !== "sensitive" || action.status !== "approved") throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
+    const delegatedPending = action.risk === "sensitive" && action.status === "pending" && action.authorization_basis === "integration_delegated" && context.scopes.includes("actions:delegate") && action.required_scopes.includes("actions:delegate");
+    if (action.risk !== "sensitive" || !(action.status === "approved" || delegatedPending)) throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
     const input = this.verifyStoredArguments(action);
     return this.execute(action, context, input, false);
+  }
+
+  async rejectAction(context: McpIntegrationContext, actionId: string): Promise<Record<string, unknown>> {
+    const action = await this.persistence.rejectDelegatedAction(actionId, context.integrationId, context.clientId, context.scopes);
+    if (!action) throw new ConflictException({ code: "MCP_ACTION_UNAVAILABLE" });
+    return this.actionProjection(action, false);
   }
 
   private async execute(action: McpActionRow, context: McpIntegrationContext, input: Record<string, unknown>, replayed: boolean): Promise<Record<string, unknown>> {
@@ -136,6 +163,7 @@ export class McpWriteExecutionCoordinator {
       throw new ConflictException({ code: "MCP_ACTION_RISK_CHANGED" });
     }
     const tokenBinding = this.executionTokenBinding(context);
+    let claimedAction = action;
     const actor: McpWriteActor = {
       kind: "mcp-integration",
       integrationId: context.integrationId,
@@ -155,6 +183,7 @@ export class McpWriteExecutionCoordinator {
           actionId: action.id, integrationId: context.integrationId, oauthClientId: context.clientId, scopes: context.scopes,
           ...tokenBinding,
         });
+        claimedAction = accepted;
         if (capability === "correct_order_customer_association" && (!actor.trustedOwnerApproval || accepted.approval_owner_admin_id !== actor.trustedOwnerApproval.ownerAdminId ||
           accepted.id !== actor.trustedOwnerApproval.actionId || accepted.request_digest !== actor.trustedOwnerApproval.operationIdentity ||
           !accepted.approved_at || new Date(accepted.approved_at).toISOString() !== actor.trustedOwnerApproval.approvedAt ||
@@ -165,7 +194,7 @@ export class McpWriteExecutionCoordinator {
       transactionResultProjector: (result) => projectMcpWriteResult(capability, result, input),
       transactionHook: async (transaction, result) => {
         if (!result) throw new ConflictException({ code: "MCP_ACTION_RESULT_MISSING" });
-        await this.persistence.completeActionExecution(transaction, action, result, tokenBinding);
+        await this.persistence.completeActionExecution(transaction, claimedAction, result, tokenBinding);
       },
     };
     try {
@@ -199,7 +228,9 @@ export class McpWriteExecutionCoordinator {
       status: action.status,
       risk: action.risk,
       expiresAt: action.expires_at,
-      ...(action.status === "pending" && action.risk !== "routine" ? { approvalUrl: `/mcp/approvals/${action.id}` } : {}),
+      authorizationBasis: action.authorization_basis,
+      ...(action.status === "pending" ? { proposal: { operation: action.capability.replaceAll("_", " "), target: action.operation_target, changes: action.normalized_arguments, currentState: action.expected_state.proposalCurrentState ?? null, consequence: proposalConsequence(action.capability as McpWriteCapability), expiresAt: action.expires_at } } : {}),
+      ...(action.status === "pending" && action.risk !== "routine" && action.authorization_basis === "owner_verified" ? { approvalUrl: `/mcp/approvals/${action.id}` } : {}),
       ...(action.status === "committed" ? { result: projectMcpWriteResult(action.capability as McpWriteCapability, action.safe_result) } : {}),
       ...(action.safe_failure_code ? { failureCode: action.safe_failure_code } : {}),
       ...(replayed ? { replayed: true } : {}),

@@ -36,6 +36,7 @@ function action(overrides: Partial<McpActionRow> = {}): McpActionRow {
     write_gate_generation: 1,
     risk: "sensitive",
     status: "approved",
+    authorization_basis: "owner_verified",
     approval_owner_admin_id: 1,
     approved_at: new Date("2026-01-01T00:00:00.000Z"),
     verification_evidence: { method: "fresh_password_totp", verifiedAt: "2026-01-01T00:00:00.000Z" },
@@ -71,6 +72,35 @@ test("sensitive submission persists a proposal and does not call the domain muta
     assert.equal(result.risk, "sensitive");
     assert.equal(result.approvalUrl, `/mcp/approvals/${actionId}`);
     assert.equal(mutationCount, 0);
+  } finally {
+    if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+    if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+  }
+});
+
+test("explicit delegation creates a frozen conversational proposal without an Admin approval route", async () => {
+  const delegatedContext = { ...context, scopes: ["catalogue:write", "actions:delegate"] };
+  let proposalInput: Record<string, unknown> | undefined;
+  const proposal = action({ status: "pending", authorization_basis: "integration_delegated", required_scopes: ["catalogue:write", "actions:delegate"], approval_owner_admin_id: null, approved_at: null, verification_evidence: null });
+  const persistence = {
+    writeGateState: async () => ({ enabled: true }),
+    actionAuthorizationSnapshot: async () => ({ ownerAdminId: 1, grantVersion: 1, ownerAccessGeneration: 1, writeGateGeneration: 1 }),
+    findActionByIdempotency: async () => undefined,
+    createActionProposal: async (input: Record<string, unknown>) => { proposalInput = input; return { action: proposal, replayed: false }; },
+  };
+  const adapters = { classifyRisk: async () => "sensitive", proposalState: async () => ({ status: "published", revision: 4 }), execute: async () => { throw new Error("proposal must not execute"); } };
+  const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED;
+  const priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "update_product_content";
+  try {
+    const coordinator = new McpWriteExecutionCoordinator(persistence as never, adapters as never);
+    const result = await coordinator.submit(delegatedContext, "update_product_content", proposal.normalized_arguments, "test-delegated-proposal-01");
+    assert.equal(result.status, "pending");
+    assert.equal(result.authorizationBasis, "integration_delegated");
+    assert.equal(result.approvalUrl, undefined);
+    assert.equal((result.proposal as Record<string, unknown>).target, proposal.operation_target);
+    assert.deepEqual(proposalInput?.requiredScopes, ["catalogue:write", "actions:delegate"]);
+    assert.equal(proposalInput?.authorizationBasis, "integration_delegated");
   } finally {
     if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
     if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;

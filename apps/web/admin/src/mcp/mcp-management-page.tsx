@@ -20,22 +20,23 @@ const scopes: ScopeOption[] = [
   { id: "analytics:read", label: "Business analytics", description: "Period metrics, trends, rankings and current operations." },
   { id: "analytics:customers:read", label: "Customer analytics", description: "Customer counts and cohorts, subject to the customer-read gate." },
   { id: "catalogue:read", label: "Catalogue read", description: "Products, categories, variants and stored image details." },
-  { id: "catalogue:write", label: "Catalogue changes", description: "Enables allowlisted catalogue changes. Sensitive changes require owner approval and current expected-state checks." },
+  { id: "catalogue:write", label: "Catalogue changes", description: "Enables allowlisted catalogue changes. Sensitive execution requires delegated authority or independent owner approval and current expected-state checks." },
   { id: "inventory:read", label: "Inventory read", description: "Variant stock and inventory alerts." },
-  { id: "inventory:adjust", label: "Inventory adjustments", description: "Enables allowlisted stock adjustments and must be granted with inventory:read. Each adjustment requires owner approval." },
+  { id: "inventory:adjust", label: "Inventory adjustments", description: "Enables allowlisted stock adjustments and must be granted with inventory:read. Execution requires delegated authority or independent owner approval." },
   { id: "orders:read", label: "Orders read", description: "Search and read minimized order details and recent orders. Customer fields require the customer-read permission and feature gate." },
   { id: "fulfilment:read", label: "Fulfilment read", description: "Queues, order stages and history." },
-  { id: "fulfilment:write", label: "Fulfilment changes", description: "Enables allowlisted fulfilment transitions. Each transition requires owner approval and current order-state checks." },
+  { id: "fulfilment:write", label: "Fulfilment changes", description: "Enables allowlisted fulfilment transitions. Execution requires delegated authority or independent owner approval and current order-state checks." },
   { id: "delivery:read", label: "Delivery read", description: "Delivery quotes and payment observations." },
-  { id: "delivery:write", label: "Delivery changes", description: "Enables allowlisted delivery quotes and delivery-payment records. These do not alter product payment." },
+  { id: "delivery:write", label: "Delivery changes", description: "Enables allowlisted delivery quotes and delivery-payment records. Execution requires delegated authority or independent owner approval. These do not alter product payment." },
   { id: "customers:read", label: "Customer records", description: "Customer profiles and order history, subject to the customer-read gate." },
   { id: "customers:financial:read", label: "Customer financial history", description: "Customer purchase amounts and spend aggregates." },
   { id: "actions:status", label: "Action status", description: "The integration's own action status only." },
+  { id: "actions:delegate", label: "Conversational execution authority", description: "Lets this integration execute eligible sensitive proposals after its client confirmation flow without separate Admin verification per action. Auray cannot independently verify the client confirmation. Reduce this scope or revoke the integration to withdraw delegated authority." },
   { id: "customers:correct", label: "Customer association correction", description: "Enables allowlisted customer-association corrections after fresh owner approval and expected-association checks." },
   { id: "refunds:read", label: "Refund review", description: "Read bounded refund review records, safe status summaries and allowlisted history. Provider evidence is omitted." },
   { id: "refunds:initiate", label: "Refund initiation", description: "Blocked until high-impact owner verification, durable approval and provider intent safeguards are available." },
   { id: "settings:read", label: "Business settings read", description: "Customer-facing business contact settings." },
-  { id: "settings:write", label: "Business settings changes", description: "Enables allowlisted public business-setting changes. Each change requires owner approval and a version check." },
+  { id: "settings:write", label: "Business settings changes", description: "Enables allowlisted public business-setting changes. Execution requires delegated authority or independent owner approval and a version check." },
 ];
 
 async function jsonRequest(path: string, method = "GET", body?: unknown): Promise<unknown> {
@@ -130,7 +131,7 @@ export function McpManagementPage() {
   }, null, 2) : "Configure the public MCP endpoint and OAuth issuer to generate this example.";
 
   return <div className="grid gap-6">
-    <PageHeader title="MCP" description="Manage agent access to Auray through owner-approved, scoped connections." />
+    <PageHeader title="MCP" description="Manage scoped agent connections and explicitly delegated business actions." />
     {error && <Feedback title="MCP settings need attention">{error}</Feedback>}
     {loading && !state ? <LoadingState label="Loading MCP settings" /> : state ? <>
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-access-title">
@@ -162,7 +163,7 @@ export function McpManagementPage() {
           <pre className="m-0 overflow-x-auto border border-border bg-surface p-3 text-caption">{state.endpoint ?? "MCP endpoint not configured"}</pre>
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="m-0 text-body">Non-secret configuration example</h3><Button variant="secondary" disabled={!state.endpoint || !state.issuer} onClick={() => void copyValue("config", connectionExample)}>{copied === "config" ? "Copied" : "Copy example"}</Button></div>
           <pre className="m-0 overflow-x-auto border border-border bg-surface p-3 text-caption">{connectionExample}</pre>
-          <p className="m-0 text-caption text-text-muted">This generic example shows values to enter in a compatible client; client configuration formats differ. It contains no access token or persistent secret. Request only the permissions the client needs. Scoped business reads and action status are available to authorized integrations. Write tools appear only when deployment and owner gates, capability allowlisting, and granted scopes permit them. Sensitive writes require explicit owner approval. Refund initiation remains blocked.</p>
+          <p className="m-0 text-caption text-text-muted">This generic example shows values to enter in a compatible client; client configuration formats differ. It contains no access token or persistent secret. Request only the permissions the client needs. Scoped business reads and action status are available to authorized integrations. Write tools appear only when deployment and owner gates, capability allowlisting, and granted scopes permit them. Sensitive proposals use explicitly granted delegation or the alternate independently verified Admin approval flow. Refund initiation remains blocked.</p>
         </div>
         <p className="m-0 text-small">Client identity is owner-entered and is not verified by its name or logo. CIMD and dynamic registration are disabled; only the owner-managed client registration shown below is available. Test clients must use an HTTPS client ID with a non-root path. Native loopback redirects accept only literal 127.0.0.1 or [::1]; localhost is not allowed.</p>
         <p className="m-0 text-small">Troubleshooting: verify the endpoint and issuer are configured, the client ID and redirect URI match registration exactly, the client supports S256 PKCE and resource indicators, and owner access is enabled. Each tool requires its own active grant permission. <code>mcp:diagnostic</code> is required only for the transport diagnostic. Product images remain manual owner operations in Auray Admin.</p>
@@ -197,10 +198,10 @@ export function McpManagementPage() {
       </section>
 
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-actions-title">
-        <div><h2 id="mcp-actions-title" className="m-0 text-title">Pending MCP actions</h2><p className="mb-0 mt-1 text-small text-text-muted">Review the exact stored request, requesting integration and OAuth client, expected state, and consequences before deciding. Approval requires fresh owner password and authenticator verification.</p></div>
+        <div><h2 id="mcp-actions-title" className="m-0 text-title">Pending MCP actions</h2><p className="mb-0 mt-1 text-small text-text-muted">Review the exact stored request, requesting integration, expected state, authority basis and consequences. This workspace remains an alternative for independent owner approval or rejection. Both decisions require fresh owner password and authenticator verification.</p></div>
         {actions.length === 0 ? <p className="m-0 text-small text-text-muted">No pending actions.</p> : actions.map((action) => <article key={action.id} className="grid gap-3 border border-border p-4">
           <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="m-0 text-body">{action.capability.replaceAll("_", " ")}</h3><p className="m-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Integration"} · {action.risk} · expires {new Date(action.expiresAt).toLocaleString()}</p><a className="mt-2 inline-block text-small underline" href={`/mcp/approvals/${action.id}`}>Open action detail</a></div><Badge tone="warning">{action.status}</Badge></div>
-          <p className="m-0 text-small">Target: <code>{action.target}</code></p><p className="m-0 text-small">OAuth client: <code className="break-all">{action.oauthClientId}</code></p><p className="m-0 text-small"><strong>Consequence</strong> {actionConsequence(action)}</p><dl className="grid gap-2 border border-border bg-surface p-3 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]">{actionFields(action).map(([label, value]) => <div key={label} className="contents"><dt className="font-medium capitalize">{label}</dt><dd className="m-0 break-words">{value}</dd></div>)}</dl>
+          <p className="m-0 text-small">Execution authority: {action.authorizationBasis === "integration_delegated" ? "Owner-granted delegation. The client confirmation is not independently verified by Auray." : "Independent owner approval is required before execution."}</p><p className="m-0 text-small">Target: <code>{action.target}</code></p><p className="m-0 text-small"><strong>Consequence</strong> {actionConsequence(action)}</p><dl className="grid gap-2 border border-border bg-surface p-3 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]">{actionFields(action).map(([label, value]) => <div key={label} className="contents"><dt className="font-medium capitalize">{label}</dt><dd className="m-0 break-words">{value}</dd></div>)}</dl>
           <div className="grid gap-3 sm:grid-cols-2"><InputField id={`mcp-action-password-${action.id}`} label="Confirm owner password" type="password" value={approvalPassword} onChange={setApprovalPassword} /><InputField id={`mcp-action-code-${action.id}`} label="Authenticator code" value={approvalCode} onChange={setApprovalCode} /></div>
           <div className="flex flex-wrap gap-2"><Button disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void decideAction(action.id, "approved")}>Approve exact action</Button><Button variant="danger" disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void decideAction(action.id, "rejected")}>Reject</Button></div>
         </article>)}

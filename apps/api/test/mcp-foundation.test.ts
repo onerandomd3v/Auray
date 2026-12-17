@@ -199,10 +199,12 @@ test("write scopes appear in fresh OAuth consent only when the owner gate and de
   const scopes = await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes();
   assert.ok(scopes.includes("catalogue:write"));
   assert.ok(scopes.includes("inventory:adjust"));
+  assert.ok(scopes.includes("actions:delegate"));
   assert.equal(scopes.includes("customers:correct"), true);
   assert.equal(scopes.includes("refunds:initiate"), false);
   process.env.MCP_EXTERNAL_WRITES_ENABLED = "false";
   assert.equal((await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes()).includes("catalogue:write"), false);
+  assert.equal((await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes()).includes("actions:delegate"), false);
 });
 
 test("owner consent stores only selected read scopes and preserves the OAuth resume handoff", async () => {
@@ -603,7 +605,7 @@ test("action proposal stores owner, grant and write-gate generations in their ma
   assert.equal(result.replayed, false);
   const insert = statements.find(({ sql }) => sql.includes("insert into mcp_actions"));
   assert.ok(insert);
-  assert.match(insert.sql, /grant_version,owner_access_generation,write_gate_generation,risk,status,expires_at/);
+  assert.match(insert.sql, /grant_version,owner_access_generation,write_gate_generation,risk,status,authorization_basis,expires_at/);
   assert.deepEqual(insert.values.slice(11, 15), [1, 2, 3, "routine"]);
   assert.equal(statements.at(-1)?.sql, "commit");
 });

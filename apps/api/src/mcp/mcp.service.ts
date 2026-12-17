@@ -14,7 +14,7 @@ import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { loadMcpRouteConfiguration } from "../runtime-config.js";
-import { MCP_CONSENT_SCOPES, MCP_SCOPES, MCP_SCOPE_DESCRIPTIONS, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
+import { MCP_CONSENT_SCOPES, MCP_MUTATION_SCOPES, MCP_SCOPES, MCP_SCOPE_DESCRIPTIONS, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
 import { McpPersistenceService } from "./mcp-persistence.service.js";
 import { MCP_PROTOCOL_VERSION, matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "./mcp-request-headers.js";
 import { registerMcpAnalyticsTools, type McpIntegrationContext } from "./mcp-analytics-tools.js";
@@ -511,6 +511,7 @@ export class McpService {
     }
     const scopes = input.approve ? parseMcpScopes(input.scopes) : [];
     if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.availableScopes.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+    if (input.approve && scopes?.includes("actions:delegate") && !scopes.some((scope) => MCP_MUTATION_SCOPES.includes(scope))) throw new BadRequestException({ code: "MCP_DELEGATION_REQUIRES_MUTATION_SCOPE" });
     if (input.approve && (!scopes || scopes.length === 0)) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!input.password || !input.code || !(await this.adminAuth.verifyFreshOwner(input.password, input.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
     if (!input.approve) {
@@ -616,7 +617,7 @@ export class McpService {
     const gate = await this.persistence.writeGateState();
     if (!gate.enabled || process.env.MCP_EXTERNAL_WRITES_ENABLED !== "true") return [...MCP_CONSENT_SCOPES];
     const writeScopes = enabledMcpWriteCapabilities().flatMap((capability) => MCP_WRITE_CAPABILITIES[capability].requiredScopes);
-    return [...new Set<McpScope>([...MCP_CONSENT_SCOPES, ...writeScopes])];
+    return [...new Set<McpScope>([...MCP_CONSENT_SCOPES, ...writeScopes, ...(writeScopes.length ? ["actions:delegate" as const] : [])])];
   }
 
   async ownerActions(request: OwnerRequest): Promise<Record<string, unknown>> {
@@ -651,6 +652,7 @@ export class McpService {
   private ownerActionSummary(action: import("./mcp-persistence.service.js").McpActionRow): Record<string, unknown> {
     return {
       id: action.id, capability: action.capability, status: action.status, risk: action.risk,
+      authorizationBasis: action.authorization_basis,
       integrationName: (action as typeof action & { client_name?: string }).client_name ?? null,
       oauthClientId: action.oauth_client_id,
       target: action.operation_target, requiredScopes: action.required_scopes,

@@ -347,15 +347,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const mcpActionExecutionMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0032_mcp_action_execution.sql", import.meta.url))).digest("hex");
   const mcpActionGenerationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0033_mcp_action_gate_generation.sql", import.meta.url))).digest("hex");
   const mcpWriteGateMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0034_mcp_write_gate.sql", import.meta.url))).digest("hex");
+  const mcpAuthorizationBasisMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0035_aberrant_zombie.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
-    // Rewind the following MCP migrations too, so Drizzle can replay 0029 through
-    // 0034 in order instead of treating a later migration as already current.
+    // Rewind the following MCP migrations too, so Drizzle can replay 0029 onward
+    // in order instead of treating a later migration as already current.
     await businessSettingsMigrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash]]);
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash, mcpAuthorizationBasisMigrationHash]]);
     await businessSettingsMigrationClient.query("commit");
   } catch (error) {
     await businessSettingsMigrationClient.query("rollback");
@@ -427,7 +428,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
-        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash]]);
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash, mcpAuthorizationBasisMigrationHash]]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");
         await migrationClient.query("drop table if exists customers");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [customerRecordsMigrationHash]);
@@ -704,7 +705,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       // Exercise durable action claiming against PostgreSQL, including a competing request
       // on a separate connection. A mock cannot establish the row/advisory-lock behavior.
       const actionClient = await register("Action execution concurrency client");
-      const actionAuthorization = await issueCode(actionClient.clientId, actionClient.recordId, ["catalogue:write"]);
+      const actionTokenScopes = ["catalogue:write", "actions:delegate"];
+      const actionAuthorization = await issueCode(actionClient.clientId, actionClient.recordId, actionTokenScopes);
       const actionTokenResponse = await redeemCode(actionClient.clientId, actionAuthorization.code, actionAuthorization.verifier);
       assert.equal(actionTokenResponse.response.status, 200, JSON.stringify(actionTokenResponse.body));
       const previousWriteGate = await persistence.writeGateState();
@@ -740,7 +742,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         actionId: action.id,
         integrationId: actionClient.recordId,
         oauthClientId: actionClient.clientId,
-        scopes: requiredScopes,
+        scopes: actionTokenScopes,
         accessTokenRecordId: oidcRecordLookupKey((actionTokenResponse.body as { access_token: string }).access_token),
         providerGrantId: actionAuthorization.grantId,
         providerGrantRecordId: oidcRecordLookupKey(actionAuthorization.grantId),
@@ -781,6 +783,58 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         [executionIdentity.accessTokenRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId, exactToken.expires_at],
       );
       await pool.query("delete from mcp_oauth_records where model='AccessToken' and record_id=$1", [siblingRecordId]);
+      const delegatedArguments = { ...arguments_, patch: { name: "Delegated title" } };
+      const delegatedRequiredScopes = ["catalogue:write", "actions:delegate"];
+      const delegatedAuthorization = await persistence.actionAuthorizationSnapshot(actionClient.recordId, actionClient.clientId, delegatedRequiredScopes);
+      assert.ok(delegatedAuthorization, "delegation scope must be present in the explicit live OAuth grant");
+      const delegatedProposal = await persistence.createActionProposal({
+        ownerAdminId: delegatedAuthorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `delegated-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+        grantVersion: delegatedAuthorization.grantVersion, ownerAccessGeneration: delegatedAuthorization.ownerAccessGeneration,
+        writeGateGeneration: delegatedAuthorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      const delegatedClaimClient = await pool.connect();
+      try {
+        await delegatedClaimClient.query("begin");
+        const claimed = await persistence.beginActionExecution({ kind: "postgres", handle: delegatedClaimClient }, { ...executionIdentity, actionId: delegatedProposal.action.id });
+        assert.equal(claimed.authorization_basis, "integration_delegated");
+        assert.equal(claimed.approval_owner_admin_id, null, "delegated execution has no fabricated owner verification evidence");
+        assert.equal(claimed.verification_evidence, null);
+        await delegatedClaimClient.query("rollback");
+      } catch (error) { await delegatedClaimClient.query("rollback").catch(() => undefined); throw error; }
+      finally { delegatedClaimClient.release(); }
+      const delegatedRejected = await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes);
+      assert.equal(delegatedRejected?.status, "rejected", "the same delegated integration can reject its own pending proposal by action ID");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and actor_type='integration' and details->>'decisionSource'='integration_request'", [delegatedProposal.action.id])).rows[0]!.count), 1,
+        "integration rejection is distinguished from independently verified owner approval");
+      const reducedClient = await register("Delegation reduction client");
+      const reducedAuthorization = await issueCode(reducedClient.clientId, reducedClient.recordId, delegatedRequiredScopes);
+      const reducedToken = await redeemCode(reducedClient.clientId, reducedAuthorization.code, reducedAuthorization.verifier);
+      const reducedSnapshot = await persistence.actionAuthorizationSnapshot(reducedClient.recordId, reducedClient.clientId, delegatedRequiredScopes);
+      assert.ok(reducedSnapshot);
+      const invalidatedProposal = await persistence.createActionProposal({
+        ownerAdminId: reducedSnapshot.ownerAdminId, integrationId: reducedClient.recordId, oauthClientId: reducedClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `delegation-reduce-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+        grantVersion: reducedSnapshot.grantVersion, ownerAccessGeneration: reducedSnapshot.ownerAccessGeneration,
+        writeGateGeneration: reducedSnapshot.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      const reducedGrant = await persistence.reduceGrantScopesLocked(reducedClient.recordId, ["catalogue:write"]);
+      assert.ok(reducedGrant, "removing delegated authority is a valid scope reduction");
+      assert.equal((await persistence.actionForExecution(invalidatedProposal.action.id, reducedClient.recordId, reducedClient.clientId))?.status, "revoked");
+      assert.equal(await persistence.actionAuthorizationSnapshot(reducedClient.recordId, reducedClient.clientId, delegatedRequiredScopes), undefined,
+        "the live reduced grant cannot authorize another delegated proposal");
+      await persistence.saveGrantLocked(reducedClient.recordId, `reauthorized-${randomUUID()}`, delegatedRequiredScopes);
+      assert.ok(await persistence.actionAuthorizationSnapshot(reducedClient.recordId, reducedClient.clientId, delegatedRequiredScopes),
+        "fresh explicit consent can restore delegated authority for new proposals");
+      assert.equal((await persistence.actionForExecution(invalidatedProposal.action.id, reducedClient.recordId, reducedClient.clientId))?.status, "revoked",
+        "granting delegation again with a new OAuth grant does not resurrect a proposal from the prior authorization generation");
+      assert.equal(reducedToken.response.status, 200);
       const raceKey = `mcp-race-${randomUUID()}`;
       const raceArguments = { categoryId: randomUUID(), slug: `mcp-replay-${randomUUID()}`, name: `MCP replay ${randomUUID()}` };
       const raceProposal = {

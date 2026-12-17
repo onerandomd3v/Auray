@@ -24,7 +24,7 @@ function registerWrite(server: McpServer, context: McpIntegrationContext, coordi
   if (!required.every((scope) => context.scopes.includes(scope))) return;
   const inputSchema = z.object({ idempotencyKey: idempotencySchema, arguments: MCP_WRITE_SCHEMAS[capability] }).strict();
   server.registerTool(capability, {
-    description: `Submit ${capability} through Auray's durable action coordinator. Sensitive changes create a pending owner-approval action. Routine changes execute only with current scopes, expected-state checks and idempotency.`,
+    description: `Submit ${capability} through Auray's durable action coordinator. Sensitive changes return an immutable proposal. Explicitly delegated integrations may execute eligible proposals using execute_approved_action after the client-mediated confirmation flow. Auray does not independently verify that a human clicked. Routine changes execute only with current scopes, expected-state checks and idempotency.`,
     inputSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async (args) => executeAuditedMcpRead(capability, context, audit, async () => {
@@ -41,10 +41,16 @@ export function registerMcpWriteTools(server: McpServer, context: McpIntegration
     MCP_WRITE_CAPABILITIES[capability].requiredScopes.every((scope) => context.scopes.includes(scope)));
   if (!hasWriteScope || enabled.length === 0) return;
   server.registerTool("execute_approved_action", {
-    description: "Execute one approved action using its stored proposal. This control operation accepts only the action ID, checks the original grant and scopes, and never accepts replacement mutation arguments.",
+    description: "Execute one stored owner-approved or explicitly delegated eligible proposal using its action ID only. Checks the original grant, scopes, exact token and current state. Never accepts replacement mutation arguments. A delegated call is not independent proof of human confirmation.",
     inputSchema: z.object({ actionId: actionIdSchema }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async (args) => executeAuditedMcpRead("execute_approved_action", context, audit, async () =>
     coordinator.executeApprovedAction(context, String(args.actionId)), safeMcpToolFailure, (error) => error instanceof ForbiddenException));
+  if (context.scopes.includes("actions:delegate")) server.registerTool("reject_action", {
+    description: "Reject a pending proposal belonging to this authorized integration using its action ID only. The audit records an integration-requested rejection, not independently verified owner approval.",
+    inputSchema: z.object({ actionId: actionIdSchema }).strict(),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async (args) => executeAuditedMcpRead("reject_action", context, audit, async () =>
+    coordinator.rejectAction(context, String(args.actionId)), safeMcpToolFailure, (error) => error instanceof ForbiddenException));
 }
 
