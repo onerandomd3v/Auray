@@ -15,7 +15,8 @@ const BLOCKED_CAPABILITIES = new Set<McpWriteCapability>(["initiate_refund"]);
 export function enabledMcpWriteCapabilities(): McpWriteCapability[] {
   if (process.env.MCP_EXTERNAL_WRITES_ENABLED !== "true") return [];
   const configured = new Set((process.env.MCP_WRITE_CAPABILITIES ?? "").split(",").map((value) => value.trim()).filter(Boolean));
-  return (Object.keys(MCP_WRITE_CAPABILITIES) as McpWriteCapability[]).filter((capability) => configured.has(capability) && !BLOCKED_CAPABILITIES.has(capability));
+  return (Object.keys(MCP_WRITE_CAPABILITIES) as McpWriteCapability[]).filter((capability) =>
+    MCP_WRITE_CAPABILITIES[capability].externallyExecutable && configured.has(capability) && !BLOCKED_CAPABILITIES.has(capability));
 }
 
 function registerWrite(server: McpServer, context: McpIntegrationContext, coordinator: McpWriteExecutionCoordinator, audit: Audit, capability: McpWriteCapability): void {

@@ -44,7 +44,7 @@ export class McpWriteExecutionCoordinator {
     this.assertScopes(context.scopes, capability);
     const risk = await this.adapters.classifyRisk(capability, input);
     if (risk === "high-impact") throw new ForbiddenException({ code: "MCP_HIGH_IMPACT_POLICY_UNRESOLVED" });
-    if (UNFINISHED_CAPABILITIES.has(capability)) throw new ForbiddenException({ code: "MCP_CAPABILITY_BLOCKED" });
+    if (!MCP_WRITE_CAPABILITIES[capability].externallyExecutable || UNFINISHED_CAPABILITIES.has(capability)) throw new ForbiddenException({ code: "MCP_CAPABILITY_BLOCKED" });
 
     const snapshot = await this.persistence.actionAuthorizationSnapshot(context.integrationId, context.clientId, MCP_WRITE_CAPABILITIES[capability].requiredScopes);
     if (!snapshot) throw new ForbiddenException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
@@ -77,6 +77,11 @@ export class McpWriteExecutionCoordinator {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(actionId)) throw new ConflictException({ code: "MCP_ACTION_UNAVAILABLE" });
     const action = await this.persistence.actionForExecution(actionId.toLowerCase(), context.integrationId, context.clientId);
     if (!action || !action.required_scopes.every((scope) => context.scopes.includes(scope as McpScope))) throw new ConflictException({ code: "MCP_ACTION_UNAVAILABLE" });
+    const capability = action.capability as McpWriteCapability;
+    if (!MCP_WRITE_CAPABILITIES[capability]?.externallyExecutable || UNFINISHED_CAPABILITIES.has(capability) ||
+      !(process.env.MCP_WRITE_CAPABILITIES ?? "").split(",").map((value) => value.trim()).includes(capability)) {
+      throw new ServiceUnavailableException({ code: "MCP_CAPABILITY_UNAVAILABLE" });
+    }
     if (action.status === "committed") return this.actionProjection(action, true);
     if (action.risk !== "sensitive" || action.status !== "approved") throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
     const input = this.verifyStoredArguments(action);

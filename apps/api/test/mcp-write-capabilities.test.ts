@@ -20,7 +20,7 @@ const actor: McpWriteActor = {
   scopes: ["catalogue:write", "inventory:adjust", "inventory:read", "customers:correct", "refunds:initiate"],
 };
 
-test("all fifteen approved write capabilities have strict schemas and remain externally disabled", () => {
+test("all fifteen approved write capabilities have strict schemas and explicit external availability", () => {
   const names = [
     "create_product_draft", "update_product_content", "set_product_status", "create_category", "update_category",
     "create_variant", "update_variant_details", "adjust_variant_stock", "transition_fulfilment", "create_delivery_quote",
@@ -28,7 +28,8 @@ test("all fifteen approved write capabilities have strict schemas and remain ext
   ];
   assert.deepEqual(Object.keys(MCP_WRITE_SCHEMAS), names);
   assert.deepEqual(Object.keys(MCP_WRITE_CAPABILITIES), names);
-  assert.ok(Object.values(MCP_WRITE_CAPABILITIES).every((definition) => definition.externallyExecutable === false));
+  assert.equal(Object.values(MCP_WRITE_CAPABILITIES).filter((definition) => definition.externallyExecutable).length, 14);
+  assert.equal(MCP_WRITE_CAPABILITIES.initiate_refund.externallyExecutable, false);
   assert.deepEqual(MCP_WRITE_CAPABILITIES.adjust_variant_stock.requiredScopes, ["inventory:adjust", "inventory:read"]);
 });
 
@@ -40,6 +41,7 @@ test("external write discovery requires the owner gate and excludes blocked capa
   try {
     assert.equal(enabledMcpWriteCapabilities().includes("initiate_refund"), false);
     assert.equal(enabledMcpWriteCapabilities().includes("correct_order_customer_association"), true);
+    assert.equal(enabledMcpWriteCapabilities().length, 14);
     const names: string[] = [];
     const server = { registerTool: (name: string) => { names.push(name); } };
     registerMcpWriteTools(server as never, { ...actor, writeEnabled: false }, {} as never, (() => undefined) as never);

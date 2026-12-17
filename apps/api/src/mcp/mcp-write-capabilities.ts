@@ -43,25 +43,25 @@ export type McpWriteCapabilityDefinition = Readonly<{
   requiredScopes: readonly McpScope[];
   risk: McpWriteRisk;
   expectedState: "none" | "domain-version" | "order-version-and-delivery-state" | "customer-association" | "refund-eligibility";
-  externallyExecutable: false;
+  externallyExecutable: boolean;
 }>;
 
 export const MCP_WRITE_CAPABILITIES: Readonly<Record<McpWriteCapability, McpWriteCapabilityDefinition>> = {
-  create_product_draft: { requiredScopes: ["catalogue:write"], risk: "routine", expectedState: "none", externallyExecutable: false },
-  update_product_content: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  set_product_status: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  create_category: { requiredScopes: ["catalogue:write"], risk: "routine", expectedState: "none", externallyExecutable: false },
-  update_category: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  create_variant: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  update_variant_details: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  adjust_variant_stock: { requiredScopes: ["inventory:adjust", "inventory:read"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
-  transition_fulfilment: { requiredScopes: ["fulfilment:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: false },
-  create_delivery_quote: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: false },
-  update_delivery_quote_status: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: false },
-  record_delivery_payment: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: false },
-  correct_order_customer_association: { requiredScopes: ["customers:correct"], risk: "sensitive", expectedState: "customer-association", externallyExecutable: false },
+  create_product_draft: { requiredScopes: ["catalogue:write"], risk: "routine", expectedState: "none", externallyExecutable: true },
+  update_product_content: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  set_product_status: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  create_category: { requiredScopes: ["catalogue:write"], risk: "routine", expectedState: "none", externallyExecutable: true },
+  update_category: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  create_variant: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  update_variant_details: { requiredScopes: ["catalogue:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  adjust_variant_stock: { requiredScopes: ["inventory:adjust", "inventory:read"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
+  transition_fulfilment: { requiredScopes: ["fulfilment:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: true },
+  create_delivery_quote: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: true },
+  update_delivery_quote_status: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: true },
+  record_delivery_payment: { requiredScopes: ["delivery:write"], risk: "sensitive", expectedState: "order-version-and-delivery-state", externallyExecutable: true },
+  correct_order_customer_association: { requiredScopes: ["customers:correct"], risk: "sensitive", expectedState: "customer-association", externallyExecutable: true },
   initiate_refund: { requiredScopes: ["refunds:initiate"], risk: "high-impact", expectedState: "refund-eligibility", externallyExecutable: false },
-  update_business_settings: { requiredScopes: ["settings:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: false },
+  update_business_settings: { requiredScopes: ["settings:write"], risk: "sensitive", expectedState: "domain-version", externallyExecutable: true },
 };
 
 export type McpWriteActor = Readonly<{
