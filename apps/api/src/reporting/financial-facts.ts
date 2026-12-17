@@ -1,7 +1,7 @@
 /**
  * Row returned by `financialFactsSql`.
  *
- * The query emits one row per COD-475-eligible capture or independently
+ * The query emits one row per eligible capture or independently
  * corroborated refund attempt. Capture and refund fields are mutually
  * exclusive for each row. Amounts are exact base-10 integer kobo strings;
  * timestamps are provider confirmation times. Keep each fact at its natural
@@ -22,7 +22,7 @@ export type FinancialFactRow = {
   refundConfirmedAt: Date | null;
 };
 
-/** Canonical COD-475 financial evidence, at capture and refund-attempt grain. */
+/** Canonical financial evidence, at capture and refund-attempt grain. */
 export const financialFactsSql = `
 with eligible_captures as (
   select pa.id,pa.order_id,pa.amount_kobo,pa.provider_reference,pa.confirmed_at

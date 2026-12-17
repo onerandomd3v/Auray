@@ -200,7 +200,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "select table_name,column_name from information_schema.columns where table_schema='public' and column_name='revision' and table_name=any($1::text[])",
     [["product_categories", "products", "product_variants", "variant_stock"]],
   );
-  assert.equal(revisionColumns.rows.length, 4, "COD-493 revisions exist on categories, products, variants and stock");
+  assert.equal(revisionColumns.rows.length, 4, "Schema revisions exist on categories, products, variants and stock");
   const revisionFixtureId = randomUUID();
   const revisionIds = {
     primary: randomUUID(), racePrimary: randomUUID(), subcategory: randomUUID(), product: randomUUID(), variant: randomUUID(),
@@ -208,11 +208,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const revisionClient = await pool.connect();
   try {
     await revisionClient.query("begin");
-    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.primary, `COD-493 ${revisionFixtureId}`, `cod493-${revisionFixtureId}`]);
-    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.racePrimary, `COD-494 race ${revisionFixtureId}`, `cod494-race-${revisionFixtureId}`]);
-    await revisionClient.query("insert into product_categories(id,name,slug,parent_id) values($1,$2,$3,$4)", [revisionIds.subcategory, `COD-493 sub ${revisionFixtureId}`, `cod493-sub-${revisionFixtureId}`, revisionIds.primary]);
-    await revisionClient.query("insert into products(id,category_id,slug,name) values($1,$2,$3,$4)", [revisionIds.product, revisionIds.subcategory, `cod493-product-${revisionFixtureId}`, `COD-493 product ${revisionFixtureId}`]);
-    await revisionClient.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Olive',1000)", [revisionIds.variant, revisionIds.product, `COD493-${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.primary, `Synthetic ${revisionFixtureId}`, `synthetic-${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.racePrimary, `Synthetic race ${revisionFixtureId}`, `synthetic-race-${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_categories(id,name,slug,parent_id) values($1,$2,$3,$4)", [revisionIds.subcategory, `Synthetic subcategory ${revisionFixtureId}`, `synthetic-sub-${revisionFixtureId}`, revisionIds.primary]);
+    await revisionClient.query("insert into products(id,category_id,slug,name) values($1,$2,$3,$4)", [revisionIds.product, revisionIds.subcategory, `synthetic-product-${revisionFixtureId}`, `Synthetic product ${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Olive',1000)", [revisionIds.variant, revisionIds.product, `synthetic-${revisionFixtureId}`]);
     await revisionClient.query("insert into variant_stock(variant_id,on_hand,reserved) values($1,5,0)", [revisionIds.variant]);
     const triggerState = await revisionClient.query<{ categoryRevision: number; productRevision: number; variantRevision: number; stockRevision: number }>(
       `select (select revision from product_categories where id=$1) as "categoryRevision",
@@ -231,8 +231,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     revisionClient.release();
   }
   const revisionActor: McpWriteActor = {
-    kind: "mcp-integration", integrationId: `cod493-test-${revisionFixtureId}`, clientId: "cod493-test-client",
-    requestId: "cod493-test-request", scopes: ["inventory:adjust", "inventory:read"],
+    kind: "mcp-integration", integrationId: `synthetic-test-${revisionFixtureId}`, clientId: "synthetic-test-client",
+    requestId: "synthetic-test-request", scopes: ["inventory:adjust", "inventory:read"],
   };
   const revisionCatalogue = new CatalogueService(db);
   const revisionRiskClassifier = new McpWriteAdapters(revisionCatalogue, {} as never, {} as never, {} as never);
@@ -286,8 +286,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await createLock.query("begin");
     await createLock.query("select id from product_categories where id=$1 for no key update", [revisionIds.subcategory]);
     concurrentProductCreates = Promise.all([
-      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `cod493-create-a-${revisionFixtureId}`, name: "COD-493 concurrent create A" }),
-      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `cod493-create-b-${revisionFixtureId}`, name: "COD-493 concurrent create B" }),
+      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `synthetic-create-a-${revisionFixtureId}`, name: "Concurrent create A" }),
+      revisionCatalogue.adminProductCreate({ categoryId: revisionIds.subcategory, slug: `synthetic-create-b-${revisionFixtureId}`, name: "Concurrent create B" }),
     ]);
     await waitForLockWaiters(pool, 2, "for no key update of c");
   } finally {
@@ -300,10 +300,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const categoryRevisionAfterConcurrentCreates = await pool.query<{ revision: number }>("select revision from product_categories where id=$1", [revisionIds.subcategory]);
   assert.equal(categoryRevisionAfterConcurrentCreates.rows[0]?.revision, categoryRevisionBeforeConcurrentCreates + 2, "both product assignments advance the same category revision exactly once");
 
-  const moveCategoryA = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-a-${revisionFixtureId}`, name: "COD-493 move category A", parentId: revisionIds.primary });
-  const moveCategoryB = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-b-${revisionFixtureId}`, name: "COD-493 move category B", parentId: revisionIds.primary });
-  const moveProductA = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryA.id, slug: `cod493-move-product-a-${revisionFixtureId}`, name: "COD-493 move product A" });
-  const moveProductB = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryB.id, slug: `cod493-move-product-b-${revisionFixtureId}`, name: "COD-493 move product B" });
+  const moveCategoryA = await revisionCatalogue.adminCategoryCreate({ slug: `synthetic-move-a-${revisionFixtureId}`, name: "Move category A", parentId: revisionIds.primary });
+  const moveCategoryB = await revisionCatalogue.adminCategoryCreate({ slug: `synthetic-move-b-${revisionFixtureId}`, name: "Move category B", parentId: revisionIds.primary });
+  const moveProductA = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryA.id, slug: `synthetic-move-product-a-${revisionFixtureId}`, name: "Move product A" });
+  const moveProductB = await revisionCatalogue.adminProductCreate({ categoryId: moveCategoryB.id, slug: `synthetic-move-product-b-${revisionFixtureId}`, name: "Move product B" });
   const categoryRevisionsBeforeMoves = await pool.query<{ id: string; revision: number }>("select id,revision from product_categories where id=any($1::uuid[]) order by id", [[moveCategoryA.id, moveCategoryB.id]]);
   for (let iteration = 0; iteration < 4; iteration++) {
     const [moveA, moveB] = await Promise.all([
@@ -323,13 +323,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.deepEqual(categoryRevisionsAfterMoves.rows.map(({ id, revision }) => [id, revision]), categoryRevisionsBeforeMoves.rows.map(({ id, revision }) => [id, revision + 16]),
     "opposite-direction product reassignments complete with ordered category locks and preserve one revision increment per assignment");
   await assert.rejects(revisionCatalogue.adjustVariantStock(revisionIds.variant, 4, 1, "rollback hook test", {
-    ...revisionActor, transactionHook: async () => { throw new Error("intentional COD-494 hook failure"); },
-  }), /intentional COD-494 hook failure/);
+    ...revisionActor, transactionHook: async () => { throw new Error("intentional transaction hook failure"); },
+  }), /intentional transaction hook failure/);
   const rolledBackStock = await pool.query<{ onHand: number; revision: number }>("select on_hand as \"onHand\",revision from variant_stock where variant_id=$1", [revisionIds.variant]);
   assert.deepEqual(rolledBackStock.rows[0], { onHand: 5, revision: 1 }, "a transaction-hook failure rolls back the mutation");
   const concurrentAdjustments = await Promise.allSettled([
     revisionCatalogue.adjustVariantStock(revisionIds.variant, 4, 1, "concurrent adjustment A", revisionActor),
-    revisionCatalogue.adjustVariantStock(revisionIds.variant, 6, 1, "concurrent adjustment B", { ...revisionActor, requestId: "cod493-test-request-2" }),
+    revisionCatalogue.adjustVariantStock(revisionIds.variant, 6, 1, "concurrent adjustment B", { ...revisionActor, requestId: "synthetic-test-request-2" }),
   ]);
   assert.equal(concurrentAdjustments.filter((result) => result.status === "fulfilled").length, 1);
   const staleAdjustment = concurrentAdjustments.find((result) => result.status === "rejected");
@@ -343,8 +343,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await revisionCleanupClient.query("delete from variant_stock where variant_id=$1", [revisionIds.variant]);
     await revisionCleanupClient.query("delete from product_variants where id=$1", [revisionIds.variant]);
     await revisionCleanupClient.query("delete from products where id=$1", [revisionIds.product]);
-  await revisionCleanupClient.query("delete from products where slug like $1", [`cod493-create-%-${revisionFixtureId}`]);
-  await revisionCleanupClient.query("delete from products where slug like $1", [`cod493-move-product-%-${revisionFixtureId}`]);
+  await revisionCleanupClient.query("delete from products where slug like $1", [`synthetic-create-%-${revisionFixtureId}`]);
+  await revisionCleanupClient.query("delete from products where slug like $1", [`synthetic-move-product-%-${revisionFixtureId}`]);
   await revisionCleanupClient.query("delete from product_categories where id=any($1::uuid[])", [[moveCategoryA.id, moveCategoryB.id, revisionIds.subcategory]]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.primary]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.racePrimary]);
@@ -468,7 +468,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[refundIntegrityMigrationHash, refundChargeLimitMigrationHash, refundMerchantIdentityMigrationHash, refundDispatchFeeMigrationHash, refundWebhookClaimMigrationHash, sendByteDeliveryTrackingMigrationHash, sendByteSenderSnapshotMigrationHash]]);
     };
     assert.ok((await pool.query("select 1 from drizzle.__drizzle_migrations where hash=$1", [recoveryMigrationHash])).rowCount,
-      "the schema migration ledger contains the COD-385 recovery migration");
+      "the schema migration ledger contains the expected recovery migration");
     const revertRecoveryStateMigration = async () => {
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
@@ -3434,12 +3434,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "declined quotes cannot be accepted later");
   const expectedStateCheckout = (await pool.query<{ id: string }>(
     "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'priced',$2,2500) returning id",
-    [`cod493-expected-state-${randomUUID()}`, policyId],
+    [`synthetic-expected-state-${randomUUID()}`, policyId],
   )).rows[0]!;
   const expectedStateReference = `C493${randomUUID().replaceAll("-", "").slice(0, 32)}`;
   const expectedStateOrder = (await pool.query<{ id: string }>(
     `insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
-     values($1,$2,'COD-493 buyer','cod493@example.invalid','+2340000000099','{}'::jsonb,2500,$3,'test policy',now()) returning id`,
+     values($1,$2,'Synthetic buyer','synthetic@example.invalid','+2340000000099','{}'::jsonb,2500,$3,'test policy',now()) returning id`,
     [expectedStateCheckout.id, expectedStateReference, policyId],
   )).rows[0]!;
   const expectedAcceptedQuote = await fulfilment.createQuote(expectedStateReference, { amountKobo: 1000 }, 1);
@@ -3951,9 +3951,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const fixture = await makeFixture("retryable-sqlstate", [2]);
       const checkoutAttemptId = await makeAttempt();
       const suffix = randomUUID().replaceAll("-", "");
-      const sequenceName = `cod390_retry_seq_${suffix}`;
-      const functionName = `cod390_retry_fn_${suffix}`;
-      const triggerName = `cod390_retry_trigger_${suffix}`;
+      const sequenceName = `synthetic_retry_seq_${suffix}`;
+      const functionName = `synthetic_retry_fn_${suffix}`;
+      const triggerName = `synthetic_retry_trigger_${suffix}`;
       try {
         await pool.query(`create sequence ${sequenceName} start 1`);
         await pool.query(`create function ${functionName}() returns trigger language plpgsql as $$
@@ -4521,7 +4521,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const rawPaymentToken = String(created.data.paymentInitiationToken);
       assert.equal(created.data.orderStatus, "pending_payment");
       assert.deepEqual(created.data.productPayment, { status: "created" });
-      assert.equal(Object.hasOwn(created.data, "checkoutUrl"), false, "COD-395 does not start provider checkout");
+      assert.equal(Object.hasOwn(created.data, "checkoutUrl"), false, "Order creation does not start provider checkout");
       assert.match(rawToken, /^[A-Za-z0-9_-]{43}$/);
       assert.match(rawPaymentToken, /^[A-Za-z0-9_-]{43}$/);
 
@@ -5239,7 +5239,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            let failRefundPreflightOnce = true;
           const refundGateway = {
             ...gateway,
-            getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+            getMerchantIdentity: async () => ({ id: "acct_sandbox_test" }),
              getPayment: async () => {
                if (failRefundPreflightOnce) {
                  failRefundPreflightOnce = false;
@@ -5541,14 +5541,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             "a refund does not reverse the original payment, order or inventory consumption");
            assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='refund_request' and entity_id=(select id::text from refund_requests where idempotency_key=$1)", [activeInput.idempotencyKey])).rows[0]!.count) >= 3, true,
             "request, dispatch and provider outcomes are all auditable");
-          await pool.query("update refund_requests set status='pending',provider_merchant_id='acct_cod408_sandbox' where id=$1", [activeRequestId]);
+          await pool.query("update refund_requests set status='pending',provider_merchant_id='acct_sandbox_test' where id=$1", [activeRequestId]);
           await pool.query("update refund_attempts set status='pending',provider_refund_id='rf_payment_integration',reconcile_lease_token=null,reconcile_lease_until=null where refund_request_id=$1", [activeRequestId]);
           const adapterCalls: string[] = [];
           let adapterRefundInquiry = 0;
           const bachsGateway = new BachsPaymentGateway({ apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org" }, async (input) => {
             const url = String(input);
             adapterCalls.push(new URL(url).pathname);
-            if (url.endsWith("/v1/accounts/me")) return new Response(JSON.stringify({ account: { id: "acct_cod408_sandbox" } }), { status: 200 });
+            if (url.endsWith("/v1/accounts/me")) return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });
             adapterRefundInquiry += 1;
             return new Response(JSON.stringify({ refund: adapterRefundInquiry === 1 ? {
               refund_id: "rf_payment_integration", charge_id: "ch_payment_integration", reference: acceptedIdentity?.reference,
@@ -5579,7 +5579,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
            const nullFailedPayout = new RefundService(pool, {
              ...bachsGateway,
-             getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+             getMerchantIdentity: async () => ({ id: "acct_sandbox_test" }),
              getRefundStatus: async () => ({ providerRefundId: "rf_payment_integration", status: "failed" as const,
                chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference, requestedAmount: "100.00",
                refundedAmount: null, refundedAmountPresent: true, amount: "100.00", currency: "NGN", feeAmount: "0.00", feeBearer: "org" }),
@@ -5594,7 +5594,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
            const boundRefundIdMismatch = new RefundService(pool, {
              ...bachsGateway,
-             getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+             getMerchantIdentity: async () => ({ id: "acct_sandbox_test" }),
              getRefundStatus: async () => ({ providerRefundId: "rf_contradictory_id", status: "succeeded" as const,
                chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference, requestedAmount: "100.00",
                refundedAmount: "100.00", amount: "100.00", currency: "NGN", feeAmount: "0.00", feeBearer: "org" }),
@@ -5614,7 +5614,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            const malformedFeeBearer = "x".repeat(33);
            const malformedProviderAmounts = new RefundService(pool, {
              ...gateway,
-             getMerchantIdentity: async () => ({ id: "acct_cod408_sandbox" }),
+             getMerchantIdentity: async () => ({ id: "acct_sandbox_test" }),
              getPayment: async (chargeId: string) => gateway.getPayment(chargeId),
              getCheckoutSession: async (checkoutId: string) => gateway.getCheckoutSession(checkoutId),
              initiateRefund: async (refundInput: { chargeId: string; reference: string }) => {
@@ -5649,7 +5649,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
           }, async (input, init) => {
             const url = new URL(String(input));
-            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_cod408_sandbox" } }), { status: 200 });
+            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });
             if (url.pathname === "/v1/payments/ch_payment_integration") return new Response(JSON.stringify({
               payment_id: "ch_payment_integration", checkout_id: "chk_payment_integration", status: "SUCCEEDED", is_refundable: true,
               amount: "102.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
@@ -5683,7 +5683,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
           }, async (input, init) => {
             const url = new URL(String(input));
-            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_cod408_sandbox" } }), { status: 200 });
+            if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });
             if (url.pathname === "/v1/payments/ch_payment_integration") return new Response(JSON.stringify({
               payment_id: "ch_payment_integration", checkout_id: "chk_payment_integration", status: "SUCCEEDED", is_refundable: true,
               amount: "102.00", amount_paid: "102.00", currency: "NGN", payment_method: "NGN_CARD",
@@ -6381,20 +6381,20 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
          from orders o where o.id=$1`, [persisted.id])).rows[0]!;
       assert.deepEqual(afterConcurrentRecovery, beforeConcurrentRecovery, "token recovery leaves financial, item, state, and policy records unchanged");
       const tokenRowsBeforeAuditFailure = Number((await pool.query("select count(*)::int as count from guest_order_tokens where order_id=$1", [persisted.id])).rows[0]!.count);
-      await pool.query(`create or replace function cod413_fail_rotation_audit() returns trigger language plpgsql as $$
+      await pool.query(`create or replace function synthetic_fail_rotation_audit() returns trigger language plpgsql as $$
         begin
-          if new.action = 'guest_order_token.rotated' then raise exception 'forced COD-413 audit failure'; end if;
+          if new.action = 'guest_order_token.rotated' then raise exception 'forced  audit failure'; end if;
           return new;
         end;
       $$`);
-      await pool.query("drop trigger if exists cod413_fail_rotation_audit_trigger on audit_events");
-      await pool.query(`create trigger cod413_fail_rotation_audit_trigger before insert on audit_events
-        for each row execute function cod413_fail_rotation_audit()`);
+      await pool.query("drop trigger if exists synthetic_fail_rotation_audit_trigger on audit_events");
+      await pool.query(`create trigger synthetic_fail_rotation_audit_trigger before insert on audit_events
+        for each row execute function synthetic_fail_rotation_audit()`);
       try {
         await assert.rejects(concurrentRecoveryServices[0]!.rotateGuestOrderToken(orderReference, "approved-case-reference", "guest_link_lost"));
       } finally {
-        await pool.query("drop trigger if exists cod413_fail_rotation_audit_trigger on audit_events");
-        await pool.query("drop function if exists cod413_fail_rotation_audit()");
+        await pool.query("drop trigger if exists synthetic_fail_rotation_audit_trigger on audit_events");
+        await pool.query("drop function if exists synthetic_fail_rotation_audit()");
       }
       assert.equal(Number((await pool.query("select count(*)::int as count from guest_order_tokens where order_id=$1", [persisted.id])).rows[0]!.count), tokenRowsBeforeAuditFailure,
         "audit failure rolls back both revocation and replacement insertion");
@@ -6465,17 +6465,17 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         deliveryAddress: { line1: "1 Test Road", city: "Lagos", state: "Lagos", country: "NG" },
       };
 
-      await pool.query(`create or replace function cod395_fail_token_issue_audit() returns trigger language plpgsql as $$
+      await pool.query(`create or replace function synthetic_fail_token_issue_audit() returns trigger language plpgsql as $$
         begin
           if new.action = 'guest_order_token.issued' then
-            raise exception 'forced COD-395 rollback after token insertion';
+            raise exception 'forced  rollback after token insertion';
           end if;
           return new;
         end;
       $$`);
-      await pool.query("drop trigger if exists cod395_fail_token_issue_audit_trigger on audit_events");
-      await pool.query(`create trigger cod395_fail_token_issue_audit_trigger before insert on audit_events
-        for each row execute function cod395_fail_token_issue_audit()`);
+      await pool.query("drop trigger if exists synthetic_fail_token_issue_audit_trigger on audit_events");
+      await pool.query(`create trigger synthetic_fail_token_issue_audit_trigger before insert on audit_events
+        for each row execute function synthetic_fail_token_issue_audit()`);
       try {
         await assert.rejects(commerce.checkout(key, {
           items: [{ variantId: fixture.variantIds[0]!, quantity: 1 }],
@@ -6484,8 +6484,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           policyAccepted: true,
         }));
       } finally {
-        await pool.query("drop trigger if exists cod395_fail_token_issue_audit_trigger on audit_events");
-        await pool.query("drop function if exists cod395_fail_token_issue_audit()");
+        await pool.query("drop trigger if exists synthetic_fail_token_issue_audit_trigger on audit_events");
+        await pool.query("drop function if exists synthetic_fail_token_issue_audit()");
       }
       assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [key])).rows[0]!.count), 0);
       assert.equal(Number((await pool.query("select count(*)::int as count from orders where checkout_attempt_id in (select id from checkout_attempts where idempotency_key=$1)", [key])).rows[0]!.count), 0);
@@ -6510,26 +6510,26 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         phone: "+2348000000000",
         deliveryAddress: { line1: "2 Test Road", city: "Lagos", state: "Lagos", country: "NG" },
       };
-      await pool.query("drop trigger if exists cod395_pause_order_insert on orders");
-      await pool.query("drop function if exists cod395_pause_order_insert()");
-      await pool.query("drop trigger if exists cod395_pause_variant_update on product_variants");
-      await pool.query("drop function if exists cod395_pause_variant_update()");
-      await pool.query(`create or replace function cod395_pause_order_insert() returns trigger language plpgsql as $$
+      await pool.query("drop trigger if exists synthetic_pause_order_insert on orders");
+      await pool.query("drop function if exists synthetic_pause_order_insert()");
+      await pool.query("drop trigger if exists synthetic_pause_variant_update on product_variants");
+      await pool.query("drop function if exists synthetic_pause_variant_update()");
+      await pool.query(`create or replace function synthetic_pause_order_insert() returns trigger language plpgsql as $$
         begin
           perform pg_sleep(0.8);
           return new;
         end;
       $$`);
-      await pool.query(`create trigger cod395_pause_order_insert before insert on orders
-        for each row execute function cod395_pause_order_insert()`);
-      await pool.query(`create or replace function cod395_pause_variant_update() returns trigger language plpgsql as $$
+      await pool.query(`create trigger synthetic_pause_order_insert before insert on orders
+        for each row execute function synthetic_pause_order_insert()`);
+      await pool.query(`create or replace function synthetic_pause_variant_update() returns trigger language plpgsql as $$
         begin
           perform pg_sleep(0.8);
           return new;
         end;
       $$`);
-      await pool.query(`create trigger cod395_pause_variant_update before update of price_kobo on product_variants
-        for each row execute function cod395_pause_variant_update()`);
+      await pool.query(`create trigger synthetic_pause_variant_update before update of price_kobo on product_variants
+        for each row execute function synthetic_pause_variant_update()`);
       try {
         const initialPolicy = await policyService.current();
         const firstKey = `price-lock-${randomUUID()}`;
@@ -6557,7 +6557,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const publisherReady = new Promise<void>((resolve) => { markPublisherReady = resolve; });
         const publisherCanCommit = new Promise<void>((resolve) => { allowPublisherCommit = resolve; });
         const publisher = database.transaction(async (tx) => {
-          const published = await policyService.publishVersionInTransaction(tx, "COD-395 publication wins first", adminId);
+          const published = await policyService.publishVersionInTransaction(tx, "Policy publication wins first", adminId);
           markPublisherReady();
           await publisherCanCommit;
           return published;
@@ -6585,7 +6585,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           acceptedPolicyVersionId: checkoutPolicy.versionId, policyAccepted: true,
         });
         await waitForPostgresWaitEvent(pool, "PgSleep", "%insert into orders%");
-        const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, "COD-395 checkout commits first", adminId));
+        const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, "Checkout commits first", adminId));
         await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
         const checkoutFirst = await checkoutFirstPromise;
         const publishedAfterCheckout = await publisherWaiting;
@@ -6597,10 +6597,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           "checkout holding the shared policy lock commits its accepted version before the waiting publisher");
         assert.notEqual(publishedAfterCheckout.versionId, publishedFirst.versionId);
       } finally {
-        await pool.query("drop trigger if exists cod395_pause_order_insert on orders");
-        await pool.query("drop function if exists cod395_pause_order_insert()");
-        await pool.query("drop trigger if exists cod395_pause_variant_update on product_variants");
-        await pool.query("drop function if exists cod395_pause_variant_update()");
+        await pool.query("drop trigger if exists synthetic_pause_order_insert on orders");
+        await pool.query("drop function if exists synthetic_pause_order_insert()");
+        await pool.query("drop trigger if exists synthetic_pause_variant_update on product_variants");
+        await pool.query("drop function if exists synthetic_pause_variant_update()");
       }
     });
   });
@@ -6814,15 +6814,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       }
       const next = await send("/admin/policies/draft", "PUT", { content: "Policy after publication", expectedRevision: 3 });
       assert.equal(next.status, 200);
-      await pool.query(`create or replace function reject_cod407_audit() returns trigger language plpgsql as $$
+      await pool.query(`create or replace function reject_test_audit() returns trigger language plpgsql as $$
         begin if new.action='policy.version_activated' then raise exception 'simulated publication audit failure'; end if; return new; end; $$`);
-      await pool.query("create trigger reject_cod407_audit before insert on audit_events for each row execute function reject_cod407_audit()");
+      await pool.query("create trigger reject_test_audit before insert on audit_events for each row execute function reject_test_audit()");
       try {
         const failed = await send("/admin/policies/publish", "POST", { expectedRevision: 4, expectedActiveVersionId: published.versionId, confirm: true });
         assert.equal(failed.status, 500);
       } finally {
-        await pool.query("drop trigger reject_cod407_audit on audit_events");
-        await pool.query("drop function reject_cod407_audit()");
+        await pool.query("drop trigger reject_test_audit on audit_events");
+        await pool.query("drop function reject_test_audit()");
       }
       assert.equal((await policyService.current()).versionId, published.versionId,
         "audit failure rolls back the published version and active pointer");

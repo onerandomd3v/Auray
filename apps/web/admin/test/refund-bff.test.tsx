@@ -27,7 +27,7 @@ function request(path: string, body: unknown, method = "POST") {
   }, body: method === "GET" ? undefined : JSON.stringify(body) });
 }
 
-test("refund BFF allowlist exposes only existing COD-408 refund operations", () => {
+test("refund BFF allowlist exposes only supported refund operations", () => {
   const cursor = Buffer.from(paymentAttemptId).toString("base64url");
   assert.equal(isAllowedAdminApiPath("/v1/admin/refunds/review"), true);
   assert.equal(isAllowedAdminApiPath(`/v1/admin/refunds/review?cursor=${cursor}`), true);
@@ -80,7 +80,7 @@ test("refund BFF rejects missing explicit confirmation and malformed values befo
   assert.equal(calls, 0);
 });
 
-test("refund create forwards only confirmed COD-408 fields through the authenticated BFF", async () => {
+test("refund create forwards only confirmed fields through the authenticated BFF", async () => {
   const body = { paymentAttemptId, amountKobo: "2500000", idempotencyKey: token(), confirmed: true, reason: "Owner approved", retryOfRefundId: refundId };
   let forwardedUrl = "";
   let forwardedBody = "";
@@ -99,7 +99,7 @@ test("refund create forwards only confirmed COD-408 fields through the authentic
   assert.deepEqual(await response.json(), { data: { id: refundId, status: "pending" } });
 });
 
-test("refund status and reconciliation use fixed IDs and the existing COD-408 routes", async () => {
+test("refund status and reconciliation use fixed IDs and supported routes", async () => {
   const urls: string[] = [];
   const fetcher = async (input: RequestInfo | URL) => {
     urls.push(String(input));

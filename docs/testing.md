@@ -25,7 +25,7 @@ Coverage is not exhaustive for every browser, provider or deployment scenario. U
 
 Admin Playwright tests are available with `pnpm --filter @auray/admin test:e2e`; they run locally against synthetic fixtures and are not part of every PR check. Storefront smoke commands are documented in [`apps/web/storefront/README.md`](../apps/web/storefront/README.md); the live API smoke is read-only.
 
-Bachs/SendByte sandbox results and operational drills are recorded as dated evidence in [`docs/verification/`](verification/). Production merchant capabilities, deployed DNS/WAF/origin restrictions, external webhook delivery, backup scheduling/restore, monitoring, and owner UAT remain separate evidence requirements described in [`docs/provider-adapters.md`](provider-adapters.md), [`docs/operations.md`](operations.md), and [`infra/backup/README.md`](../infra/backup/README.md). Historical reports are point-in-time evidence, not a current project-status register. Track outstanding tasks and blockers in Linear.
+Automated tests do not establish production merchant capabilities, deployed DNS/WAF/origin restrictions, external webhook delivery, backup scheduling/restore, monitoring, or owner UAT. Verify these separately using [`docs/provider-adapters.md`](provider-adapters.md), [`docs/operations.md`](operations.md), and [`infra/backup/README.md`](../infra/backup/README.md).
 
 ## PR evidence
 

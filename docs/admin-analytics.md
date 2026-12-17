@@ -1,6 +1,6 @@
 # Admin business analytics contract
 
-**Status: approved contract and as-built reference for COD-480.** The analytics endpoints and Business Overview Dashboard described here are implemented on `main`. This document records their approved metric rules and current API behavior. It does not itself add runtime behavior. The dated architecture audit is supporting source inspection; COD-480 is authoritative where the two differ.
+This document describes the Admin Business Overview metrics, endpoint contracts and current integration boundaries. Runtime behavior is implemented in the API analytics module and the Admin BFF.
 
 ## Scope and architecture
 
@@ -16,14 +16,14 @@ Use five independently requested dashboard sections: overview, trends, products,
 
 ## Shared financial evidence and metric rules
 
-The shared `apps/api/src/reporting/financial-facts.ts` query is the single source of truth for customer financial summaries and dashboard analytics. It retains the COD-475 eligibility and refund evidence, and is consumed by the financial, product, and customer analytics queries. Do not copy its SQL or use displayed payment status as financial proof. Customer service results continue to use the same shared facts.
+The shared `apps/api/src/reporting/financial-facts.ts` query is the single source of truth for customer financial summaries and dashboard analytics. Financial, product, and customer analytics consume the same capture and refund evidence. Do not copy its SQL or use displayed payment status as financial proof.
 
-An **eligible capture** is a COD-475 corroborated Bachs capture: succeeded attempt; NGN order/provider currency; exact order-total and provider amount/amount-paid/fee semantics; required confirmation, reference, and session; matching `provider_reconciled_success` evidence; and no disputed, underpaid, or on-hold payment attempt on the order. Confirmed refunds are subtracted only when the COD-475 request, succeeded/confirmed Bachs refund attempt, exact amount and charge/refund/provider references, and `provider.refund_succeeded` evidence all match. Requested, pending, ambiguous, or failed refunds do not reduce reported revenue. Eligibility is conservative: later dispute/hold evidence can remove an order from historical financial results and therefore restate past periods.
+An **eligible capture** is a corroborated Bachs capture: succeeded attempt; NGN order/provider currency; exact order-total and provider amount/amount-paid/fee semantics; required confirmation, reference, and session; matching `provider_reconciled_success` evidence; and no disputed, underpaid, or on-hold payment attempt on the order. Confirmed refunds are subtracted only when the refund request, succeeded/confirmed Bachs refund attempt, exact amount and charge/refund/provider references, and `provider.refund_succeeded` evidence all match. Requested, pending, ambiguous, or failed refunds do not reduce reported revenue. Eligibility is conservative: later dispute/hold evidence can remove an order from historical financial results and therefore restate past periods.
 
 | Metric | Contract |
 | --- | --- |
 | Gross product sales | Sum eligible captured product principal, before confirmed refunds, grouped by capture `confirmed_at`. |
-| Confirmed product refunds | Sum only COD-475-confirmed refund principal, grouped by refund `confirmed_at`. |
+| Confirmed product refunds | Sum only refunds with matching successful provider evidence, grouped by refund `confirmed_at`. |
 | Net product revenue | Gross eligible principal less confirmed refunds confirmed in the same reporting interval. It may be negative in a period with refunds and no captures. This is operational reporting, not profit or settlement accounting. |
 | Paid orders | Distinct orders with eligible captures, grouped by the eligible capture confirmation time. |
 | Gross AOV | Gross eligible sales divided by distinct eligible paid orders for the same interval. Include fully refunded historical purchases in both gross numerator and paid-order denominator. Return `null` when the denominator is zero. Round half up to the nearest kobo; also expose gross numerator and order denominator so the displayed value is auditable. |
@@ -102,23 +102,11 @@ Example abbreviated overview:
 
 Reject invalid period keys, future custom dates, reversed or overlong ranges, invalid grains/sorts/limits, unknown keys, and duplicate parameters with `422 VALIDATION_FAILED`. Unauthenticated/unauthorized calls remain `401`/`403`; dependency/database failures use stable retryable server errors and are distinct from zero or customer-gate unavailability. BFF route validation must mirror public query bounds and forward only the fixed analytics API paths. Apply the existing BFF protections: owner session, server-only credentials, CSRF/origin checks where applicable, no-store/referrer headers, safe response projection, request timeout, and no browser-visible API origin/key.
 
-## Implemented ownership and dependency boundaries
+## Module boundaries and limitations
 
-Keep one owner per shared file during parallel follow-on work. In particular, do not let dashboard workstreams independently edit `AnalyticsModule`, the controller, common query helpers, `app.module.ts`, or the Admin BFF route allowlist.
+The API analytics module owns period parsing, response metadata, and composition of the financial, operations, customer, product, and inventory queries. The shared financial facts query remains the source of capture and refund eligibility. Customer analytics respect `CUSTOMERS_READS_ENABLED` independently, so an unavailable customer section does not fail financial or operations results. The Admin uses fixed authenticated BFF routes and separate dashboard sections; UI components do not proxy arbitrary API routes.
 
-| Boundary / files | Owner and responsibility |
-| --- | --- |
-| `apps/api/src/reporting/financial-facts.*` and `apps/api/src/customers/customers.service.ts` | Shared COD-475 capture/refund evidence consumed by customer summaries and financial analytics. |
-| `apps/api/src/analytics/analytics.module.ts`, `analytics.controller.ts`, `analytics.service.ts`, shared DTO/period validation and `apps/api/src/app.module.ts` registration | Initial analytics integration owner (COD-483) owns the module shell, endpoint wiring, shared period parsing/response metadata and the single `AppModule` registration. Other workstreams contribute through service/query files and must not duplicate module/controller registration. |
-| `apps/api/src/analytics/queries/financial-analytics.*` | COD-483 owns financial overview and trend queries; depends on COD-482. The shared financial facts API is consumed, never copied. |
-| `apps/api/src/analytics/queries/operations-analytics.*`, `apps/api/src/commerce/admin-orders.service.ts` | COD-484 owns recent-order projection and current operations counts. Extract/reuse fulfilment eligibility through a named shared helper; do not alter unrelated order response behavior. Coordinate any shared predicate extraction with the existing service owner. |
-| `apps/api/src/analytics/queries/product-analytics.*`, `customer-analytics.*` | COD-485 owns gross snapshot rankings, purchased units, and period customer cohorts/gate result. It consumes shared finance facts and the gate; it must not own finance extraction, edit `CustomersService`, or change identity matching. |
-| `apps/api/src/analytics/queries/inventory-analytics.*`, `apps/api/src/settings/*`, settings schema/migration and settings contract when required | COD-486 owns current inventory alerts plus the global threshold default/configuration. Settings schema/migration/API changes belong to settings ownership; analytics only reads the resolved threshold. No migration is part of COD-481. |
-| `apps/web/admin/src/server/analytics-routes.ts`, `apps/web/admin/src/server/admin-bff.ts` | The shared BFF allowlist/query validation and fixed analytics route handlers protect the dashboard requests. Sections consume these fixed routes; no section adds its own API proxy. |
-| `apps/web/admin/src/app/api/admin/analytics/{overview,trends,products,inventory,recent-orders}/route.ts` | Admin integration owner (COD-480 dashboard) owns thin route handlers that delegate to the shared analytics route helpers; keep each path limited to one section. |
-| `apps/web/admin/src/app/(owner)/page.tsx` and dashboard section components | Dashboard UI owner owns root composition and section UI only; separate requests and local loading/error states. Do not couple BFF or API behavior to layout components. |
-
-The historical COD-481 through COD-487 ownership table records the implementation boundaries used for this dashboard. The API and Admin remain within the existing modular monolith and BFF boundary. The PostgreSQL integration suite exercises relevant query seams with isolated synthetic data. Its current query-plan check is a structural smoke assertion, not evidence for production-scale latency or indexing decisions. No Redis, queues, warehouses, materialized views, historical stock ledger, or item-level refund allocation is part of this implementation.
+The integration suite exercises query seams with isolated synthetic data. Its query-plan check is a structural smoke assertion, not a persisted plan baseline, latency measurement, or production-scale performance result. No Redis, queues, warehouses, materialized views, historical stock ledger, or item-level refund allocation is part of this implementation.
 
 ## Implemented dashboard presentation
 

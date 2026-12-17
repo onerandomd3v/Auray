@@ -136,8 +136,7 @@ export type Problem = {
 };
 
 /**
- * Public store and support details. Provisional shape until the COD-432 settings API is published;
- * every field is optional so the UI never shows contact details that the owner has not provided.
+ * Public store and support details. Optional contact fields are omitted until configured by the owner.
  */
 export type StoreInfo = {
   storeName: string;
@@ -163,6 +162,6 @@ export interface StorefrontApi {
   /** Starts or resumes the order's single Bachs payment attempt. Safe to repeat with the same token. */
   initiatePayment(orderReference: string, paymentInitiationToken: string): Promise<PaymentInitiation>;
   getGuestOrder(orderReference: string, guestAccessToken: string): Promise<GuestOrder>;
-  /** Null until the owner-managed settings API (COD-432) is available. */
+  /** Returns null when the API has no store information configured. */
   getStoreInfo(): Promise<StoreInfo | null>;
 }

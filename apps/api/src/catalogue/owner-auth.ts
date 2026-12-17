@@ -7,12 +7,12 @@ const verifiedPrincipals = new WeakMap<object,CatalogueOwnerPrincipal>();
 /** Returns only the principal already verified by the injected auth provider and guard. */
 export function getCatalogueOwnerPrincipal(request:object):CatalogueOwnerPrincipal|undefined { return verifiedPrincipals.get(request); }
 
-/** COD-385 integration seam. Implementations must verify the session, MFA, owner privilege and CSRF/origin. */
+/** Authorization seam. Implementations must verify the session, MFA, owner privilege and CSRF/origin. */
 export interface CatalogueOwnerAuthorizer {
   authorize(request: unknown): Promise<CatalogueOwnerPrincipal|null>;
 }
 
-/** Production stays closed until COD-385 supplies a verified principal implementation. */
+/** The default implementation denies access until a verified owner authorizer is configured. */
 @Injectable()
 export class DenyCatalogueOwnerAuthorizer implements CatalogueOwnerAuthorizer {
   async authorize(): Promise<CatalogueOwnerPrincipal|null> { return null; }

@@ -85,7 +85,7 @@ export type McpWriteTransaction =
   | Readonly<{ kind: "drizzle"; handle: Pick<Database, "execute"> }>
   | Readonly<{ kind: "postgres"; handle: PoolClient }>;
 
-/** Trusted approval facts supplied by COD-494, never accepted from MCP tool arguments. */
+/** Trusted approval facts come from stored server state, never MCP tool arguments. */
 export type McpTrustedOwnerApprovalEvidence = Readonly<{
   approvalId: string;
   actionId: string;

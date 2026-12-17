@@ -345,7 +345,7 @@ export class PolicyService {
 
   /**
    * Create and activate a new immutable published version for a future
-   * authorized COD-407 caller. This method deliberately has no HTTP route or
+   * authorized caller. This method deliberately has no HTTP route or
    * authentication bypass; the caller must authorize before invoking it and
    * include its authenticated actor ID.
    */

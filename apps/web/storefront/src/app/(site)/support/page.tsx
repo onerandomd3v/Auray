@@ -5,7 +5,7 @@ import { api } from "../../../lib/api";
 
 export const metadata: Metadata = { title: "Support" };
 
-/** Support page. Contact channels come only from owner-managed store info (COD-432). */
+/** Support channels come only from owner-managed store information. */
 export default async function SupportPage() {
   const store = await api()
     .getStoreInfo()

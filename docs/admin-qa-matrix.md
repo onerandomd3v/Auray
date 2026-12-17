@@ -26,4 +26,4 @@ pnpm --filter @auray/admin test:e2e
 pnpm --filter @auray/admin build
 ```
 
-The Playwright suite uses disposable development fixtures. Do not enter customer records or production credentials. Production checks and owner UAT remain separate release evidence; track outstanding tasks in Linear.
+The Playwright suite uses disposable development fixtures. Do not enter customer records or production credentials. Production checks and owner UAT require separate verification.

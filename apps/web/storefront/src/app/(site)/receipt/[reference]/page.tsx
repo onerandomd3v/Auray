@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ reference: string }> };
 
-/** Receipt and private order status (COD-402). Server rendering never receives the fragment token. */
+/** The private receipt page never receives the guest token during server rendering. */
 export default async function ReceiptPage({ params }: Params) {
   const raw = decodeURIComponent((await params).reference);
   const reference = isOrderReference(raw) ? raw : "";

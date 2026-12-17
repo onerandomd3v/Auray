@@ -91,10 +91,10 @@ async function verifyCheckout(): Promise<void> {
     return response;
   });
   const input = {
-    orderReference: `AUR-COD386-${verificationId}`,
+    orderReference: `AUR-synthetic-${verificationId}`,
     amountKobo: 10000n,
     currency: "NGN" as const,
-    customerEmail: `cod386-${verificationId}@example.com`,
+    customerEmail: `synthetic-${verificationId}@example.com`,
     idempotencyKey: `cod386-sandbox-${verificationId}`,
     successUrl: "https://example.com/auray/sandbox-success",
     cancelUrl: "https://example.com/auray/sandbox-cancel",

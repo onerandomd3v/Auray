@@ -1,8 +1,8 @@
 # Auray MCP capability inventory
 
-## COD-494 current implementation status
+## Current capability status
 
-The 15 typed write capabilities have strict schemas, scope/risk/expected-state metadata and normalized operation identities. Fourteen use existing domain services through the shared coordinator, including customer correction. Durable actions, action status, explicit `actions:delegate` consent, owner approval fallback and a separate write gate are implemented on this branch. External write tools are registered only when `MCP_EXTERNAL_WRITES_ENABLED=true`, the capability is explicitly marked externally available and included in `MCP_WRITE_CAPABILITIES`, the durable owner gate is on, and the integration holds every required scope. Both deployment and owner gates default off. Refund initiation remains blocked pending approved financial policy and durable provider-intent coordination. PostgreSQL integration tests cover transaction-bound action result persistence, concurrent one-use execution, delegated proposal claiming and rejection, scope reduction invalidation and provider-grant revocation ordering. The branch remains unmerged and undeployed. Provider interoperability, production configuration and owner acceptance remain separate gates.
+The 15 typed write capabilities have strict schemas, scope/risk/expected-state metadata and normalized operation identities. Fourteen use existing domain services through the shared coordinator, including customer correction. Durable actions, action status, explicit `actions:delegate` consent, owner approval fallback and a separate write gate enforce the controls described here. External write tools are registered only when `MCP_EXTERNAL_WRITES_ENABLED=true`, the capability is explicitly marked externally available and included in `MCP_WRITE_CAPABILITIES`, the durable owner gate is on, and the integration holds every required scope. Both deployment and owner gates default off. Refund initiation is unavailable until approved financial policy and durable provider-intent coordination exist. Automated integration checks do not establish provider interoperability, production configuration or owner acceptance.
 
 | Capability group | Required scope | Risk | Current internal status |
 |---|---|---|---|
@@ -16,7 +16,7 @@ The 15 typed write capabilities have strict schemas, scope/risk/expected-state m
 
 The domain services write integration-attributed audit records without assigning a human Admin ID. Transaction-entry and result callbacks enlist authorization locks, action state, domain changes and the safe committed result in the domain transaction. Migrations `0032_mcp_action_execution.sql` through `0034_mcp_write_gate.sql` add action/idempotency records and owner write-gate generations. Cleanup expires proposals and purges normalized arguments after 90 days while retaining terminal idempotency identity. Migration `0031_mcp_write_revisions.sql` adds database-maintained revisions for catalogue, variants and stock, including triggers for related product/category changes. The isolated PostgreSQL integration suite verifies the owner activity projection, concurrent one-use action execution, revocation-first invalidation and execution-first commit before provider revocation.
 
-**Status:** The approved business read tools, `diagnostic_ping`, and `get_action_status` are registered according to current scopes. `get_action_status` is bound to the proposing integration and OAuth client. Owner action detail and activity remain available after revocation. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
+The business read tools, `diagnostic_ping`, and `get_action_status` are registered according to current scopes. `get_action_status` is bound to the proposing integration and OAuth client. Owner action detail and activity remain available after revocation. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
 
 ## Tool contract conventions
 
@@ -24,8 +24,8 @@ The domain services write integration-attributed audit records without assigning
 - API paths below use controller-relative paths; `apps/api/src/main.ts` applies the shared `/v1` prefix to these routes.
 - Currency follows the API's NGN and kobo contracts. Preserve kobo as integer or decimal string exactly as the source does; never round or recompute a financial fact in the MCP adapter.
 - Order and customer outputs use allowlisted projections. Do not expose guest access tokens, full delivery notes, provider payloads, payment secrets, unnecessary contact data or raw audit payloads.
-- Inputs below are the proposed MCP-facing schema; the existing API remains authoritative and validates all business rules. “Existing endpoint” identifies source behavior, not a commitment to reuse an HTTP route internally.
-- Scopes follow the proposed list in [architecture](mcp-architecture.md). Risk: **routine**, **sensitive**, or **high-impact**. A write that lacks a safe expected-state or idempotency seam is **blocked pending a gap fix**, not made available by this inventory.
+- Inputs below describe the MCP-facing schemas; the existing API remains authoritative and validates all business rules. “Existing endpoint” identifies source behavior, not a commitment to reuse an HTTP route internally.
+- Scopes follow the list in [architecture](mcp-architecture.md). Risk: **routine**, **sensitive**, or **high-impact**. A write without a safe expected-state or idempotency seam is unavailable until that contract exists.
 
 ## Cross-domain response projections
 
@@ -118,11 +118,9 @@ Sensitive-action proposal responses include the immutable action ID and a summar
 - Customer association correction is available only through the shared action coordinator, fresh owner approval and the existing service-owned transaction. Direct or alternate MCP mutation paths remain unsupported.
 - Any write without durable idempotency, expected-state validation when stateful, and attributable audit. A capability may be present in code while deployment and owner gates keep external registration unavailable.
 
-## Verification and remaining work
+## Verification boundary
 
-The isolated PostgreSQL suite has verified action-result transaction enlistment, concurrent one-use execution, and both ordering outcomes for revocation against action acceptance. API test, lint, typecheck and hosted CI evidence is tracked in the COD-494 pull request and must be refreshed for each new commit. These tests do not establish provider interoperability, production configuration, owner acceptance or production readiness.
-
-COD-495 interoperability work remains separate. Refund initiation remains blocked pending approved financial limits and provider-intent coordination. External writes remain disabled by default and this branch has not been deployed.
+PostgreSQL integration tests cover action-result transaction enlistment, concurrent one-use execution and revocation ordering against action acceptance. Automated checks do not establish provider interoperability, production configuration, owner acceptance or production readiness. Refund initiation remains unavailable pending approved financial limits and provider-intent coordination. External writes remain disabled by default.
 # Conversational authorization summary
 
 The owner may explicitly grant `actions:delegate` with selected business write scopes. Eligible sensitive operations create immutable proposals containing the action ID and human-readable target, exact changes, captured current values when available, consequence and expiry. `execute_approved_action({actionId})` executes the saved proposal, and `reject_action({actionId})` records rejection by the same integration. The controls accept no replacement mutation arguments. The OAuth scope, gates, durable action checks and live database state remain authoritative. MCP write annotations may prompt compatible clients but do not prove a human confirmed. Auray records delegated integration execution distinctly from fresh owner verification.

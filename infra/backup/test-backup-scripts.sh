@@ -191,7 +191,7 @@ export RESTORE_PGHOST=127.0.0.1
 export RESTORE_PGPORT=5432
 export RESTORE_PGDATABASE=auray_test_restore
 export RESTORE_PGUSER=auray_restore_operator
-export RESTORE_PGPASSWORD=cod414-test-database-password
+export RESTORE_PGPASSWORD=synthetic-test-database-password
 export RESTORE_CONFIRM_TARGET=auray_test_restore
 restore_script="$SCRIPT_DIR/restore-postgres.sh"
 backup_name="$(basename -- "$artifact")"
@@ -235,7 +235,7 @@ fi
 chmod 600 "$TEST_DIR/wrong.agekey"
 export BACKUP_AGE_IDENTITY_FILE="$TEST_DIR/wrong.agekey"
 if "$restore_script" "$backup_name" >"$TEST_DIR/wrong-identity.log" 2>&1; then fail "an invalid decryption identity returned success."; fi
-if grep -q 'cod414-test-database-password' "$TEST_DIR/wrong-identity.log"; then fail "wrong-identity failure exposed a destination credential."; fi
+if grep -q 'synthetic-test-database-password' "$TEST_DIR/wrong-identity.log"; then fail "wrong-identity failure exposed a destination credential."; fi
 export BACKUP_AGE_IDENTITY_FILE="$TEST_IDENTITY"
 pass "invalid restore identity fails without credential output"
 
@@ -244,7 +244,7 @@ corrupted_artifact="$REMOTE_DIR/$corrupted_name"
 cp -- "$artifact" "$corrupted_artifact"
 printf 'x' | dd of="$corrupted_artifact" bs=1 seek=$(($(stat -c '%s' -- "$corrupted_artifact") - 1)) conv=notrunc status=none
 if "$restore_script" "$corrupted_name" >"$TEST_DIR/corrupt-artifact.log" 2>&1; then fail "a corrupted encrypted artifact returned success."; fi
-if grep -q 'cod414-test-database-password' "$TEST_DIR/corrupt-artifact.log"; then fail "corrupt-artifact failure exposed a destination credential."; fi
+if grep -q 'synthetic-test-database-password' "$TEST_DIR/corrupt-artifact.log"; then fail "corrupt-artifact failure exposed a destination credential."; fi
 pass "corrupted encrypted artifact fails without credential output"
 
 export FAKE_PSQL_FAIL=1
@@ -260,7 +260,7 @@ pass "restore refuses a nonempty destination database"
 export FAKE_RESTORE_FAIL=1
 if "$restore_script" "$backup_name" >"$TEST_DIR/restore-permission-failure.log" 2>&1; then fail "a failed database restore returned success."; fi
 unset FAKE_RESTORE_FAIL
-if grep -q 'cod414-test-database-password' "$TEST_DIR/restore-permission-failure.log"; then fail "restore failure exposed a destination credential."; fi
+if grep -q 'synthetic-test-database-password' "$TEST_DIR/restore-permission-failure.log"; then fail "restore failure exposed a destination credential."; fi
 pass "failed restore permission path is nonzero and credential-free"
 
 export FAKE_SSH_FAIL=1
@@ -275,7 +275,7 @@ pass "restore refuses an unconfirmed destination database"
 
 unset BACKUP_AGE_RECIPIENT
 if "$BACKUP_SCRIPT" >"$TEST_DIR/missing-recipient.log" 2>&1; then fail "missing recipient configuration returned success."; fi
-if grep -Eq 'age1[0-9a-z]{20,}|AGE-SECRET-KEY|cod414.*password' "$TEST_DIR/missing-recipient.log"; then fail "missing-configuration error exposed credential material."; fi
+if grep -Eq 'age1[0-9a-z]{20,}|AGE-SECRET-KEY|synthetic.*password' "$TEST_DIR/missing-recipient.log"; then fail "missing-configuration error exposed credential material."; fi
 export BACKUP_AGE_RECIPIENT="$recipient"
 pass "missing recipient fails without credential output"
 

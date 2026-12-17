@@ -388,7 +388,7 @@ export class CommerceService {
     return { token, expiresAt: result.expiresAt };
   }
 
-  /** Internal only. No HTTP route is registered until COD-385 authorization is available. */
+  /** Internal helper; it is not registered as an HTTP route. */
   async revokeGuestOrderToken(orderReference: string, verificationEvidence: string): Promise<void> {
     const operator = await this.authorizeOperator("guest_order_recovery", orderReference, verificationEvidence);
     await this.transaction(async (tx) => {
@@ -488,7 +488,7 @@ export class CommerceService {
         priceKobo: parseMoney(variant.priceKobo),
       });
     }
-    // Match COD-390's stock-lock order and retain the row locks through commit.
+    // Keep stock locks in the same order as checkout to avoid deadlocks.
     for (const id of ids) {
       const stock = first(await this.query<{ onHand: number; reserved: number }>(tx,
         `select on_hand as "onHand",reserved from variant_stock where variant_id=$1 for update`, [id]));

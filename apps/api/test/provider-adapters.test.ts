@@ -33,7 +33,7 @@ test("Bachs checkout can restrict payment methods to an eligible NGN card route"
     requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
     return response({ checkout_id: "chk_card", checkout_url: "https://checkout.bachs.io/c/card", status: "open" });
   });
-  const input = { orderReference: "AUR-CARD", amountKobo: 10000n, currency: "NGN" as const, customerEmail: "card@example.test", idempotencyKey: "cod386-card-only", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel", paymentMethodTypes: ["NGN_CARD"] as const };
+  const input = { orderReference: "AUR-CARD", amountKobo: 10000n, currency: "NGN" as const, customerEmail: "card@example.test", idempotencyKey: "synthetic-card-only", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel", paymentMethodTypes: ["NGN_CARD"] as const };
   await gateway.initiateCheckout(input);
   assert.deepEqual(requestBody?.payment_method_types, ["NGN_CARD"]);
   await assert.rejects(() => gateway.initiateCheckout({ ...input, paymentMethodTypes: [] }), (error: unknown) => error instanceof ProviderError && error.kind === "validation");
@@ -75,7 +75,7 @@ test("Bachs gateway defaults to the sandbox host and carries an unchanged initia
     calls.push({ url: String(input), init: init ?? {} });
     return response({ checkout_id: "chk_sandbox", checkout_url: "https://checkout.bachs.io/c/test", expires_at: "2026-11-17T12:00:00Z", status: "open" });
   });
-  const input = { orderReference: "AUR-LOCAL-VERIFY", amountKobo: 250n, currency: "NGN" as const, customerEmail: "sandbox@example.invalid", idempotencyKey: "cod386-local-verification-unique", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
+  const input = { orderReference: "AUR-LOCAL-VERIFY", amountKobo: 250n, currency: "NGN" as const, customerEmail: "sandbox@example.invalid", idempotencyKey: "synthetic-local-verification-unique", successUrl: "https://shop.test/success", cancelUrl: "https://shop.test/cancel" };
   const first = await gateway.initiateCheckout(input); const retry = await gateway.initiateCheckout(input);
   assert.match(calls[0]!.url, /^https:\/\/sandbox-api\.bachs\.io\//);
   assert.equal(first.providerSessionId, "chk_sandbox"); assert.equal(first.status, "open");
@@ -263,7 +263,7 @@ test("SendByte uses stable idempotency key, verifies signed webhooks and classif
   const sent: unknown[] = [];
   const mock = { emails: { send: async (payload: unknown) => { sent.push(payload); return { id: "em_1" }; } } } as never;
   const sender = new SendByteEmailSender("sk_test_test", "whsec", mock);
-  const message = { from: "Auray <orders@example.test>", to: "customer@example.test", subject: "Order", html: "<p>ok</p>", idempotencyKey: "cod395:outbox-1" };
+  const message = { from: "Auray <orders@example.test>", to: "customer@example.test", subject: "Order", html: "<p>ok</p>", idempotencyKey: "synthetic:outbox-1" };
   assert.equal((await sender.sendTransactional(message)).providerMessageId, "em_1"); assert.equal((sent[0] as { idempotency_key: string }).idempotency_key, message.idempotencyKey);
   const body = Buffer.from("{}"); const time = String(Math.floor(Date.now() / 1000)); const signature = `t=${time},v1=${createHmac("sha256", "whsec").update(`${time}.`).update(body).digest("hex")}`;
   // Verify via SDK format; SDK owns timestamp and signature parsing.

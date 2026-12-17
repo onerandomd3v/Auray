@@ -51,7 +51,7 @@ export function projectMcpWriteResult(capability: McpWriteCapability, value: unk
 }
 
 /**
- * Typed application-service adapters used by the COD-494 coordinator. This
+ * Typed application-service adapters used by the MCP execution coordinator. This
  * provider does not expose a transport or bypass the shared execution boundary.
  */
 @Injectable()

@@ -71,7 +71,7 @@ export class InventoryReservationService {
     return this.transaction((tx) => this.reserveInTransaction(tx, attemptId, lines));
   }
 
-  /** Acquire this before COD-395 creates an order or payment-side records in its transaction. */
+  /** Acquire this before creating an order or payment records in the transaction. */
   async lockCheckoutAttemptForUpdate(tx: InventoryTransaction, checkoutAttemptId: string): Promise<{ id: string; status: string; expiresAt: Date | null }> {
     return this.lockCheckoutAttempt(tx, requireUuid(checkoutAttemptId));
   }
@@ -166,7 +166,7 @@ export class InventoryReservationService {
   }
 
   /**
-   * COD-396 path: revalidate an already-created guest order against locked,
+   * Revalidate an already-created guest order against locked,
    * current catalogue rows and reserve its snapshotted quantities atomically
    * with the payment intent. This deliberately does not reuse released rows.
    */
@@ -277,7 +277,7 @@ export class InventoryReservationService {
     return inserted;
   }
 
-  /** Consume only after COD-396 has persisted a verified successful payment. */
+  /** Consume only after payment success has been verified and persisted. */
   async consume(paymentAttemptId: string): Promise<InventoryReservation[]> {
     return this.transaction((tx) => this.consumeInTransaction(tx, paymentAttemptId));
   }
@@ -380,7 +380,7 @@ export class InventoryReservationService {
     return this.release(tx, checkoutAttemptId, "checkout_failed");
   }
 
-  /** Release after COD-396 has verified every provider attempt is terminal. */
+  /** Release only after every provider attempt is confirmed terminal. */
   async releaseAfterPaymentFailure(checkoutAttemptId: string, evidence: ProviderClosureEvidence): Promise<InventoryReservation[]> {
     return this.transaction((tx) => this.release(tx, checkoutAttemptId, "payment_failed", normalizeEvidence(evidence)));
   }

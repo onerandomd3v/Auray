@@ -4,8 +4,8 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 
 ## Repository and Git
 - Canonical repository: `onerandomd3v/Auray`; target `main` only. No long-lived development branch.
-- Use a short-lived task branch with prefix `feat/`, `fix/`, `chore/`, `docs/`, `test/`, `refactor/`, `ci/`, or `security/`. **Never use `codex/`, `agent/`, `ai/`, `dev/`, `develop/`, or tool/person-name prefixes**; override automatic branch naming. Reference actual assigned Linear issue IDs only. One focused PR to `main` per change; update from `main`, resolve reviews, and squash merge. No direct pushes or automatic merges.
-- Do not create Linear issues without authorization. Once the backlog is approved, use assigned issue IDs in branches and PRs; never invent IDs. Document actual verification, risk and impact in each PR.
+- Use a short-lived task branch with prefix `feat/`, `fix/`, `chore/`, `docs/`, `test/`, `refactor/`, `ci/`, or `security/`. **Never use `codex/`, `agent/`, `ai/`, `dev/`, `develop/`, or tool/person-name prefixes**; override automatic branch naming. One focused PR to `main` per change; update from `main`, resolve reviews, and squash merge. No direct pushes or automatic merges.
+- Document actual verification, risk and impact in each PR.
 - Use separate Git worktrees for parallel implementation work; avoid multiple agents editing the same worktree.
 - Preserve app boundaries: `apps/web/storefront`, `apps/web/admin`, `apps/api`; avoid unnecessary shared packages.
 - Never change approved product or architecture requirements, introduce services, or reinterpret client policy without approval. Do not silently expand contract terms; approved follow-on requirements must be reconciled with the signed PRD/SOW by the project owner before delivery claims.
@@ -31,6 +31,16 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 - Never claim CI or tests pass unless actually run. Distinguish automated test evidence from provider, deployment, and owner-acceptance evidence.
 - Follow approved brand/design artifacts when available; don't invent a design system.
 - Read the closest nested `AGENTS.md` for app-specific instructions.
+
+## Documentation policy
+- Repository documentation describes the software, architecture, contracts, business rules, and operational procedures.
+- Never add development progress logs, task completion reports, or implementation diaries to permanent documentation.
+- Never reference project management issue identifiers, Linear URLs, pull request numbers, or automated review history in documentation or source code comments.
+- Development progress belongs in external project management tools and pull request discussions.
+- Update existing documentation to reflect the current implementation instead of appending chronological implementation summaries.
+- Document actual technical limitations honestly.
+- Preserve meaningful architectural rationale and operational requirements.
+- Documentation must remain useful independently of internal development history.
 
 ## References
 - `docs/product-requirements.md`: approved product behaviours and acceptance invariants

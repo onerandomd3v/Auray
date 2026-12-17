@@ -37,7 +37,7 @@ The API is a modular monolith organized around catalogue, inventory, commerce, p
 - **SendByte** delivers transactional email from a PostgreSQL outbox using stable idempotency identities, retries and signed delivery webhooks. Dispatch is a scheduled one-shot process, not an API background worker.
 - **Cloudflare R2** stores product media through the object-storage adapter; browser clients never receive storage credentials.
 
-Adapters provide provider boundaries; PostgreSQL, Drizzle, NestJS and Next.js are not abstracted for portability. Sandbox evidence and remaining account/deployment checks are recorded in the [provider adapter guide](provider-adapters.md) and dated [verification reports](verification/).
+Adapters provide provider boundaries; PostgreSQL, Drizzle, NestJS and Next.js are not abstracted for portability. Account and deployment verification requirements are described in the [provider adapter guide](provider-adapters.md) and [operations guide](operations.md).
 
 ## Commerce invariants
 
@@ -49,8 +49,8 @@ The browser talks only to the Admin BFF. The BFF stores opaque API sessions in h
 
 The owner Business Overview Dashboard is implemented at `/` and uses the existing Admin BFF and NestJS owner authorization boundary. It is one dashboard, not a separate `/analytics` UI page; `/api/admin/analytics/*` are authenticated data endpoints for its sections. [Admin analytics contract](admin-analytics.md) documents the implemented metric rules, periods, endpoint contracts, customer gate behavior, privacy limits and integration boundaries. `AnalyticsModule` is part of the existing modular monolith. No separate service or direct database access from Admin is introduced. Deployment and owner acceptance remain separate release evidence.
 
-COD-490 documented the client-neutral MCP design. COD-491 implements its authorization and transport foundation in the API, with owner management in Admin. COD-492 adds scoped business reads, and COD-494 adds durable, gated write actions with owner approval for sensitive operations. External writes default off. Refund initiation remains blocked, while CIMD and dynamic registration remain disabled. The COD-494 branch is under review and has not been deployed. See [MCP architecture](mcp-architecture.md), [capability inventory](mcp-tool-inventory.md) and [security design](mcp-security.md) for the implemented boundary and remaining work.
+The optional MCP module uses the API's authorization and owner-management boundaries for scoped business reads and durable write actions. External writes default off; refund initiation, CIMD, and dynamic client registration are unavailable. See [MCP architecture](mcp-architecture.md), [capability inventory](mcp-tool-inventory.md), and [security design](mcp-security.md) for capability and deployment constraints.
 
 ## Verification boundary
 
-The repository contains implemented catalogue, authentication, checkout, inventory, payments, refunds, policy, notifications, settings and fulfilment paths, with unit, HTTP, PostgreSQL integration and UI tests. Those tests provide code-level evidence, not proof of production DNS, firewall, provider configuration, live email, real R2 delivery, owner acceptance or backup recovery on the client environment. Track outstanding work in Linear and retain dated evidence in `docs/verification/`; do not treat historical reports as current deployment status.
+The repository contains catalogue, authentication, checkout, inventory, payments, refunds, policy, notifications, settings and fulfilment paths, with unit, HTTP, PostgreSQL integration and UI tests. Those tests provide code-level evidence, not proof of production DNS, firewall, provider configuration, live email, real R2 delivery, owner acceptance or backup recovery on the client environment. See [operations](operations.md), [provider adapters](provider-adapters.md), and [testing](testing.md) for external verification requirements.

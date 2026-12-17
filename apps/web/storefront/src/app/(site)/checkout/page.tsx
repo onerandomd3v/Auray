@@ -7,7 +7,7 @@ import { api } from "../../../lib/api";
 export const metadata: Metadata = { title: "Checkout", robots: { index: false, follow: false }, referrer: "no-referrer" };
 export const dynamic = "force-dynamic";
 
-/** Guest checkout (COD-399). The active policy is loaded on the server; without it nobody can order. */
+/** Checkout loads the active policy on the server and remains unavailable when none is published. */
 export default async function CheckoutPage() {
   const policy = await api()
     .getCurrentPolicy()

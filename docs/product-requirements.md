@@ -50,4 +50,4 @@ The customer-facing policy requires full payment for the products before order p
 ## Not in scope by default
 Customer sign-up/account system, delivery payment in website checkout, automated logistics-provider integration, Redis/BullMQ, microservice split, and new external platform integrations without approval.
 
-Provider account capabilities, production configuration and infrastructure evidence remain separate from these product requirements. Keep current sandbox/deployment evidence in the [provider adapter guide](provider-adapters.md), [operations guide](operations.md), and dated [verification reports](verification/); track outstanding work in Linear. Do not infer production readiness from application code or automated tests.
+Provider account capabilities, production configuration and infrastructure evidence remain separate from these product requirements. See the [provider adapter guide](provider-adapters.md), [operations guide](operations.md), and [testing guide](testing.md) for verification requirements. Do not infer production readiness from application code or automated tests.

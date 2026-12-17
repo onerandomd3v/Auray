@@ -36,12 +36,12 @@ type PurchaseItem = {
 
 test("customer cohorts and gross product rankings use PostgreSQL financial facts without fan-out", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
-  assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for COD-485 PostgreSQL integration tests");
+  assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for PostgreSQL integration tests");
   const target = new URL(connectionString);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(target.hostname), "test database must be local");
-  assert.equal(target.pathname, "/auray_test", "COD-485 tests may only use the dedicated auray_test database");
+  assert.equal(target.pathname, "/auray_test", "Analytics integration tests may only use the dedicated auray_test database");
 
-  const pool = new Pool({ connectionString, application_name: "auray-cod485-integration-test", max: 1, statement_timeout: 10_000 });
+  const pool = new Pool({ connectionString, application_name: "auray-synthetic-integration-test", max: 1, statement_timeout: 10_000 });
   const client = await pool.connect();
   context.after(async () => {
     try { await client.query("rollback"); }
@@ -86,8 +86,8 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
   }) => {
     const orderId = randomUUID();
     const attemptId = randomUUID();
-    const chargeId = `cod485-charge-${randomUUID()}`;
-    const sessionId = `cod485-session-${randomUUID()}`;
+    const chargeId = `synthetic-charge-${randomUUID()}`;
+    const sessionId = `synthetic-session-${randomUUID()}`;
     const totalKobo = input.items.reduce((total, item) => total + item.lineTotalKobo, 0n);
     await client.query("insert into orders(id,customer_id,product_total_kobo) values($1,$2,$3)", [orderId, input.customerId, totalKobo.toString()]);
     await client.query(
@@ -122,8 +122,8 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
     if (refundKobo !== undefined) {
       const requestId = randomUUID();
       const refundAttemptId = randomUUID();
-      const refundReference = `cod485-refund-${randomUUID()}`;
-      const providerRefundId = `cod485-provider-refund-${randomUUID()}`;
+      const refundReference = `synthetic-refund-${randomUUID()}`;
+      const providerRefundId = `synthetic-provider-refund-${randomUUID()}`;
       const requestedAmount = major(refundKobo);
       const refundedAmount = requestedAmount;
       await client.query("insert into refund_requests(id,payment_attempt_id,amount_kobo,status,currency) values($1,$2,$3,'succeeded','NGN')", [requestId, attemptId, refundKobo.toString()]);
@@ -269,7 +269,7 @@ test("customer cohorts and gross product rankings use PostgreSQL financial facts
   const productPlan = await client.query<{ "QUERY PLAN": string }>(`explain (analyze,buffers,format text) ${productQuery.sql}`, productQuery.values);
   assert.ok(periodPlan.rows.some((row) => row["QUERY PLAN"].includes("Execution Time")));
   assert.ok(productPlan.rows.some((row) => row["QUERY PLAN"].includes("Execution Time")));
-  context.diagnostic(`COD-485 synthetic PostgreSQL plans\nCustomer cohort\n${summarizePlan(periodPlan.rows)}\nProduct ranking\n${summarizePlan(productPlan.rows)}`);
+  context.diagnostic(`Synthetic PostgreSQL plans\nCustomer cohort\n${summarizePlan(periodPlan.rows)}\nProduct ranking\n${summarizePlan(productPlan.rows)}`);
 });
 
 function summarizePlan(rows: readonly { "QUERY PLAN": string }[]): string {

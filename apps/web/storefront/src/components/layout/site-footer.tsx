@@ -11,7 +11,7 @@ const link = "link-draw text-small text-ivory focus-visible:outline-ivory inline
 
 /**
  * Olive footer: small link columns, then the full-width wordmark as the sign-off.
- * Contact details come only from owner-managed store info (COD-432); nothing is hard-coded.
+ * Contact details come only from owner-managed store information; none are hard-coded.
  */
 export function SiteFooter({ shop, help, store }: SiteFooterProps) {
   const contacts = [

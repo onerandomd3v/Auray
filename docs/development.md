@@ -93,13 +93,13 @@ Current automated coverage includes:
 - **Admin:** unit and interaction tests for owner screens and BFF boundaries, plus an optional Playwright browser suite. CI exercises the Caddy-to-signer-to-BFF HTTP trust boundary without running the optional Playwright suite.
 - **Workspace:** public API fixture contracts, brand assets, Compose/Caddy topology, admin proxy signing, and encrypted backup/restore script checks.
 
-The four GitHub Actions workflows run applicable lint, TypeScript, tests and builds; API CI provisions isolated PostgreSQL. Browser E2E, owner UAT, provider-account operations, live email/media delivery and client deployment verification are separate evidence. Passing CI does not prove production readiness. Track outstanding work in Linear and record external verification in dated reports under [`docs/verification/`](verification/).
+The GitHub Actions workflows run applicable lint, TypeScript, tests and builds; API CI provisions isolated PostgreSQL. Browser E2E, owner UAT, provider-account operations, live email/media delivery and client deployment verification are separate evidence. Passing CI does not prove production readiness. Record externally verified operational requirements and limitations in the relevant [provider](provider-adapters.md) and [operations](operations.md) guides.
 
 Use `pnpm --filter @auray/<app> <command>` for focused checks. Admin browser QA is `pnpm --filter @auray/admin test:e2e`; install its browser with `pnpm --filter @auray/admin exec playwright install chromium` if needed. It uses synthetic fixtures and is not owner UAT.
 
 ## Engineering workflow
 
-Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use approved short-lived PR branches; `main` is the only permanent branch.
+Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use short-lived task branches; `main` is the only permanent branch.
 # MCP foundation
 
 MCP is disabled by default for local development (`MCP_ENABLED=false`). External writes also default off (`MCP_EXTERNAL_WRITES_ENABLED=false`) and the capability allowlist is empty (`MCP_WRITE_CAPABILITIES=`). Its optional environment variables are listed in `apps/api/.env.example`. To exercise the OAuth transport locally, use isolated test keys and exact loopback HTTPS origins supported by the development proxy; never copy deployed signing or cookie keys into a developer environment. When explicitly configured, the server can register scoped business reads and the supported write tools, with owner approval for sensitive actions. Refund initiation remains blocked. See [MCP architecture](mcp-architecture.md) and [MCP security](mcp-security.md) for the gates and capability limits.
