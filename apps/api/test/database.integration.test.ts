@@ -15,6 +15,7 @@ import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { McpService } from "../src/mcp/mcp.service.js";
 import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
+import { McpWriteAdapters } from "../src/mcp/mcp-write-adapters.js";
 import { MCP_WRITE_CAPABILITIES, mcpWriteOperationIdentity, type McpWriteActor } from "../src/mcp/mcp-write-capabilities.js";
 import { oidcRecordLookupKey, PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
@@ -202,12 +203,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(revisionColumns.rows.length, 4, "COD-493 revisions exist on categories, products, variants and stock");
   const revisionFixtureId = randomUUID();
   const revisionIds = {
-    primary: randomUUID(), subcategory: randomUUID(), product: randomUUID(), variant: randomUUID(),
+    primary: randomUUID(), racePrimary: randomUUID(), subcategory: randomUUID(), product: randomUUID(), variant: randomUUID(),
   };
   const revisionClient = await pool.connect();
   try {
     await revisionClient.query("begin");
     await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.primary, `COD-493 ${revisionFixtureId}`, `cod493-${revisionFixtureId}`]);
+    await revisionClient.query("insert into product_categories(id,name,slug) values($1,$2,$3)", [revisionIds.racePrimary, `COD-494 race ${revisionFixtureId}`, `cod494-race-${revisionFixtureId}`]);
     await revisionClient.query("insert into product_categories(id,name,slug,parent_id) values($1,$2,$3,$4)", [revisionIds.subcategory, `COD-493 sub ${revisionFixtureId}`, `cod493-sub-${revisionFixtureId}`, revisionIds.primary]);
     await revisionClient.query("insert into products(id,category_id,slug,name) values($1,$2,$3,$4)", [revisionIds.product, revisionIds.subcategory, `cod493-product-${revisionFixtureId}`, `COD-493 product ${revisionFixtureId}`]);
     await revisionClient.query("insert into product_variants(id,product_id,sku,size,color,price_kobo) values($1,$2,$3,'M','Olive',1000)", [revisionIds.variant, revisionIds.product, `COD493-${revisionFixtureId}`]);
@@ -233,6 +235,51 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     requestId: "cod493-test-request", scopes: ["inventory:adjust", "inventory:read"],
   };
   const revisionCatalogue = new CatalogueService(db);
+  const revisionRiskClassifier = new McpWriteAdapters(revisionCatalogue, {} as never, {} as never, {} as never);
+  const assertRiskBoundRevision = async (capability: "update_product_content" | "update_category" | "update_variant_details", input: Record<string, unknown>, expectedCode: string) => {
+    await assert.rejects(revisionRiskClassifier.classifyRisk(capability, input), (error: unknown) => hasApiError(error, 409, expectedCode));
+  };
+  const initialProduct = await revisionCatalogue.adminProduct(revisionIds.product);
+  await assertRiskBoundRevision("update_product_content", { id: revisionIds.product, expectedRevision: initialProduct.revision + 1, patch: { name: "Future product revision" } }, "PRODUCT_REVISION_CONFLICT");
+  const initialCategory = await revisionCatalogue.adminCategory(revisionIds.subcategory);
+  await assertRiskBoundRevision("update_category", { id: revisionIds.subcategory, expectedRevision: initialCategory.revision + 1, patch: { isActive: !initialCategory.isActive } }, "CATEGORY_REVISION_CONFLICT");
+  const initialVariant = await revisionCatalogue.adminVariant(revisionIds.variant);
+  await assertRiskBoundRevision("update_variant_details", { id: revisionIds.variant, expectedRevision: initialVariant.revision + 1, patch: { priceKobo: Number(initialVariant.priceKobo) + 1 } }, "VARIANT_REVISION_CONFLICT");
+
+  const raceRiskClassification = async (target: "product" | "category" | "variant") => {
+    const current = target === "product" ? await revisionCatalogue.adminProduct(revisionIds.product)
+      : target === "category" ? await revisionCatalogue.adminCategory(revisionIds.subcategory)
+        : await revisionCatalogue.adminVariant(revisionIds.variant);
+    const patch: Record<string, unknown> = target === "product" ? { name: "Risk race product" }
+      : target === "category" ? { parentId: current.parentId }
+        : { priceKobo: Number(current.priceKobo) };
+    const capability = target === "product" ? "update_product_content" : target === "category" ? "update_category" : "update_variant_details";
+    const risk = await revisionRiskClassifier.classifyRisk(capability, { id: target === "product" ? revisionIds.product : target === "category" ? revisionIds.subcategory : revisionIds.variant, expectedRevision: current.revision, patch });
+    assert.equal(risk, "routine", `${target} mutation is initially classified as routine against the observed revision`);
+    const holder = await pool.connect();
+    try {
+      await holder.query("begin");
+      if (target === "product") await holder.query("select id from products where id=$1 for update", [revisionIds.product]);
+      else if (target === "category") await holder.query("select id from product_categories where id=$1 for update", [revisionIds.subcategory]);
+      else await holder.query("select id from products where id=$1 for update", [revisionIds.product]);
+      const mutation = target === "product" ? revisionCatalogue.adminProductUpdate(revisionIds.product, { name: "Concurrent product mutation" }, current.revision)
+        : target === "category" ? revisionCatalogue.adminCategoryUpdate(revisionIds.subcategory, patch, current.revision)
+          : revisionCatalogue.adminVariantUpdate(revisionIds.variant, patch, current.revision);
+      await waitForLockWaiters(pool, 1, "for update");
+      if (target === "product") await holder.query("update products set status='published' where id=$1", [revisionIds.product]);
+      else if (target === "category") await holder.query("update product_categories set parent_id=$2 where id=$1", [revisionIds.subcategory, revisionIds.racePrimary]);
+      else await holder.query("update product_variants set price_kobo=$2 where id=$1", [revisionIds.variant, Number(current.priceKobo) + 17]);
+      await holder.query("commit");
+      await assert.rejects(mutation, (error: unknown) => hasApiError(error, 409, target === "product" ? "PRODUCT_REVISION_CONFLICT" : target === "category" ? "CATEGORY_REVISION_CONFLICT" : "VARIANT_REVISION_CONFLICT"));
+    } catch (error) {
+      await holder.query("rollback").catch(() => undefined);
+      throw error;
+    } finally { holder.release(); }
+  };
+  await raceRiskClassification("product");
+  await raceRiskClassification("category");
+  await raceRiskClassification("variant");
+  const categoryRevisionBeforeConcurrentCreates = Number((await pool.query<{ revision: number }>("select revision from product_categories where id=$1", [revisionIds.subcategory])).rows[0]?.revision);
   const createLock = await pool.connect();
   let concurrentProductCreates: Promise<unknown[]> | undefined;
   try {
@@ -251,7 +298,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const concurrentlyCreatedProducts = await concurrentProductCreates;
   assert.equal(concurrentlyCreatedProducts.length, 2, "simultaneous valid product creations serialize before the category revision trigger");
   const categoryRevisionAfterConcurrentCreates = await pool.query<{ revision: number }>("select revision from product_categories where id=$1", [revisionIds.subcategory]);
-  assert.equal(categoryRevisionAfterConcurrentCreates.rows[0]?.revision, 4, "both product assignments advance the same category revision exactly once");
+  assert.equal(categoryRevisionAfterConcurrentCreates.rows[0]?.revision, categoryRevisionBeforeConcurrentCreates + 2, "both product assignments advance the same category revision exactly once");
 
   const moveCategoryA = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-a-${revisionFixtureId}`, name: "COD-493 move category A", parentId: revisionIds.primary });
   const moveCategoryB = await revisionCatalogue.adminCategoryCreate({ slug: `cod493-move-b-${revisionFixtureId}`, name: "COD-493 move category B", parentId: revisionIds.primary });
@@ -300,6 +347,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await revisionCleanupClient.query("delete from products where slug like $1", [`cod493-move-product-%-${revisionFixtureId}`]);
   await revisionCleanupClient.query("delete from product_categories where id=any($1::uuid[])", [[moveCategoryA.id, moveCategoryB.id, revisionIds.subcategory]]);
     await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.primary]);
+    await revisionCleanupClient.query("delete from product_categories where id=$1", [revisionIds.racePrimary]);
     // Audit events are append-only by database invariant, so keep these uniquely
     // identified integration records after removing the catalogue fixture.
     await revisionCleanupClient.query("commit");
@@ -800,6 +848,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       try {
         await delegatedClaimClient.query("begin");
         const claimed = await persistence.beginActionExecution({ kind: "postgres", handle: delegatedClaimClient }, { ...executionIdentity, actionId: delegatedProposal.action.id });
+        assert.equal(claimed.status, "executing", "delegated acceptance claims the proposal before the transaction can commit");
         assert.equal(claimed.authorization_basis, "integration_delegated");
         assert.equal(claimed.approval_owner_admin_id, null, "delegated execution has no fabricated owner verification evidence");
         assert.equal(claimed.verification_evidence, null);
@@ -808,8 +857,60 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       finally { delegatedClaimClient.release(); }
       const delegatedRejected = await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes);
       assert.equal(delegatedRejected?.status, "rejected", "the same delegated integration can reject its own pending proposal by action ID");
+      assert.equal(delegatedRejected?.authorization_basis, "integration_delegated", "delegated rejection preserves the original execution basis");
+      assert.equal((await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes))?.status, "rejected",
+        "repeated delegated rejection returns the same terminal outcome idempotently");
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and actor_type='integration' and details->>'decisionSource'='integration_request'", [delegatedProposal.action.id])).rows[0]!.count), 1,
         "integration rejection is distinguished from independently verified owner approval");
+
+      const routineArguments = { ...arguments_, patch: { name: "Routine action cannot be owner-approved" } };
+      const routineProposal = await persistence.createActionProposal({
+        ownerAdminId: authorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: routineArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", routineArguments), idempotencyKey: `routine-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+        grantVersion: authorization.grantVersion, ownerAccessGeneration: authorization.ownerAccessGeneration,
+        writeGateGeneration: authorization.writeGateGeneration, risk: "routine", authorizationBasis: "integration_scope",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      assert.equal((await persistence.pendingActions(authorization.ownerAdminId)).some((row) => row.id === routineProposal.action.id), false,
+        "routine actions are excluded from the owner approval queue");
+      await assert.rejects(persistence.decideAction(routineProposal.action.id, 1, "approved", { method: "fresh_password_totp", verifiedAt: new Date().toISOString() }),
+        (error: unknown) => hasApiError(error, 409, "MCP_ACTION_APPROVAL_NOT_REQUIRED"));
+      assert.equal((await persistence.actionForExecution(routineProposal.action.id, actionClient.recordId, actionClient.clientId))?.status, "pending",
+        "a routine action remains in its automatic pending lifecycle after an attempted owner decision");
+
+      const expiredDecisionProposal = await persistence.createActionProposal({
+        ownerAdminId: authorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: arguments_,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", arguments_), idempotencyKey: `expired-decision-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+        grantVersion: authorization.grantVersion, ownerAccessGeneration: authorization.ownerAccessGeneration,
+        writeGateGeneration: authorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "owner_verified",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [expiredDecisionProposal.action.id]);
+      const expiredDecision = await persistence.decideAction(expiredDecisionProposal.action.id, 1, "approved", { method: "fresh_password_totp", verifiedAt: new Date().toISOString() });
+      assert.equal(expiredDecision?.status, "expired", "an expired proposal returns its persisted terminal state");
+      assert.equal(expiredDecision?.normalized_arguments, null);
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='approved'", [expiredDecisionProposal.action.id])).rows[0]!.count), 0,
+        "an expired proposal does not emit a successful owner approval event");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='expired'", [expiredDecisionProposal.action.id])).rows[0]!.count), 1);
+
+      const expiredDelegatedProposal = await persistence.createActionProposal({
+        ownerAdminId: delegatedAuthorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `expired-delegated-reject-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+        grantVersion: delegatedAuthorization.grantVersion, ownerAccessGeneration: delegatedAuthorization.ownerAccessGeneration,
+        writeGateGeneration: delegatedAuthorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [expiredDelegatedProposal.action.id]);
+      assert.equal((await persistence.rejectDelegatedAction(expiredDelegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes))?.status, "expired",
+        "delegated rejection transitions an expired proposal to the terminal expired state");
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='rejected'", [expiredDelegatedProposal.action.id])).rows[0]!.count), 0,
+        "an expired proposal cannot receive a successful delegated rejection event");
       const reducedClient = await register("Delegation reduction client");
       const reducedAuthorization = await issueCode(reducedClient.clientId, reducedClient.recordId, delegatedRequiredScopes);
       const reducedToken = await redeemCode(reducedClient.clientId, reducedAuthorization.code, reducedAuthorization.verifier);
@@ -901,7 +1002,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         });
         await persistence.decideAction(waitingProposal.action.id, 1, "approved", { method: "fresh_password_totp", verifiedAt: new Date().toISOString() });
         const lockHolder = await pool.connect();
-        await lockHolder.query("select pg_advisory_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+        let lockState: "unknown" | "owned" | "released" = "unknown";
         const executeClaim = async () => {
           if (adapterKind === "drizzle") {
             await db.transaction(async (transaction) => {
@@ -917,14 +1018,23 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           } catch (error) { await client.query("rollback").catch(() => undefined); throw error; }
           finally { client.release(); }
         };
-        const claim = executeClaim();
+        let claim: Promise<void> | undefined;
         try {
+          await lockHolder.query("select pg_advisory_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+          lockState = "owned";
+          claim = executeClaim();
           await waitForAdvisoryLockWaiters(pool, 1);
           await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [waitingProposal.action.id]);
         } finally {
-          await lockHolder.query("select pg_advisory_unlock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
-          lockHolder.release();
+          if (lockState === "owned") {
+            try {
+              const unlocked = await lockHolder.query<{ pg_advisory_unlock: boolean }>("select pg_advisory_unlock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+              lockState = unlocked.rows[0]?.pg_advisory_unlock === true ? "released" : "unknown";
+            } catch { lockState = "unknown"; }
+          }
+          lockHolder.release(lockState === "unknown");
         }
+        assert.ok(claim, "the expiry race started only after acquiring the advisory lock");
         await assert.rejects(claim, (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_EXPIRED");
         const saved = await persistence.actionForExecution(waitingProposal.action.id, actionClient.recordId, actionClient.clientId);
         assert.equal(saved?.status, "approved");
@@ -972,10 +1082,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const committedEvent = lifecycle.rows.find((row) => row.event === "committed");
       assert.equal(startedEvent?.timestamp_matches_action, true);
       assert.equal(committedEvent?.timestamp_matches_action, true);
-      await pool.query("update mcp_action_events set created_at=$2 where action_id=$1 and event='execution_started'", [action.id, committedEvent!.created_at]);
+      await pool.query("update mcp_action_events set created_at=(select created_at from mcp_action_events where action_id=$1 and event='committed') where action_id=$1 and event='execution_started'", [action.id]);
+      const tiedTimestamps = await pool.query<{ tied: boolean }>(
+        `select (select created_at from mcp_action_events where action_id=$1 and event='committed') =
+          (select created_at from mcp_action_events where action_id=$1 and event='execution_started') as tied`, [action.id],
+      );
+      assert.equal(tiedTimestamps.rows[0]?.tied, true, "the lifecycle events have exactly equal PostgreSQL timestamps before the ordering assertion");
       const boundedActivity = await persistence.ownerActionActivity(1, 100);
       const relatedActivity = boundedActivity.filter((row) => row.details.actionId === action.id);
-      assert.ok(relatedActivity.findIndex((row) => row.action === "committed") < relatedActivity.findIndex((row) => row.action === "execution_started"),
+      const committedIndex = relatedActivity.findIndex((row) => row.action === "committed");
+      const startedIndex = relatedActivity.findIndex((row) => row.action === "execution_started");
+      assert.ok(committedIndex >= 0, "the bounded owner activity response includes the committed event");
+      assert.ok(startedIndex >= 0, "the bounded owner activity response includes the execution_started event");
+      assert.ok(committedIndex < startedIndex,
         "when occurrence timestamps tie, the bounded owner activity feed puts the completion event before the earlier start event");
 
       await persistence.setOwnerWriteGate(true, 1);
@@ -1030,6 +1149,56 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       }
       const revokedAction = await persistence.actionForExecution(revokedFirstProposal.action.id, revokedFirstClient.recordId, revokedFirstClient.clientId);
       assert.equal(revokedAction?.status, "revoked", "a provider grant revoked before execution invalidates the approved action");
+
+      await persistence.setOwnerWriteGate(true, 1);
+      const delayedRevokeClient = await register("Delayed old-grant revocation client");
+      const delayedOldAuthorization = await issueCode(delayedRevokeClient.clientId, delayedRevokeClient.recordId, actionTokenScopes);
+      const delayedOldSnapshot = await persistence.actionAuthorizationSnapshot(delayedRevokeClient.recordId, delayedRevokeClient.clientId, requiredScopes);
+      assert.ok(delayedOldSnapshot);
+      const delayedOldArguments = { ...arguments_, patch: { name: "Old consent proposal" } };
+      const delayedOldProposal = await persistence.createActionProposal({
+        ownerAdminId: delayedOldSnapshot.ownerAdminId, integrationId: delayedRevokeClient.recordId, oauthClientId: delayedRevokeClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delayedOldArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delayedOldArguments), idempotencyKey: `old-grant-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+        grantVersion: delayedOldSnapshot.grantVersion, ownerAccessGeneration: delayedOldSnapshot.ownerAccessGeneration,
+        writeGateGeneration: delayedOldSnapshot.writeGateGeneration, risk: "sensitive", expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      const revocationAuditBefore = Number((await pool.query<{ count: string }>(
+        "select count(*)::text as count from mcp_audit_events where client_record_id=$1 and action='authorization.provider_grant_revoked'", [delayedRevokeClient.recordId],
+      )).rows[0]!.count);
+      let delayedRevocation: Promise<void> | undefined;
+      await persistence.withClientMutationLock(delayedRevokeClient.recordId, async () => {
+        delayedRevocation = persistence.revokeProviderGrant(delayedOldAuthorization.grantId);
+        await waitForLockWaiters(pool, 1, "pg_advisory_lock");
+        const providerClient = await provider.Client.find(delayedRevokeClient.clientId);
+        assert.ok(providerClient);
+        const replacementGrant = new provider.Grant({ accountId: "1", client: providerClient });
+        replacementGrant.resources = { [resourceUri]: actionTokenScopes.join(" ") };
+        const replacementGrantId = await replacementGrant.save();
+        await persistence.saveGrantLocked(delayedRevokeClient.recordId, replacementGrantId, actionTokenScopes);
+      });
+      assert.ok(delayedRevocation);
+      await delayedRevocation;
+      assert.equal((await persistence.actionForExecution(delayedOldProposal.action.id, delayedRevokeClient.recordId, delayedRevokeClient.clientId))?.status, "revoked",
+        "renewed consent invalidates proposals tied to the previous grant generation");
+      const replacementSnapshot = await persistence.actionAuthorizationSnapshot(delayedRevokeClient.recordId, delayedRevokeClient.clientId, requiredScopes);
+      assert.ok(replacementSnapshot);
+      const replacementArguments = { ...arguments_, patch: { name: "Replacement consent proposal" } };
+      const replacementProposal = await persistence.createActionProposal({
+        ownerAdminId: replacementSnapshot.ownerAdminId, integrationId: delayedRevokeClient.recordId, oauthClientId: delayedRevokeClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: replacementArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", replacementArguments), idempotencyKey: `new-grant-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+        grantVersion: replacementSnapshot.grantVersion, ownerAccessGeneration: replacementSnapshot.ownerAccessGeneration,
+        writeGateGeneration: replacementSnapshot.writeGateGeneration, risk: "sensitive", expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      assert.equal((await persistence.actionForExecution(replacementProposal.action.id, delayedRevokeClient.recordId, delayedRevokeClient.clientId))?.status, "pending",
+        "a delayed callback for the old grant leaves an action authorized by replacement consent untouched");
+      assert.equal(Number((await pool.query<{ count: string }>(
+        "select count(*)::text as count from mcp_audit_events where client_record_id=$1 and action='authorization.provider_grant_revoked'", [delayedRevokeClient.recordId],
+      )).rows[0]!.count), revocationAuditBefore, "a stale callback does not emit a misleading current-grant revocation audit");
+      await persistence.setOwnerWriteGate(previousWriteGate.enabled, 1);
 
       const rotationClient = await register("Refresh rotation client");
       const firstAuthorization = await issueCode(rotationClient.clientId, rotationClient.recordId, ["mcp:diagnostic"]);

@@ -126,9 +126,9 @@ test("routine catalogue copy stays routine and settings writes return only a rev
 
 test("category and variant risk reflects the current record and requested change", async () => {
   const catalogue = {
-    adminCategory: async () => ({ id, parentId: null, isActive: true }),
+    adminCategory: async () => ({ id, parentId: null, isActive: true, revision: 1 }),
     adminCategoryUpdate: async () => ({ id, revision: 2 }),
-    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
+    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true, revision: 1 }),
     adminVariantUpdate: async () => ({ id, productId: id, revision: 2 }),
   };
   const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never, {} as never);
@@ -151,14 +151,14 @@ test("all service-backed write adapters use domain services and return safe comm
   const calls: string[] = [];
   const catalogue = {
     adminProductCreate: async () => { calls.push("create_product_draft"); return { id, status: "draft", revision: 1, description: "private copy" }; },
-    adminProduct: async () => ({ id, status: "draft", categoryId: id, slug: "linen-top" }),
+    adminProduct: async () => ({ id, status: "draft", categoryId: id, slug: "linen-top", revision: 1 }),
     adminProductUpdate: async () => { calls.push("update_product_content"); return { id, status: "draft", revision: 2, description: "private copy" }; },
     adminProductStatus: async () => { calls.push("set_product_status"); return { id, status: "archived", revision: 2, description: "private copy" }; },
     adminCategoryCreate: async () => { calls.push("create_category"); return { id, revision: 1, description: "private copy" }; },
-    adminCategory: async () => ({ id, parentId: null, isActive: true }),
+    adminCategory: async () => ({ id, parentId: null, isActive: true, revision: 1 }),
     adminCategoryUpdate: async () => { calls.push("update_category"); return { id, revision: 2, description: "private copy" }; },
     adminVariantCreate: async () => { calls.push("create_variant"); return { id, productId: id, revision: 1, priceKobo: "1000" }; },
-    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
+    adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true, revision: 1 }),
     adminVariantUpdate: async () => { calls.push("update_variant_details"); return { id, productId: id, revision: 2, priceKobo: "1200", isActive: true, onHand: 5 }; },
     adjustVariantStock: async () => { calls.push("adjust_variant_stock"); return { id, before: 5, onHand: 4, reserved: 1, available: 3, revision: 2 }; },
   };

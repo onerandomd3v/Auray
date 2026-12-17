@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { MCP_WRITE_CAPABILITIES, mcpWriteOperationIdentity, parseMcpWriteInput, type McpWriteActor, type McpWriteCapability } from "./mcp-write-capabilities.js";
 import type { McpScope } from "./mcp-scopes.js";
 import type { McpIntegrationContext } from "./mcp-analytics-tools.js";
@@ -157,7 +157,18 @@ export class McpWriteExecutionCoordinator {
     if (action.status === "committed") return this.actionProjection(action, true);
     if (action.status !== "pending" && action.status !== "approved") return this.actionProjection(action, replayed);
     const capability = action.capability as McpWriteCapability;
-    const currentRisk = await this.adapters.classifyRisk(capability, input);
+    let currentRisk: Awaited<ReturnType<McpWriteAdapters["classifyRisk"]>>;
+    try {
+      currentRisk = await this.adapters.classifyRisk(capability, input);
+    } catch (error) {
+      if (!(error instanceof NotFoundException)) throw error;
+      const latest = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId).catch(() => undefined);
+      if (latest?.status === "committed") return this.actionProjection(latest, true);
+      await this.persistence.recordActionFailure(action.id, "stale", "MCP_ACTION_TARGET_NOT_FOUND").catch(() => undefined);
+      const terminal = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId).catch(() => undefined);
+      if (terminal) return this.actionProjection(terminal, replayed);
+      throw new ConflictException({ code: "MCP_ACTION_TARGET_NOT_FOUND" });
+    }
     if (currentRisk !== action.risk) {
       await this.persistence.recordActionFailure(action.id, "stale", "MCP_ACTION_RISK_CHANGED");
       throw new ConflictException({ code: "MCP_ACTION_RISK_CHANGED" });

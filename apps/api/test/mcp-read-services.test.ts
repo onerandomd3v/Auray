@@ -174,6 +174,16 @@ test("action status is separately scoped, integration-bound, and has no executio
   assert.deepEqual(auditCalls, ["get_action_status"]);
 });
 
+test("pending action status preserves a missing safe result for a fully scoped integration", async () => {
+  const registered = new Map<string, { handler: (args: unknown) => Promise<unknown> }>();
+  const server = { registerTool: (name: string, _config: unknown, handler: (args: unknown) => Promise<unknown>) => registered.set(name, { handler }) } as never;
+  registerMcpDomainTools(server, actor(["actions:status", "inventory:read", "inventory:adjust"]), {} as never, {} as never, {} as never, {} as never,
+    async () => undefined,
+    async (id) => ({ id, capability: "adjust_variant_stock", status: "pending", risk: "sensitive", outcome: null, safeResult: null, safeFailureCode: null, expiresAt: new Date(), createdAt: new Date(), updatedAt: new Date(), requiredScopes: ["inventory:read", "inventory:adjust"] }));
+  const response = await registered.get("get_action_status")?.handler({ actionId: "123e4567-e89b-42d3-a456-426614174000" }) as { structuredContent: { safeResult: unknown } };
+  assert.equal(response.structuredContent.safeResult, null);
+});
+
 test("variant cursor schemas accept cursors emitted by maximum-length escaped SKUs", () => {
   const registered = new Map<string, { inputSchema: { safeParse(value: unknown): { success: boolean } } }>();
   const server = { registerTool: (name: string, config: { inputSchema: { safeParse(value: unknown): { success: boolean } } }) => registered.set(name, config) } as never;

@@ -89,7 +89,7 @@ export function registerMcpDomainTools(
     const mayDiscloseResult = action.requiredScopes.every((scope) => actor.scopes.includes(scope as McpScope));
     return {
       id: action.id, capability: action.capability, status: action.status, risk: action.risk,
-      outcome: action.outcome, safeResult: mayDiscloseResult ? projectMcpWriteResult(action.capability as McpWriteCapability, action.safeResult) : null,
+      outcome: action.outcome, safeResult: mayDiscloseResult && action.safeResult !== null ? projectMcpWriteResult(action.capability as McpWriteCapability, action.safeResult) : null,
       safeFailureCode: action.safeFailureCode, expiresAt: action.expiresAt,
       createdAt: action.createdAt, updatedAt: action.updatedAt,
     };

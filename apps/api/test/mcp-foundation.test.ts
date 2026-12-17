@@ -632,7 +632,9 @@ test("execution locks and rechecks owner and write generations before claiming t
       client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
       grant_scopes: ["catalogue:write"], grant_revoked_at: null, provider_grant_id: "provider-grant", owner_admin_id: 1,
     }], rowCount: 1 };
-    if (sql.includes("model='Grant'")) return { rows: [{ payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true }], rowCount: 1 };
+    if (sql.includes("model='Grant'")) return { rows: [{
+      payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true,
+    }], rowCount: 1 };
     if (sql.includes("model='AccessToken'") && sql.includes("select payload")) return { rows: accessTokenExists ? [{ payload: { clientId: action.oauth_client_id, grantId: "provider-grant", scope: "catalogue:write", aud: "https://api.example.test/mcp" } }] : [], rowCount: accessTokenExists ? 1 : 0 };
     if (sql.includes("model='AccessToken'")) return { rows: accessTokenExists ? [{ valid: true }] : [], rowCount: accessTokenExists ? 1 : 0 };
     if (sql.includes("select expires_at>clock_timestamp()")) return { rows: [{ valid: true }], rowCount: 1 };
@@ -673,10 +675,14 @@ test("execution locks and rechecks owner and write generations before claiming t
       client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
       grant_scopes: ["catalogue:write"], grant_revoked_at: null, owner_admin_id: 1, provider_grant_id: "provider-grant",
     }], rowCount: 1 };
+    if (sql.includes("model='Grant'")) return { rows: [{
+      payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true,
+    }], rowCount: 1 };
     if (sql.includes("from mcp_oauth_records")) return { rows: [], rowCount: 0 };
     return { rows: [], rowCount: 1 };
   };
-  await assert.rejects(persistence.beginActionExecution(transaction as never, identity));
+  await assert.rejects(persistence.beginActionExecution(transaction as never, identity), (error: unknown) =>
+    error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_ACCESS_TOKEN_INVALID");
   assert.equal(revokedStatements.some((sql) => sql.includes("select * from mcp_actions")), false);
 });
 

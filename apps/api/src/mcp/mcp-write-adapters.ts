@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { ConflictException, Inject, Injectable } from "@nestjs/common";
 import { CatalogueService } from "../catalogue/catalogue.service.js";
 import { FulfilmentService } from "../commerce/fulfilment.service.js";
 import { BusinessSettingsService } from "../settings/business-settings.service.js";
@@ -145,18 +145,21 @@ export class McpWriteAdapters {
     const input = MCP_WRITE_SCHEMAS[capability].parse(rawInput) as Record<string, unknown>;
     if (capability === "update_product_content") {
       const current = await this.catalogue.adminProduct(String(input.id));
+      if (Number(input.expectedRevision) !== current.revision) throw new ConflictException({ code: "PRODUCT_REVISION_CONFLICT", currentRevision: current.revision });
       const patch = input.patch as Record<string, unknown>;
       return current.status === "published" || patch.categoryId !== undefined && patch.categoryId !== current.categoryId || patch.slug !== undefined && patch.slug !== current.slug
         ? "sensitive" : "routine";
     }
     if (capability === "update_variant_details") {
       const current = await this.catalogue.adminVariant(String(input.id));
+      if (Number(input.expectedRevision) !== current.revision) throw new ConflictException({ code: "VARIANT_REVISION_CONFLICT", currentRevision: current.revision });
       const patch = input.patch as Record<string, unknown>;
       return patch.priceKobo !== undefined && String(patch.priceKobo) !== String(current.priceKobo) || patch.isActive !== undefined && patch.isActive !== current.isActive
         ? "sensitive" : "routine";
     }
     if (capability === "update_category") {
       const current = await this.catalogue.adminCategory(String(input.id));
+      if (Number(input.expectedRevision) !== current.revision) throw new ConflictException({ code: "CATEGORY_REVISION_CONFLICT", currentRevision: current.revision });
       const patch = input.patch as Record<string, unknown>;
       const relationshipChange = patch.parentId !== undefined && patch.parentId !== current.parentId;
       const activationChange = patch.isActive !== undefined && patch.isActive !== current.isActive;
