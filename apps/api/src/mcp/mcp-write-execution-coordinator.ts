@@ -229,10 +229,13 @@ export class McpWriteExecutionCoordinator {
   }
 
   private async persistStaleClassificationFailure(action: McpActionRow, context: McpIntegrationContext, replayed: boolean, code: string): Promise<Record<string, unknown>> {
-    const latest = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId);
-    if (latest?.status === "committed") return this.actionProjection(latest, true);
-    await this.persistence.recordActionFailure(action.id, "stale", code);
-    const terminal = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId);
+    const terminal = await this.persistence.recordStaleClassificationFailure(action.id, {
+      integrationId: context.integrationId,
+      oauthClientId: context.clientId,
+      scopes: context.scopes,
+      ...this.executionTokenBinding(context),
+    }, code);
+    if (terminal?.status === "committed") return this.actionProjection(terminal, true);
     if (terminal) return this.actionProjection(terminal, replayed);
     throw new ConflictException({ code });
   }

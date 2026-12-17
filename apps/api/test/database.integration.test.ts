@@ -906,6 +906,37 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       };
       await rejectWhileTokenChanges("expired");
       await rejectWhileTokenChanges("revoked");
+      const staleProposal = await persistence.createActionProposal({
+        ownerAdminId: delegatedAuthorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "update_product_content", schemaVersion: 1, normalizedArguments: delegatedArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", delegatedArguments), idempotencyKey: `stale-token-race-${randomUUID()}`,
+        operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes: delegatedRequiredScopes,
+        grantVersion: delegatedAuthorization.grantVersion, ownerAccessGeneration: delegatedAuthorization.ownerAccessGeneration,
+        writeGateGeneration: delegatedAuthorization.writeGateGeneration, risk: "sensitive", authorizationBasis: "integration_delegated",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      const staleHolder = await pool.connect();
+      try {
+        await staleHolder.query("begin");
+        await staleHolder.query("select pg_advisory_xact_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+        const staleAttempt = persistence.recordStaleClassificationFailure(staleProposal.action.id, {
+          integrationId: actionClient.recordId, oauthClientId: actionClient.clientId, scopes: delegatedRequiredScopes, ...tokenBinding,
+        }, "PRODUCT_REVISION_CONFLICT");
+        await waitForLockWaiters(pool, 1, "pg_advisory_xact_lock");
+        await pool.query("update mcp_oauth_records set expires_at=clock_timestamp()-interval '1 millisecond' where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+        assert.equal((await pool.query("select 1 from mcp_oauth_records where model='AccessToken' and record_id=$1 and expires_at>clock_timestamp()", [siblingRecordId])).rowCount, 1,
+          "the sibling token remains valid during the stale-classification authorization race");
+        await staleHolder.query("commit");
+        await assert.rejects(staleAttempt, (error: unknown) => hasApiError(error, 409, "MCP_ACTION_ACCESS_TOKEN_INVALID"));
+        assert.equal((await persistence.actionForExecution(staleProposal.action.id, actionClient.recordId, actionClient.clientId))?.status, "pending",
+          "a token that expires while classification waits cannot stale the proposal");
+        assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='stale'", [staleProposal.action.id])).rows[0]!.count), 0,
+          "rejected stale classification leaves no integration-attributed lifecycle event");
+      } finally {
+        await staleHolder.query("rollback").catch(() => undefined);
+        staleHolder.release();
+        await pool.query("update mcp_oauth_records set expires_at=$2 where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId, exactToken.expires_at]);
+      }
       const delegatedRejected = await persistence.rejectDelegatedAction(delegatedProposal.action.id, actionClient.recordId, actionClient.clientId, actionTokenScopes, tokenBinding);
       assert.equal(delegatedRejected?.status, "rejected", "the same delegated integration can reject its own pending proposal by action ID");
       assert.equal(delegatedRejected?.authorization_basis, "integration_delegated", "delegated rejection preserves the original execution basis");

@@ -61,6 +61,11 @@ export type McpActionRow = {
 export type McpActionAuthorizationSnapshot = Readonly<{ ownerAdminId: number; grantVersion: number; ownerAccessGeneration: number; writeGateGeneration: number }>;
 export type McpExecutionTokenBinding = Readonly<{ accessTokenRecordId: string; providerGrantId: string; providerGrantRecordId: string; resourceAudience: string }>;
 type McpActionTokenIdentity = { integrationId: string; oauthClientId: string; scopes: readonly string[] } & McpExecutionTokenBinding;
+type LiveActionAuthorization = {
+  access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number;
+  client_id: string; client_revoked_at: Date | null; grant_version: number; grant_scopes: string[];
+  grant_revoked_at: Date | null; provider_grant_id: string; owner_admin_id: number | null;
+};
 export type McpOwnerActionEvent = Readonly<{ action: string; outcome: string; occurred_at: Date; client_name: string; details: Record<string, unknown> }>;
 type AuditEvent = { action: string; outcome: "succeeded" | "denied" | "failed"; details: Record<string, unknown> };
 
@@ -244,6 +249,29 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async lockCurrentActionAuthorization(transaction: McpWriteTransaction, identity: McpActionTokenIdentity): Promise<LiveActionAuthorization | undefined> {
+    const authorization = await transactionQuery<LiveActionAuthorization>(transaction,
+      `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,
+        g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,g.provider_grant_id,u.id as owner_admin_id
+       from mcp_owner_settings s join mcp_clients c on c.id=$1
+       join mcp_grants g on g.client_id=c.id and g.provider_grant_id is not null and g.revoked_at is null
+       join admin_users u on u.id=1 and u.disabled_at is null where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`,
+      [identity.integrationId],
+    );
+    const live = authorization.rows[0];
+    if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== identity.oauthClientId) return undefined;
+    await this.assertExactActionTokenBinding(transaction, identity, live.provider_grant_id);
+    return live;
+  }
+
+  private assertActionAuthorizationCurrent(action: McpActionRow, identity: McpActionTokenIdentity, live: LiveActionAuthorization): void {
+    if (action.owner_admin_id !== live.owner_admin_id || action.grant_version !== live.grant_version ||
+      action.owner_access_generation !== live.authorization_generation || action.write_gate_generation !== live.write_generation ||
+      action.required_scopes.some((scope) => !live.grant_scopes.includes(scope) || !identity.scopes.includes(scope))) {
+      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+    }
+  }
+
   async findActionByIdempotency(ownerAdminId: number, integrationId: string, oauthClientId: string, capability: string, idempotencyKey: string, requestDigest: string): Promise<McpActionRow | undefined> {
     const result = await this.db().query<McpActionRow>(
       `select * from mcp_actions where owner_admin_id=$1 and integration_id=$2 and capability=$3 and idempotency_key=$4`,
@@ -257,22 +285,8 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
 
   async beginActionExecution(transaction: McpWriteTransaction, identity: { actionId: string; integrationId: string; oauthClientId: string; scopes: readonly string[] } & McpExecutionTokenBinding): Promise<McpActionRow> {
     await transactionQuery(transaction, "select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, identity.integrationId]);
-    const authorization = await transactionQuery<{
-      access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number; client_id: string; client_revoked_at: Date | null;
-      grant_version: number; grant_scopes: string[]; grant_revoked_at: Date | null; provider_grant_id: string; owner_admin_id: number | null;
-    }>(transaction,
-      `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,
-        g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,g.provider_grant_id,u.id as owner_admin_id
-       from mcp_owner_settings s join mcp_clients c on c.id=$1
-       join mcp_grants g on g.client_id=c.id and g.provider_grant_id is not null and g.revoked_at is null
-       join admin_users u on u.id=1 and u.disabled_at is null where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`,
-      [identity.integrationId],
-    );
-    const live = authorization.rows[0];
-    if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== identity.oauthClientId) {
-      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
-    }
-    await this.assertExactActionTokenBinding(transaction, identity, live.provider_grant_id);
+    const live = await this.lockCurrentActionAuthorization(transaction, identity);
+    if (!live) throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
     const rows = await transactionQuery<McpActionRow>(transaction,
       `select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update`,
       [identity.actionId, identity.integrationId, identity.oauthClientId],
@@ -286,10 +300,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
       "select expires_at>clock_timestamp() as valid from mcp_actions where id=$1", [action.id],
     );
     if (actionExpiry.rows[0]?.valid !== true) throw new ConflictException({ code: "MCP_ACTION_EXPIRED" });
-    if (action.owner_admin_id !== live.owner_admin_id || action.grant_version !== live.grant_version || action.owner_access_generation !== live.authorization_generation || action.write_gate_generation !== live.write_generation ||
-      action.required_scopes.some((scope) => !live.grant_scopes.includes(scope) || !identity.scopes.includes(scope))) {
-      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
-    }
+    this.assertActionAuthorizationCurrent(action, identity, live);
     const delegated = action.authorization_basis === "integration_delegated" && action.status === "pending" && identity.scopes.includes("actions:delegate") && action.required_scopes.includes("actions:delegate");
     if (action.risk === "routine" ? action.status !== "pending" : !(action.status === "approved" || delegated)) {
       throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
@@ -337,6 +348,60 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
        values($1,'integration',$2,$3,$4,'committed','succeeded',$5::jsonb,(select execution_finished_at from mcp_actions where id=$1))`,
       [action.id, action.integration_id, action.oauth_client_id, action.capability, JSON.stringify({ resultKeys: Object.keys(result as Record<string, unknown>), authorizationBasis: action.authorization_basis })],
     );
+  }
+
+  async recordStaleClassificationFailure(actionId: string, identity: McpActionTokenIdentity, safeFailureCode: string): Promise<McpActionRow | undefined> {
+    if (!/^[A-Z0-9_]{1,80}$/.test(safeFailureCode)) throw new ConflictException({ code: "MCP_ACTION_FAILURE_CODE_INVALID" });
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      await connection.query("select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, identity.integrationId]);
+      const transaction: McpWriteTransaction = { kind: "postgres", handle: connection };
+      const live = await this.lockCurrentActionAuthorization(transaction, identity);
+      if (!live) throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+      const found = await transactionQuery<McpActionRow>(transaction,
+        `select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update`,
+        [actionId, identity.integrationId, identity.oauthClientId],
+      );
+      const action = found.rows[0];
+      if (!action) { await connection.query("commit"); return undefined; }
+      this.assertActionAuthorizationCurrent(action, identity, live);
+      if (["committed", "rejected", "expired", "stale", "failed", "uncertain", "revoked"].includes(action.status)) {
+        await connection.query("commit");
+        return action;
+      }
+      if (action.status !== "pending" && action.status !== "approved") {
+        await connection.query("commit");
+        return action;
+      }
+      const expired = await transactionQuery<McpActionRow>(transaction,
+        `update mcp_actions set status='expired',normalized_arguments=null,safe_failure_code='MCP_ACTION_EXPIRED',
+          execution_finished_at=clock_timestamp(),updated_at=clock_timestamp()
+         where id=$1 and status in ('pending','approved') and expires_at<=clock_timestamp() returning *`, [actionId],
+      );
+      if (expired.rows[0]) {
+        await transactionQuery(transaction,
+          `insert into mcp_action_events(action_id,actor_type,owner_admin_id,integration_id,oauth_client_id,capability,event,outcome,details,created_at)
+           values($1,'system',$2,$3,$4,$5,'expired','succeeded','{}'::jsonb,clock_timestamp())`,
+          [actionId, action.owner_admin_id, action.integration_id, action.oauth_client_id, action.capability],
+        );
+        await connection.query("commit");
+        return expired.rows[0];
+      }
+      const changed = await transactionQuery<McpActionRow>(transaction,
+        `update mcp_actions set status='stale',safe_failure_code=$2,execution_finished_at=clock_timestamp(),updated_at=clock_timestamp()
+         where id=$1 and status in ('pending','approved') and expires_at>clock_timestamp() returning *`, [actionId, safeFailureCode],
+      );
+      const stale = changed.rows[0];
+      if (stale) await transactionQuery(transaction,
+        `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome,details,created_at)
+         values($1,'integration',$2,$3,$4,'stale','denied',$5::jsonb,clock_timestamp())`,
+        [stale.id, identity.integrationId, identity.oauthClientId, stale.capability, JSON.stringify({ code: safeFailureCode })],
+      );
+      await connection.query("commit");
+      return stale ?? action;
+    } catch (error) { await connection.query("rollback").catch(() => undefined); throw error; }
+    finally { connection.release(); }
   }
 
   async recordActionFailure(actionId: string, state: "stale" | "failed" | "expired", safeFailureCode: string): Promise<void> {
@@ -418,33 +483,18 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     try {
       await connection.query("begin");
       await connection.query("select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, integrationId]);
-      const authorization = await connection.query<{
-        access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number;
-        client_id: string; client_revoked_at: Date | null; grant_version: number; grant_scopes: string[]; provider_grant_id: string;
-        grant_revoked_at: Date | null; owner_admin_id: number | null;
-      }>(
-        `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,
-          g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,g.provider_grant_id,u.id as owner_admin_id
-         from mcp_owner_settings s join mcp_clients c on c.id=$1
-         join mcp_grants g on g.client_id=c.id and g.revoked_at is null and g.provider_grant_id is not null
-         join admin_users u on u.id=1 and u.disabled_at is null where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`, [integrationId],
-      );
-      const live = authorization.rows[0];
-      if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== oauthClientId) {
+      const tokenIdentity = { integrationId, oauthClientId, scopes, ...tokenBinding };
+      const live = await this.lockCurrentActionAuthorization({ kind: "postgres", handle: connection }, tokenIdentity);
+      if (!live) {
         await connection.query("rollback"); return undefined;
       }
-      await this.assertExactActionTokenBinding({ kind: "postgres", handle: connection }, {
-        integrationId, oauthClientId, scopes, ...tokenBinding,
-      }, live.provider_grant_id);
       const found = await connection.query<McpActionRow>("select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update", [actionId, integrationId, oauthClientId]);
       const action = found.rows[0];
       if (!action || action.authorization_basis !== "integration_delegated" ||
-        action.owner_admin_id !== live.owner_admin_id || action.grant_version !== live.grant_version ||
-        action.owner_access_generation !== live.authorization_generation || action.write_gate_generation !== live.write_generation ||
-        !live.grant_scopes.includes("actions:delegate") || !scopes.includes("actions:delegate") ||
-        !action.required_scopes.every((scope) => live.grant_scopes.includes(scope) && scopes.includes(scope))) {
+        !live.grant_scopes.includes("actions:delegate") || !scopes.includes("actions:delegate")) {
         await connection.query("rollback"); return undefined;
       }
+      this.assertActionAuthorizationCurrent(action, tokenIdentity, live);
       if (action.status === "rejected") { await connection.query("commit"); return action; }
       if (action.status !== "pending") { await connection.query("rollback"); return undefined; }
       const updated = await connection.query<McpActionRow>(
