@@ -51,6 +51,13 @@ function isStaleFailure(error: unknown): boolean {
     /REVISION_CONFLICT|VERSION_CONFLICT|STATE_CONFLICT|EXPECTED|STALE/.test(response.code);
 }
 
+function isRevisionConflict(error: unknown): boolean {
+  if (!(error instanceof ConflictException)) return false;
+  const response = error.getResponse();
+  return typeof response === "object" && response !== null && "code" in response &&
+    ["PRODUCT_REVISION_CONFLICT", "CATEGORY_REVISION_CONFLICT", "VARIANT_REVISION_CONFLICT"].includes(String(response.code));
+}
+
 function isExpiredFailure(error: unknown): boolean {
   if (!(error instanceof ConflictException)) return false;
   const response = error.getResponse();
@@ -148,7 +155,7 @@ export class McpWriteExecutionCoordinator {
   }
 
   async rejectAction(context: McpIntegrationContext, actionId: string): Promise<Record<string, unknown>> {
-    const action = await this.persistence.rejectDelegatedAction(actionId, context.integrationId, context.clientId, context.scopes);
+    const action = await this.persistence.rejectDelegatedAction(actionId, context.integrationId, context.clientId, context.scopes, this.executionTokenBinding(context));
     if (!action) throw new ConflictException({ code: "MCP_ACTION_UNAVAILABLE" });
     return this.actionProjection(action, false);
   }
@@ -161,13 +168,9 @@ export class McpWriteExecutionCoordinator {
     try {
       currentRisk = await this.adapters.classifyRisk(capability, input);
     } catch (error) {
-      if (!(error instanceof NotFoundException)) throw error;
-      const latest = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId).catch(() => undefined);
-      if (latest?.status === "committed") return this.actionProjection(latest, true);
-      await this.persistence.recordActionFailure(action.id, "stale", "MCP_ACTION_TARGET_NOT_FOUND").catch(() => undefined);
-      const terminal = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId).catch(() => undefined);
-      if (terminal) return this.actionProjection(terminal, replayed);
-      throw new ConflictException({ code: "MCP_ACTION_TARGET_NOT_FOUND" });
+      const code = error instanceof NotFoundException ? "MCP_ACTION_TARGET_NOT_FOUND" : isRevisionConflict(error) ? safeFailureCode(error) : undefined;
+      if (!code) throw error;
+      return this.persistStaleClassificationFailure(action, context, replayed, code);
     }
     if (currentRisk !== action.risk) {
       await this.persistence.recordActionFailure(action.id, "stale", "MCP_ACTION_RISK_CHANGED");
@@ -223,6 +226,15 @@ export class McpWriteExecutionCoordinator {
       await this.persistence.recordActionFailure(action.id, isExpiredFailure(error) ? "expired" : isStaleFailure(error) ? "stale" : "failed", code).catch(() => undefined);
       throw error;
     }
+  }
+
+  private async persistStaleClassificationFailure(action: McpActionRow, context: McpIntegrationContext, replayed: boolean, code: string): Promise<Record<string, unknown>> {
+    const latest = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId);
+    if (latest?.status === "committed") return this.actionProjection(latest, true);
+    await this.persistence.recordActionFailure(action.id, "stale", code);
+    const terminal = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId);
+    if (terminal) return this.actionProjection(terminal, replayed);
+    throw new ConflictException({ code });
   }
 
   private verifyStoredArguments(action: McpActionRow): Record<string, unknown> {

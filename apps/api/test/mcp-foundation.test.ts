@@ -635,7 +635,7 @@ test("execution locks and rechecks owner and write generations before claiming t
     if (sql.includes("model='Grant'")) return { rows: [{
       payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true,
     }], rowCount: 1 };
-    if (sql.includes("model='AccessToken'") && sql.includes("select payload")) return { rows: accessTokenExists ? [{ payload: { clientId: action.oauth_client_id, grantId: "provider-grant", scope: "catalogue:write", aud: "https://api.example.test/mcp" } }] : [], rowCount: accessTokenExists ? 1 : 0 };
+    if (sql.includes("model='AccessToken'") && sql.includes("select payload")) return { rows: accessTokenExists ? [{ payload: { clientId: action.oauth_client_id, grantId: "provider-grant", scope: "catalogue:write", aud: "https://api.example.test/mcp" }, valid: true }] : [], rowCount: accessTokenExists ? 1 : 0 };
     if (sql.includes("model='AccessToken'")) return { rows: accessTokenExists ? [{ valid: true }] : [], rowCount: accessTokenExists ? 1 : 0 };
     if (sql.includes("select expires_at>clock_timestamp()")) return { rows: [{ valid: true }], rowCount: 1 };
     if (sql.includes("select * from mcp_actions")) return { rows: [action], rowCount: 1 };

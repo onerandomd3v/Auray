@@ -219,3 +219,107 @@ test("approved execution rechecks the deployment capability allowlist", async ()
     if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
   }
 });
+
+for (const code of ["PRODUCT_REVISION_CONFLICT", "CATEGORY_REVISION_CONFLICT", "VARIANT_REVISION_CONFLICT"]) {
+  for (const proposalKind of ["delegated pending", "independently approved"] as const) {
+    test(`${proposalKind} execution persists ${code} as stale`, async () => {
+      const delegated = proposalKind === "delegated pending";
+      const requiredScopes = delegated ? ["catalogue:write", "actions:delegate"] : ["catalogue:write"];
+      const current = action({ status: delegated ? "pending" : "approved", authorization_basis: delegated ? "integration_delegated" : "owner_verified",
+        required_scopes: requiredScopes, approval_owner_admin_id: delegated ? null : 1, approved_at: delegated ? null : new Date(),
+        verification_evidence: delegated ? null : { method: "fresh_password_totp", verifiedAt: new Date().toISOString() },
+        request_digest: mcpWriteOperationIdentity("update_product_content", action().normalized_arguments!) });
+      let savedCode: string | undefined;
+      let lookups = 0;
+      const persistence = {
+        writeGateState: async () => ({ enabled: true }),
+        actionForExecution: async () => {
+          lookups += 1;
+          return lookups === 1 ? current : action({ ...current, status: "stale", safe_failure_code: savedCode });
+        },
+        recordActionFailure: async (_id: string, state: string, failureCode: string) => {
+          assert.equal(state, "stale"); savedCode = failureCode;
+        },
+      };
+      const adapters = { classifyRisk: async () => { throw new ConflictException({ code }); }, execute: async () => { throw new Error("must not execute"); } };
+      const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED;
+      const priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+      process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "update_product_content";
+      try {
+        const coordinator = new McpWriteExecutionCoordinator(persistence as never, adapters as never);
+        const result = await coordinator.executeApprovedAction({ ...context, scopes: requiredScopes }, actionId);
+        assert.equal(result.status, "stale");
+        assert.equal(result.failureCode, code);
+        assert.equal(savedCode, code);
+        assert.equal(lookups, 3);
+      } finally {
+        if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+        if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+      }
+    });
+  }
+}
+
+test("a concurrent commit wins over a revision conflict during execution classification", async () => {
+  const committed = action({ status: "committed", safe_result: { id: "product" } });
+  let recordCalls = 0;
+  const persistence = { writeGateState: async () => ({ enabled: true }), actionForExecution: async () => committed,
+    recordActionFailure: async () => { recordCalls += 1; } };
+  const adapters = { classifyRisk: async () => { throw new ConflictException({ code: "PRODUCT_REVISION_CONFLICT" }); } };
+  const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED, priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "update_product_content";
+  try {
+    const result = await new McpWriteExecutionCoordinator(persistence as never, adapters as never).executeApprovedAction(context, actionId);
+    assert.equal(result.status, "committed"); assert.equal(result.replayed, true); assert.equal(recordCalls, 0);
+  } finally {
+    if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+    if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+  }
+});
+
+for (const terminalState of ["rejected", "expired", "revoked"] as const) {
+  test(`a concurrent ${terminalState} state is preserved over an execution-time revision conflict`, async () => {
+    const terminal = action({ status: terminalState });
+    let lookups = 0, recordCalls = 0;
+    const persistence = { writeGateState: async () => ({ enabled: true }),
+      actionForExecution: async () => { lookups += 1; return lookups === 1 ? action({ request_digest: mcpWriteOperationIdentity("update_product_content", action().normalized_arguments!) }) : terminal; },
+      recordActionFailure: async () => { recordCalls += 1; } };
+    const adapters = { classifyRisk: async () => { throw new ConflictException({ code: "PRODUCT_REVISION_CONFLICT" }); } };
+    const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED, priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+    process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "update_product_content";
+    try {
+      const result = await new McpWriteExecutionCoordinator(persistence as never, adapters as never).executeApprovedAction(context, actionId);
+      assert.equal(result.status, terminalState);
+      assert.equal(recordCalls, 1, "the conditional persistence operation is permitted to no-op on terminal state");
+    } finally {
+      if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+      if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+    }
+  });
+}
+
+test("transient classification errors are not recorded as stale", async () => {
+  const validAction = action({ request_digest: mcpWriteOperationIdentity("update_product_content", action().normalized_arguments!) });
+  const persistence = { writeGateState: async () => ({ enabled: true }), actionForExecution: async () => validAction, recordActionFailure: async () => { throw new Error("must not persist"); } };
+  const failure = new Error("database unavailable");
+  const adapters = { classifyRisk: async () => { throw failure; } };
+  const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED, priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "update_product_content";
+  try {
+    await assert.rejects(new McpWriteExecutionCoordinator(persistence as never, adapters as never).executeApprovedAction(context, actionId), (error: unknown) => error === failure);
+  } finally {
+    if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+    if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+  }
+});
+
+test("delegated rejection passes the authenticated exact bearer and grant binding to persistence", async () => {
+  let received: unknown[] | undefined;
+  const persistence = { rejectDelegatedAction: async (...args: unknown[]) => { received = args; return action({ status: "rejected", authorization_basis: "integration_delegated", required_scopes: ["catalogue:write", "actions:delegate"] }); } };
+  const bearerContext = { ...context, scopes: ["catalogue:write", "actions:delegate"], accessTokenRecordId: "a".repeat(64),
+    providerGrantId: "grant-123", providerGrantRecordId: "b".repeat(64), resourceAudience: "https://api.example.test/mcp" };
+  await new McpWriteExecutionCoordinator(persistence as never, {} as never).rejectAction(bearerContext, actionId);
+  assert.deepEqual(received, [actionId, integrationId, clientId, bearerContext.scopes, {
+    accessTokenRecordId: "a".repeat(64), providerGrantId: "grant-123", providerGrantRecordId: "b".repeat(64), resourceAudience: "https://api.example.test/mcp",
+  }]);
+});

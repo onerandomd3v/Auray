@@ -60,6 +60,7 @@ export type McpActionRow = {
 };
 export type McpActionAuthorizationSnapshot = Readonly<{ ownerAdminId: number; grantVersion: number; ownerAccessGeneration: number; writeGateGeneration: number }>;
 export type McpExecutionTokenBinding = Readonly<{ accessTokenRecordId: string; providerGrantId: string; providerGrantRecordId: string; resourceAudience: string }>;
+type McpActionTokenIdentity = { integrationId: string; oauthClientId: string; scopes: readonly string[] } & McpExecutionTokenBinding;
 export type McpOwnerActionEvent = Readonly<{ action: string; outcome: string; occurred_at: Date; client_name: string; details: Record<string, unknown> }>;
 type AuditEvent = { action: string; outcome: "succeeded" | "denied" | "failed"; details: Record<string, unknown> };
 
@@ -214,6 +215,35 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     return result.rows[0];
   }
 
+  private async assertExactActionTokenBinding(transaction: McpWriteTransaction, identity: McpActionTokenIdentity, currentProviderGrantId: string): Promise<void> {
+    if (!/^[a-f0-9]{64}$/.test(identity.accessTokenRecordId) || !/^[a-f0-9]{64}$/.test(identity.providerGrantRecordId) ||
+      identity.providerGrantRecordId !== oidcRecordLookupKey(identity.providerGrantId) || identity.providerGrantId !== currentProviderGrantId || !identity.resourceAudience) {
+      throw new ConflictException({ code: "MCP_ACTION_TOKEN_BINDING_INVALID" });
+    }
+    const providerGrant = await transactionQuery<{ payload: Record<string, unknown>; valid: boolean }>(transaction,
+      `select payload,(expires_at is null or expires_at>clock_timestamp()) as valid from mcp_oauth_records where model='Grant' and record_id=$1 for update`, [identity.providerGrantRecordId],
+    );
+    const grantPayload = providerGrant.rows[0]?.payload;
+    const resourceGrants = grantPayload?.resources;
+    const resourceScopes = resourceGrants && typeof resourceGrants === "object" && !Array.isArray(resourceGrants)
+      ? parseMcpScopeString((resourceGrants as Record<string, unknown>)[identity.resourceAudience]) : null;
+    if (!grantPayload || providerGrant.rows[0]?.valid !== true || grantPayload.clientId !== identity.oauthClientId || !resourceScopes ||
+      identity.scopes.some((scope) => !resourceScopes.includes(scope as never))) {
+      throw new ConflictException({ code: "MCP_ACTION_PROVIDER_GRANT_REVOKED" });
+    }
+    const currentToken = await transactionQuery<{ payload: Record<string, unknown>; valid: boolean }>(transaction,
+      `select payload,(expires_at is not null and expires_at>clock_timestamp()) as valid from mcp_oauth_records where model='AccessToken' and record_id=$1 and grant_id=$2 for update`,
+      [identity.accessTokenRecordId, identity.providerGrantId],
+    );
+    const tokenPayload = currentToken.rows[0]?.payload;
+    const tokenScopes = parseMcpScopeString(tokenPayload?.scope);
+    if (!tokenPayload || currentToken.rows[0]?.valid !== true || tokenPayload.clientId !== identity.oauthClientId ||
+      tokenPayload.grantId !== identity.providerGrantId || !tokenHasAudience(tokenPayload.aud, identity.resourceAudience) ||
+      !tokenScopes || tokenScopes.length !== identity.scopes.length || identity.scopes.some((scope) => !tokenScopes.includes(scope as never))) {
+      throw new ConflictException({ code: "MCP_ACTION_ACCESS_TOKEN_INVALID" });
+    }
+  }
+
   async findActionByIdempotency(ownerAdminId: number, integrationId: string, oauthClientId: string, capability: string, idempotencyKey: string, requestDigest: string): Promise<McpActionRow | undefined> {
     const result = await this.db().query<McpActionRow>(
       `select * from mcp_actions where owner_admin_id=$1 and integration_id=$2 and capability=$3 and idempotency_key=$4`,
@@ -242,37 +272,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== identity.oauthClientId) {
       throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
     }
-    if (!/^[a-f0-9]{64}$/.test(identity.accessTokenRecordId) || !/^[a-f0-9]{64}$/.test(identity.providerGrantRecordId) ||
-      identity.providerGrantRecordId !== oidcRecordLookupKey(identity.providerGrantId) ||
-      identity.providerGrantId !== live.provider_grant_id || !identity.resourceAudience) {
-      throw new ConflictException({ code: "MCP_ACTION_TOKEN_BINDING_INVALID" });
-    }
-    const providerGrant = await transactionQuery<{ payload: Record<string, unknown>; valid: boolean }>(transaction,
-      `select payload,(expires_at is null or expires_at>clock_timestamp()) as valid from mcp_oauth_records where model='Grant' and record_id=$1 for update`, [identity.providerGrantRecordId],
-    );
-    const grantPayload = providerGrant.rows[0]?.payload;
-    const resourceGrants = grantPayload?.resources;
-    const resourceScopes = resourceGrants && typeof resourceGrants === "object" && !Array.isArray(resourceGrants)
-      ? parseMcpScopeString((resourceGrants as Record<string, unknown>)[identity.resourceAudience]) : null;
-    if (!grantPayload || providerGrant.rows[0]?.valid !== true || grantPayload.clientId !== identity.oauthClientId || !resourceScopes ||
-      identity.scopes.some((scope) => !resourceScopes.includes(scope as never))) {
-      throw new ConflictException({ code: "MCP_ACTION_PROVIDER_GRANT_REVOKED" });
-    }
-    const currentToken = await transactionQuery<{ payload: Record<string, unknown> }>(transaction,
-      `select payload from mcp_oauth_records where model='AccessToken' and record_id=$1 and grant_id=$2 for update`,
-      [identity.accessTokenRecordId, identity.providerGrantId],
-    );
-    const tokenPayload = currentToken.rows[0]?.payload;
-    const liveTokenExpiry = await transactionQuery<{ valid: boolean }>(transaction,
-      `select expires_at is not null and expires_at>clock_timestamp() as valid from mcp_oauth_records
-       where model='AccessToken' and record_id=$1 and grant_id=$2`, [identity.accessTokenRecordId, identity.providerGrantId],
-    );
-    const tokenScopes = parseMcpScopeString(tokenPayload?.scope);
-    if (!tokenPayload || liveTokenExpiry.rows[0]?.valid !== true || tokenPayload.clientId !== identity.oauthClientId ||
-      tokenPayload.grantId !== identity.providerGrantId || !tokenHasAudience(tokenPayload.aud, identity.resourceAudience) ||
-      !tokenScopes || tokenScopes.length !== identity.scopes.length || identity.scopes.some((scope) => !tokenScopes.includes(scope as never))) {
-      throw new ConflictException({ code: "MCP_ACTION_ACCESS_TOKEN_INVALID" });
-    }
+    await this.assertExactActionTokenBinding(transaction, identity, live.provider_grant_id);
     const rows = await transactionQuery<McpActionRow>(transaction,
       `select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update`,
       [identity.actionId, identity.integrationId, identity.oauthClientId],
@@ -412,7 +412,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     finally { connection.release(); }
   }
 
-  async rejectDelegatedAction(actionId: string, integrationId: string, oauthClientId: string, scopes: readonly string[]): Promise<McpActionRow | undefined> {
+  async rejectDelegatedAction(actionId: string, integrationId: string, oauthClientId: string, scopes: readonly string[], tokenBinding: McpExecutionTokenBinding): Promise<McpActionRow | undefined> {
     if (!scopes.includes("actions:delegate")) return undefined;
     const connection = await this.db().connect();
     try {
@@ -420,19 +420,22 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
       await connection.query("select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, integrationId]);
       const authorization = await connection.query<{
         access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number;
-        client_id: string; client_revoked_at: Date | null; grant_version: number; grant_scopes: string[];
+        client_id: string; client_revoked_at: Date | null; grant_version: number; grant_scopes: string[]; provider_grant_id: string;
         grant_revoked_at: Date | null; owner_admin_id: number | null;
       }>(
         `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,
-          g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,u.id as owner_admin_id
+          g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,g.provider_grant_id,u.id as owner_admin_id
          from mcp_owner_settings s join mcp_clients c on c.id=$1
-         join mcp_grants g on g.client_id=c.id and g.revoked_at is null
+         join mcp_grants g on g.client_id=c.id and g.revoked_at is null and g.provider_grant_id is not null
          join admin_users u on u.id=1 and u.disabled_at is null where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`, [integrationId],
       );
       const live = authorization.rows[0];
       if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== oauthClientId) {
         await connection.query("rollback"); return undefined;
       }
+      await this.assertExactActionTokenBinding({ kind: "postgres", handle: connection }, {
+        integrationId, oauthClientId, scopes, ...tokenBinding,
+      }, live.provider_grant_id);
       const found = await connection.query<McpActionRow>("select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update", [actionId, integrationId, oauthClientId]);
       const action = found.rows[0];
       if (!action || action.authorization_basis !== "integration_delegated" ||
