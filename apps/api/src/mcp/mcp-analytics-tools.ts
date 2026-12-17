@@ -12,6 +12,12 @@ export type McpIntegrationContext = Readonly<{
   integrationId: string;
   scopes: readonly McpScope[];
   requestId: string;
+  writeEnabled?: boolean;
+  /** SHA-256 adapter key for the exact opaque token authenticated by the HTTP boundary. */
+  accessTokenRecordId?: string;
+  providerGrantId?: string;
+  providerGrantRecordId?: string;
+  resourceAudience?: string;
 }>;
 type InputShape = ZodRawShape;
 type AuditRead = McpReadAudit;

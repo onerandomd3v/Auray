@@ -1,0 +1,2 @@
+ALTER TABLE "mcp_actions" ADD COLUMN "authorization_basis" varchar(32) DEFAULT 'owner_verified' NOT NULL;--> statement-breakpoint
+ALTER TABLE "mcp_actions" ADD CONSTRAINT "mcp_actions_authorization_basis_check" CHECK ("mcp_actions"."authorization_basis" in ('integration_scope', 'integration_delegated', 'owner_verified'));

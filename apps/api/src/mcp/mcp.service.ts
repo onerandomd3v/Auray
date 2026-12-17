@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
@@ -12,12 +14,16 @@ import Provider, { errors as OidcErrors } from "oidc-provider";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AdminAuthService, type AuthRequest } from "../admin-auth/admin-auth.service.js";
 import { loadMcpRouteConfiguration } from "../runtime-config.js";
-import { MCP_CONSENT_SCOPES, MCP_SCOPES, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
+import { MCP_CONSENT_SCOPES, MCP_MUTATION_SCOPES, MCP_SCOPES, MCP_SCOPE_DESCRIPTIONS, parseMcpScopes, parseMcpScopeString, type McpScope } from "./mcp-scopes.js";
 import { McpPersistenceService } from "./mcp-persistence.service.js";
 import { MCP_PROTOCOL_VERSION, matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "./mcp-request-headers.js";
 import { registerMcpAnalyticsTools, type McpIntegrationContext } from "./mcp-analytics-tools.js";
 import { McpAnalyticsReadService, McpCatalogueReadService, McpCustomerReadService, McpOrderReadService, McpRefundSettingsReadService } from "./mcp-read-services.js";
 import { registerMcpDomainTools } from "./mcp-domain-tools.js";
+import { McpWriteExecutionCoordinator } from "./mcp-write-execution-coordinator.js";
+import { enabledMcpWriteCapabilities, registerMcpWriteTools } from "./mcp-write-tools.js";
+import { MCP_WRITE_CAPABILITIES } from "./mcp-write-capabilities.js";
+import { oidcRecordLookupKey } from "./postgres-oidc-adapter.js";
 
 const PROTOCOL_VERSION = MCP_PROTOCOL_VERSION;
 const MAX_REQUEST_BYTES = 1_048_576;
@@ -25,10 +31,9 @@ const MAX_CONCURRENT_REQUESTS = 20;
 const MAX_REQUESTS_PER_INTEGRATION_PER_MINUTE = 60;
 const ACCESS_TOKEN_SECONDS = 300;
 const REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60;
-const ALLOW_WRITES = false;
 
 type OwnerRequest = AuthRequest & { headers: Record<string, string | string[] | undefined> };
-type HttpRequest = IncomingMessage & { path?: string; originalUrl?: string; aurayCorrelationId?: string; aurayMcp?: { clientId: string; integrationId: string; scopes: McpScope[]; requestId: string } };
+type HttpRequest = IncomingMessage & { path?: string; originalUrl?: string; aurayCorrelationId?: string; aurayMcp?: { clientId: string; integrationId: string; scopes: McpScope[]; requestId: string; writeEnabled?: boolean; accessTokenRecordId: string; providerGrantId: string; providerGrantRecordId: string; resourceAudience: string } };
 type HttpResponse = ServerResponse & { status(code: number): HttpResponse; json(body: unknown): HttpResponse; headersSent: boolean };
 type HttpMiddleware = (request: HttpRequest, response: HttpResponse, next: (error?: unknown) => void) => void;
 export type McpHttpApp = { get(path: string, handler: (request: HttpRequest, response: HttpResponse) => void): void; use(path: string, handler: HttpMiddleware): void };
@@ -101,7 +106,7 @@ function validateRedirect(applicationType: "web" | "native", value: string): str
   return parsed.href;
 }
 
-function safeInteraction(interaction: InteractionRecord, clientName: string, availableScopes: string[]): Record<string, unknown> {
+function safeInteraction(interaction: InteractionRecord, clientName: string, availableScopes: string[], scopeDescriptions: Readonly<Record<McpScope, string>>): Record<string, unknown> {
   const requested = parseMcpScopeString(interaction.params.scope);
   if (!requested || requested.length === 0) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
   return {
@@ -109,6 +114,7 @@ function safeInteraction(interaction: InteractionRecord, clientName: string, ava
     clientName,
     requestedScopes: requested,
     availableScopes: availableScopes.filter((scope) => requested.includes(scope as McpScope)),
+    scopeDescriptions,
     needsOwnerLogin: interaction.session?.accountId !== "1",
     expiresAt: new Date(interaction.exp * 1000).toISOString(),
   };
@@ -126,13 +132,14 @@ export class McpService {
   private readonly deploymentEnabled = this.routeConfiguration !== null;
 
   constructor(
-    private readonly persistence: McpPersistenceService,
-    private readonly adminAuth: AdminAuthService,
-    private readonly analyticsReads: McpAnalyticsReadService,
-    private readonly catalogueReads: McpCatalogueReadService,
-    private readonly orderReads: McpOrderReadService,
-    private readonly customerReads: McpCustomerReadService,
-    private readonly refundSettingsReads: McpRefundSettingsReadService,
+    @Inject(McpPersistenceService) private readonly persistence: McpPersistenceService,
+    @Inject(AdminAuthService) private readonly adminAuth: AdminAuthService,
+    @Inject(McpAnalyticsReadService) private readonly analyticsReads: McpAnalyticsReadService,
+    @Inject(McpCatalogueReadService) private readonly catalogueReads: McpCatalogueReadService,
+    @Inject(McpOrderReadService) private readonly orderReads: McpOrderReadService,
+    @Inject(McpCustomerReadService) private readonly customerReads: McpCustomerReadService,
+    @Inject(McpRefundSettingsReadService) private readonly refundSettingsReads: McpRefundSettingsReadService,
+    @Optional() @Inject(McpWriteExecutionCoordinator) private readonly writeCoordinator?: McpWriteExecutionCoordinator,
   ) {
     if (!this.routeConfiguration) return;
     const signingJwks = parseJwks(process.env.MCP_OAUTH_JWKS);
@@ -243,6 +250,9 @@ export class McpService {
     });
     registerMcpDomainTools(server, context as McpIntegrationContext, this.catalogueReads, this.orderReads, this.customerReads, this.refundSettingsReads, async (tool, actor, outcome) => {
       await this.audit(actor.integrationId, "tool.read", outcome, { tool, clientId: actor.clientId, requestId: actor.requestId });
+    }, (actionId, integrationId, oauthClientId) => this.persistence.actionStatusForClient(actionId, integrationId, oauthClientId));
+    if (this.writeCoordinator) registerMcpWriteTools(server, context as McpIntegrationContext, this.writeCoordinator, async (tool, actor, outcome) => {
+      await this.audit(actor.integrationId, "tool.write", outcome, { tool, clientId: actor.clientId, requestId: actor.requestId });
     });
     return server;
   }
@@ -395,7 +405,13 @@ export class McpService {
         response.status(403).json({ error: { code: "MCP_ACCESS_DISABLED", message: "This integration is not currently authorized." } });
         return;
       }
-      request.aurayMcp = { clientId: currentToken.clientId, integrationId: currentGrant.client_record_id, scopes: effectiveScopes, requestId };
+      const writeGate = await this.persistence.writeGateState();
+      request.aurayMcp = {
+        clientId: currentToken.clientId, integrationId: currentGrant.client_record_id, scopes: effectiveScopes, requestId,
+        writeEnabled: writeGate.enabled && process.env.MCP_EXTERNAL_WRITES_ENABLED === "true",
+        accessTokenRecordId: oidcRecordLookupKey(accessToken.slice(7)), providerGrantId: currentToken.grantId,
+        providerGrantRecordId: oidcRecordLookupKey(currentToken.grantId), resourceAudience: this.resource.href,
+      };
       if (!request.aurayMcp) throw new ServiceUnavailableException();
       // The SDK builds a fresh protocol server for this request. Capturing the
       // validated grant here keeps tool discovery and dispatch request-scoped.
@@ -413,13 +429,16 @@ export class McpService {
   async ownerState(request: OwnerRequest): Promise<Record<string, unknown>> {
     await this.adminAuth.authenticate(request, false);
     const ownerAccessEnabled = await this.persistence.ownerAccessEnabled();
+    const writeGate = await this.persistence.writeGateState();
     return { data: {
       deploymentEnabled: this.deploymentEnabled,
       endpointConfigured: Boolean(this.resource && this.issuer && this.provider),
       endpoint: this.deploymentEnabled ? this.resource?.href ?? null : null,
       issuer: this.deploymentEnabled ? this.issuer?.href ?? null : null,
       ownerAccessEnabled,
-      externalWritesEnabled: ALLOW_WRITES,
+      externalWritesEnabled: writeGate.enabled && process.env.MCP_EXTERNAL_WRITES_ENABLED === "true" && enabledMcpWriteCapabilities().length > 0,
+      writeGateEnabled: writeGate.enabled,
+      writeDeploymentConfigured: process.env.MCP_EXTERNAL_WRITES_ENABLED === "true" && enabledMcpWriteCapabilities().length > 0,
       supportedProtocolVersion: PROTOCOL_VERSION,
       clientRegistration: "owner-managed pre-registration",
       cimdEnabled: false,
@@ -465,25 +484,34 @@ export class McpService {
     return { data: { accessEnabled: enabled } };
   }
 
+  async setOwnerWriteGate(request: OwnerRequest, enabled: boolean, proof?: { password: string; code: string }): Promise<Record<string, unknown>> {
+    const owner = await this.adminAuth.authenticate(request, true);
+    if (enabled && (process.env.MCP_EXTERNAL_WRITES_ENABLED !== "true" || enabledMcpWriteCapabilities().length === 0)) throw new ServiceUnavailableException({ code: "MCP_WRITE_DEPLOYMENT_DISABLED" });
+    if (enabled && (!proof || !(await this.adminAuth.verifyFreshOwner(proof.password, proof.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
+    await this.persistence.setOwnerWriteGate(enabled, owner.adminId);
+    return { data: { writeGateEnabled: enabled } };
+  }
+
   async interactionDetails(request: OwnerRequest, uid: string): Promise<Record<string, unknown>> {
     await this.adminAuth.authenticate(request, false);
     const interaction = await this.getInteraction(uid);
     const clientId = String(interaction.params.client_id ?? "");
     const record = await this.persistence.clientForConsent(clientId);
     if (!record || record.revoked_at || !this.deploymentEnabled) throw new ForbiddenException({ code: "MCP_CLIENT_UNAVAILABLE" });
-    return { data: safeInteraction(interaction, record.client_name, [...MCP_CONSENT_SCOPES]) };
+    return { data: safeInteraction(interaction, record.client_name, await this.currentConsentScopes(), MCP_SCOPE_DESCRIPTIONS) };
   }
 
   async completeInteraction(request: OwnerRequest, input: { uid: string; approve: boolean; scopes: unknown; password?: string; code?: string }): Promise<Record<string, unknown>> {
     await this.adminAuth.authenticate(request, true);
     const interaction = await this.getInteraction(input.uid);
     const details = await this.interactionDetails(request, input.uid);
-    const data = details.data as { requestedScopes: McpScope[]; clientName: string };
+    const data = details.data as { requestedScopes: McpScope[]; availableScopes: McpScope[]; clientName: string };
     if (input.approve) {
       if (!(await this.persistence.ownerAccessEnabled())) throw new ForbiddenException({ code: "MCP_ACCESS_DISABLED" });
     }
     const scopes = input.approve ? parseMcpScopes(input.scopes) : [];
-    if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.requestedScopes.includes(scope) || !MCP_CONSENT_SCOPES.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+    if (input.approve && (!scopes || scopes.length === 0 || scopes.some((scope) => !data.availableScopes.includes(scope)))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+    if (input.approve && scopes?.includes("actions:delegate") && !scopes.some((scope) => MCP_MUTATION_SCOPES.includes(scope))) throw new BadRequestException({ code: "MCP_DELEGATION_REQUIRES_MUTATION_SCOPE" });
     if (input.approve && (!scopes || scopes.length === 0)) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
     if (input.approve && (!input.password || !input.code || !(await this.adminAuth.verifyFreshOwner(input.password, input.code, request)))) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
     if (!input.approve) {
@@ -505,8 +533,8 @@ export class McpService {
         }
         const currentInteraction = await this.getInteraction(input.uid);
         if (String(currentInteraction.params.client_id ?? "") !== clientId) throw new ForbiddenException({ code: "MCP_INTERACTION_INVALID" });
-        const currentDetails = safeInteraction(currentInteraction, data.clientName, [...MCP_CONSENT_SCOPES]) as { requestedScopes: McpScope[] };
-        if (scopes!.some((scope) => !currentDetails.requestedScopes.includes(scope) || !MCP_CONSENT_SCOPES.includes(scope))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
+        const currentDetails = safeInteraction(currentInteraction, data.clientName, await this.currentConsentScopes(), MCP_SCOPE_DESCRIPTIONS) as { availableScopes: McpScope[]; requestedScopes: McpScope[] };
+        if (scopes!.some((scope) => !currentDetails.availableScopes.includes(scope))) throw new BadRequestException({ code: "MCP_SCOPE_INVALID" });
 
         let providerGrant = currentInteraction.grantId ? await this.provider?.Grant.find(currentInteraction.grantId) : undefined;
         if (!providerGrant) providerGrant = new this.provider!.Grant({ accountId: "1", clientId });
@@ -583,6 +611,55 @@ export class McpService {
     await this.adminAuth.authenticate(request, false);
     const rows = await this.persistence.recentActivity();
     return { data: rows.map((row) => ({ action: row.action, outcome: row.outcome, occurredAt: row.occurred_at, clientName: row.client_name, details: row.details })) };
+  }
+
+  private async currentConsentScopes(): Promise<McpScope[]> {
+    const gate = await this.persistence.writeGateState();
+    if (!gate.enabled || process.env.MCP_EXTERNAL_WRITES_ENABLED !== "true") return [...MCP_CONSENT_SCOPES];
+    const writeScopes = enabledMcpWriteCapabilities().flatMap((capability) => MCP_WRITE_CAPABILITIES[capability].requiredScopes);
+    return [...new Set<McpScope>([...MCP_CONSENT_SCOPES, ...writeScopes, ...(writeScopes.length ? ["actions:delegate" as const] : [])])];
+  }
+
+  async ownerActions(request: OwnerRequest): Promise<Record<string, unknown>> {
+    const owner = await this.adminAuth.authenticate(request, false);
+    const rows = await this.persistence.pendingActions(owner.adminId);
+    return { data: rows.map((row) => this.ownerActionSummary(row)) };
+  }
+
+  async ownerActionActivity(request: OwnerRequest): Promise<Record<string, unknown>> {
+    const owner = await this.adminAuth.authenticate(request, false);
+    const rows = await this.persistence.ownerActionActivity(owner.adminId);
+    return { data: rows.map((row) => ({ action: row.action, outcome: row.outcome, occurredAt: row.occurred_at, clientName: row.client_name, details: row.details })) };
+  }
+
+  async ownerAction(request: OwnerRequest, actionId: string): Promise<Record<string, unknown>> {
+    const owner = await this.adminAuth.authenticate(request, false);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(actionId)) throw new BadRequestException({ code: "MCP_ACTION_UNAVAILABLE" });
+    const action = await this.persistence.ownerAction(actionId.toLowerCase(), owner.adminId);
+    if (!action) throw new BadRequestException({ code: "MCP_ACTION_UNAVAILABLE" });
+    return { data: { ...this.ownerActionSummary(action), arguments: action.normalized_arguments, expectedState: action.expected_state, requiredScopes: action.required_scopes, digest: action.request_digest } };
+  }
+
+  async decideOwnerAction(request: OwnerRequest, actionId: string, input: { decision: "approved" | "rejected"; password: string; code: string }): Promise<Record<string, unknown>> {
+    const owner = await this.adminAuth.authenticate(request, true);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(actionId)) throw new BadRequestException({ code: "MCP_ACTION_UNAVAILABLE" });
+    if (!await this.adminAuth.verifyFreshOwner(input.password, input.code, request)) throw new ForbiddenException({ code: "FRESH_OWNER_VERIFICATION_REQUIRED" });
+    const action = await this.persistence.decideAction(actionId.toLowerCase(), owner.adminId, input.decision, { method: "fresh_password_totp", verifiedAt: new Date().toISOString() });
+    if (!action) throw new BadRequestException({ code: "MCP_ACTION_UNAVAILABLE" });
+    return { data: this.ownerActionSummary(action) };
+  }
+
+  private ownerActionSummary(action: import("./mcp-persistence.service.js").McpActionRow): Record<string, unknown> {
+    return {
+      id: action.id, capability: action.capability, status: action.status, risk: action.risk,
+      authorizationBasis: action.authorization_basis,
+      integrationName: (action as typeof action & { client_name?: string }).client_name ?? null,
+      oauthClientId: action.oauth_client_id,
+      target: action.operation_target, requiredScopes: action.required_scopes,
+      createdAt: action.created_at, expiresAt: action.expires_at,
+      outcome: action.outcome, safeResult: action.safe_result, safeFailureCode: action.safe_failure_code,
+      arguments: action.normalized_arguments, expectedState: action.expected_state, digest: action.request_digest,
+    };
   }
 
   private async getInteraction(uid: string): Promise<InteractionRecord> {

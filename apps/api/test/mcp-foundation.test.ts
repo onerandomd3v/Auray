@@ -9,7 +9,7 @@ import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
 import { McpService, type McpHttpApp } from "../src/mcp/mcp.service.js";
 import { loadMcpRouteConfiguration, validateEnvironment } from "../src/runtime-config.js";
 import { hasDiagnosticScope, parseMcpScopeString, parseMcpScopes } from "../src/mcp/mcp-scopes.js";
-import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
+import { oidcRecordLookupKey, PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import { matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "../src/mcp/mcp-request-headers.js";
 
 test("MCP request headers match the JSON-RPC method, protocol version and named capability", () => {
@@ -185,6 +185,28 @@ test("OAuth provider publishes path-aware authorization-server metadata and acce
   assert.deepEqual(registeredClient?.response_types, ["code"]);
 });
 
+test("write scopes appear in fresh OAuth consent only when the owner gate and deployment allowlist are active", async (context) => {
+  const previousEnabled = process.env.MCP_EXTERNAL_WRITES_ENABLED;
+  const previousCapabilities = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true";
+  process.env.MCP_WRITE_CAPABILITIES = "create_product_draft,adjust_variant_stock,correct_order_customer_association,initiate_refund";
+  context.after(() => {
+    if (previousEnabled === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = previousEnabled;
+    if (previousCapabilities === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = previousCapabilities;
+  });
+  const service = Object.create(McpService.prototype) as McpService;
+  Object.assign(service, { persistence: { writeGateState: async () => ({ enabled: true, generation: 2 }) } });
+  const scopes = await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes();
+  assert.ok(scopes.includes("catalogue:write"));
+  assert.ok(scopes.includes("inventory:adjust"));
+  assert.ok(scopes.includes("actions:delegate"));
+  assert.equal(scopes.includes("customers:correct"), true);
+  assert.equal(scopes.includes("refunds:initiate"), false);
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "false";
+  assert.equal((await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes()).includes("catalogue:write"), false);
+  assert.equal((await (service as unknown as { currentConsentScopes(): Promise<string[]> }).currentConsentScopes()).includes("actions:delegate"), false);
+});
+
 test("owner consent stores only selected read scopes and preserves the OAuth resume handoff", async () => {
   const futureExpiry = Math.floor(Date.now() / 1000) + 300;
   const savedGrants: unknown[] = [];
@@ -225,6 +247,7 @@ test("owner consent stores only selected read scopes and preserves the OAuth res
     },
     persistence: {
       ownerAccessEnabled: async () => true,
+      writeGateState: async () => ({ enabled: false, generation: 1 }),
       registeredRedirects: async () => ({ redirect_uris: [interaction.params.redirect_uri], revoked_at: null }),
       clientForConsent: async () => ({ client_name: "Test agent", revoked_at: null }),
       activeClientRecord: async () => "00000000-0000-4000-8000-000000000001",
@@ -328,6 +351,7 @@ test("MCP transport passes bounded JSON to the SDK after the live grant checks w
     requestBuckets: new Map(),
     persistence: {
       hasDatabase: () => true,
+      writeGateState: async () => ({ enabled: false, generation: 1 }),
       authorizeGrant: async () => grant.revoked_at ? undefined : grant,
       markGrantUsed: async () => { markGrantUsedCalls += 1; return true; },
     },
@@ -503,15 +527,163 @@ test("global access and denial persistence roll back when their audit insert fai
     };
     const persistence = new McpPersistenceService({ connect: async () => connection } as unknown as Pool);
     if (operation === "access") {
-      await assert.rejects(persistence.setOwnerAccess(true, 1), /injected audit failure/);
+      await assert.rejects(persistence.setOwnerAccess(false, 1), /injected audit failure/);
     } else {
       await assert.rejects(persistence.saveDeniedInteraction("interaction-uid", { jti: "interaction-uid", kind: "Interaction" }, 60), /injected audit failure/);
     }
     assert.equal(statements[0], "begin");
     assert.ok(statements.some((statement) => statement.startsWith(operation === "access" ? "update mcp_owner_settings" : "insert into mcp_oauth_records")));
+    if (operation === "access") assert.ok(statements.some((statement) => statement === "select * from"));
     assert.ok(statements.some((statement) => statement.startsWith("insert into mcp_audit_events")));
     assert.equal(statements.at(-1), "rollback");
   }
+});
+
+test("disabling the owner write gate invalidates unexecuted actions and rolls back on audit failure", async () => {
+  const statements: string[] = [];
+  const connection = {
+    query: async (sql: string) => {
+      statements.push(sql.trim().split(/\s+/).slice(0, 4).join(" "));
+      if (sql.includes("update mcp_owner_settings")) return { rowCount: 1, rows: [{ write_generation: 2 }] };
+      if (sql.includes("select * from mcp_actions")) return { rowCount: 1, rows: [{ id: "action-id", integration_id: "integration-id", oauth_client_id: "oauth-client", capability: "create_product_draft" }] };
+      if (sql.includes("insert into mcp_audit_events")) throw new Error("injected audit failure");
+      return { rowCount: 1, rows: [] };
+    },
+    release: () => undefined,
+  };
+  const persistence = new McpPersistenceService({ connect: async () => connection } as unknown as Pool);
+  await assert.rejects(persistence.setOwnerWriteGate(false, 1), /injected audit failure/);
+  assert.equal(statements[0], "begin");
+  assert.ok(statements.some((statement) => statement.startsWith("update mcp_owner_settings set writes_enabled")));
+  assert.ok(statements.some((statement) => statement === "select * from mcp_actions"));
+  assert.ok(statements.some((statement) => statement.startsWith("update mcp_actions set status='revoked'")));
+  assert.equal(statements.at(-1), "rollback");
+});
+
+test("expired action cleanup retains idempotency identities while purging normalized arguments", async () => {
+  const statements: string[] = [];
+  const connection = {
+    query: async (sql: string) => { statements.push(sql); return { rowCount: 1, rows: [] }; },
+    release: () => undefined,
+  };
+  const persistence = new McpPersistenceService({ connect: async () => connection } as unknown as Pool);
+  await persistence.cleanupExpiredActions();
+  assert.equal(statements[0], "begin");
+  assert.match(statements[1] ?? "", /status='expired'.*normalized_arguments=null/s);
+  assert.match(statements[1] ?? "", /insert into mcp_action_events/);
+  assert.match(statements[2] ?? "", /normalized_arguments=null/);
+  assert.match(statements[2] ?? "", /interval '90 days'/);
+  assert.equal(statements.some((statement) => /delete\s+from\s+mcp_actions/i.test(statement)), false);
+  assert.equal(statements.at(-1), "commit");
+});
+
+test("action proposal stores owner, grant and write-gate generations in their matching columns", async () => {
+  const statements: Array<{ sql: string; values: unknown[] }> = [];
+  const action = { id: "123e4567-e89b-12d3-a456-426614174000", status: "pending" };
+  const connection = {
+    query: async (sql: string, values: unknown[] = []) => {
+      statements.push({ sql, values });
+      if (sql.includes("select s.access_enabled")) return { rowCount: 1, rows: [{
+        access_enabled: true, authorization_generation: 2, writes_enabled: true, write_generation: 3,
+        client_id: "https://agent.example.test/client", client_revoked_at: null,
+        grant_version: 1, grant_scopes: ["catalogue:write"], grant_revoked_at: null,
+      }] };
+      if (sql.includes("insert into mcp_actions")) return { rowCount: 1, rows: [action] };
+      return { rowCount: 1, rows: [] };
+    },
+    release: () => undefined,
+  };
+  const persistence = new McpPersistenceService({ connect: async () => connection } as unknown as Pool);
+  const proposal = {
+    ownerAdminId: 1, integrationId: "123e4567-e89b-12d3-a456-426614174001", oauthClientId: "https://agent.example.test/client",
+    capability: "create_product_draft", schemaVersion: 1, normalizedArguments: { name: "Draft" }, requestDigest: "a".repeat(64),
+    idempotencyKey: "request-key-0123456789", operationTarget: "create_product_draft:new", expectedState: {},
+    requiredScopes: ["catalogue:write"], grantVersion: 1, ownerAccessGeneration: 2, writeGateGeneration: 3,
+    risk: "routine" as const, expiresAt: new Date(Date.now() + 60_000),
+  };
+  const result = await persistence.createActionProposal(proposal);
+  assert.equal(result.replayed, false);
+  const insert = statements.find(({ sql }) => sql.includes("insert into mcp_actions"));
+  assert.ok(insert);
+  assert.match(insert.sql, /grant_version,owner_access_generation,write_gate_generation,risk,status,authorization_basis,expires_at/);
+  assert.deepEqual(insert.values.slice(11, 15), [1, 2, 3, "routine"]);
+  assert.equal(statements.at(-1)?.sql, "commit");
+});
+
+test("execution locks and rechecks owner and write generations before claiming the action", async () => {
+  const statements: string[] = [];
+  let writeEnabled = true;
+  let accessTokenExists = true;
+  const action = {
+    id: "123e4567-e89b-12d3-a456-426614174000", owner_admin_id: 1,
+    integration_id: "123e4567-e89b-12d3-a456-426614174001", oauth_client_id: "https://agent.example.test/client",
+    capability: "create_product_draft", schema_version: 1, normalized_arguments: { name: "Draft" }, request_digest: "a".repeat(64),
+    idempotency_key: "request-key-0123456789", operation_target: "create_product_draft:new", expected_state: {},
+    required_scopes: ["catalogue:write"], grant_version: 1, owner_access_generation: 2, write_gate_generation: 3,
+    risk: "routine", status: "pending", approval_owner_admin_id: null, approved_at: null, verification_evidence: null,
+    expires_at: new Date(Date.now() + 60_000), execution_started_at: null, execution_finished_at: null, outcome: null,
+    safe_result: null, safe_failure_code: null, provider_intent_reference: null, audit_correlation_id: "123e4567-e89b-12d3-a456-426614174002",
+    created_at: new Date(), updated_at: new Date(),
+  };
+  const transaction = { kind: "postgres", handle: { query: async (sql: string) => {
+    statements.push(sql);
+    if (sql.includes("select s.access_enabled")) return { rows: [{
+      access_enabled: true, authorization_generation: 2, writes_enabled: writeEnabled, write_generation: 3,
+      client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
+      grant_scopes: ["catalogue:write"], grant_revoked_at: null, provider_grant_id: "provider-grant", owner_admin_id: 1,
+    }], rowCount: 1 };
+    if (sql.includes("model='Grant'")) return { rows: [{
+      payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true,
+    }], rowCount: 1 };
+    if (sql.includes("model='AccessToken'") && sql.includes("select payload")) return { rows: accessTokenExists ? [{ payload: { clientId: action.oauth_client_id, grantId: "provider-grant", scope: "catalogue:write", aud: "https://api.example.test/mcp" } }] : [], rowCount: accessTokenExists ? 1 : 0 };
+    if (sql.includes("model='AccessToken'")) return { rows: accessTokenExists ? [{ valid: true }] : [], rowCount: accessTokenExists ? 1 : 0 };
+    if (sql.includes("select expires_at>clock_timestamp()")) return { rows: [{ valid: true }], rowCount: 1 };
+    if (sql.includes("select * from mcp_actions")) return { rows: [action], rowCount: 1 };
+    if (sql.includes("update mcp_actions set status='executing'")) return { rows: [{ ...action, status: "executing" }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  } } };
+  const persistence = new McpPersistenceService({} as Pool);
+  const identity = { actionId: action.id, integrationId: action.integration_id, oauthClientId: action.oauth_client_id, scopes: ["catalogue:write"], accessTokenRecordId: "a".repeat(64), providerGrantId: "provider-grant", providerGrantRecordId: oidcRecordLookupKey("provider-grant"), resourceAudience: "https://api.example.test/mcp" };
+  const executing = await persistence.beginActionExecution(transaction as never, identity);
+  assert.equal(executing.status, "executing");
+  assert.match(statements[0]!, /pg_advisory_xact_lock/);
+  assert.match(statements[1]!, /s\.write_generation/);
+  assert.match(statements[2]!, /model='Grant'.*for update/s);
+  assert.ok(statements.indexOf(statements.find((sql) => sql.includes("model='AccessToken'") && sql.includes("select payload"))!) < statements.findIndex((sql) => sql.includes("select * from mcp_actions")));
+
+  writeEnabled = false;
+  const deniedStatements: string[] = [];
+  transaction.handle.query = async (sql: string) => {
+    deniedStatements.push(sql);
+    if (sql.includes("select s.access_enabled")) return { rows: [{
+      access_enabled: true, authorization_generation: 2, writes_enabled: false, write_generation: 3,
+      client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
+      grant_scopes: ["catalogue:write"], grant_revoked_at: null, owner_admin_id: 1,
+    }], rowCount: 1 };
+    return { rows: [], rowCount: 1 };
+  };
+  await assert.rejects(persistence.beginActionExecution(transaction as never, identity));
+  assert.equal(deniedStatements.some((sql) => sql.includes("select * from mcp_actions")), false);
+
+  writeEnabled = true;
+  accessTokenExists = false;
+  const revokedStatements: string[] = [];
+  transaction.handle.query = async (sql: string) => {
+    revokedStatements.push(sql);
+    if (sql.includes("select s.access_enabled")) return { rows: [{
+      access_enabled: true, authorization_generation: 2, writes_enabled: true, write_generation: 3,
+      client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
+      grant_scopes: ["catalogue:write"], grant_revoked_at: null, owner_admin_id: 1, provider_grant_id: "provider-grant",
+    }], rowCount: 1 };
+    if (sql.includes("model='Grant'")) return { rows: [{
+      payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true,
+    }], rowCount: 1 };
+    if (sql.includes("from mcp_oauth_records")) return { rows: [], rowCount: 0 };
+    return { rows: [], rowCount: 1 };
+  };
+  await assert.rejects(persistence.beginActionExecution(transaction as never, identity), (error: unknown) =>
+    error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_ACCESS_TOKEN_INVALID");
+  assert.equal(revokedStatements.some((sql) => sql.includes("select * from mcp_actions")), false);
 });
 
 test("consent approval compensation uses the existing client lock", async () => {
@@ -535,6 +707,7 @@ test("consent approval compensation uses the existing client lock", async () => 
   let compensationCalls = 0;
   const persistence = {
     ownerAccessEnabled: async () => true,
+    writeGateState: async () => ({ enabled: false, generation: 1 }),
     registeredRedirects: async () => ({ redirect_uris: [interaction.params.redirect_uri], revoked_at: null }),
     clientForConsent: async () => ({ client_name: "Test agent", revoked_at: null }),
     activeClientRecord: async () => "00000000-0000-4000-8000-000000000001",

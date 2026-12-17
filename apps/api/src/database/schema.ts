@@ -849,9 +849,12 @@ export const storeSettings = pgTable(
 export const mcpOwnerSettings = pgTable("mcp_owner_settings", {
   id: smallint("id").primaryKey().default(1),
   accessEnabled: boolean("access_enabled").notNull().default(false),
+  authorizationGeneration: integer("authorization_generation").notNull().default(1),
+  writesEnabled: boolean("writes_enabled").notNull().default(false),
+  writeGeneration: integer("write_generation").notNull().default(1),
   updatedAt: updatedAt(),
   updatedBy: smallint("updated_by").references(() => adminUsers.id, { onDelete: "restrict" }),
-}, (table) => [check("mcp_owner_settings_singleton_id", sql`${table.id} = 1`)]);
+}, (table) => [check("mcp_owner_settings_singleton_id", sql`${table.id} = 1`), check("mcp_owner_settings_authorization_generation_positive", sql`${table.authorizationGeneration} > 0`), check("mcp_owner_settings_write_generation_positive", sql`${table.writeGeneration} > 0`)]);
 
 export const mcpClients = pgTable("mcp_clients", {
   id: id(),
@@ -897,6 +900,74 @@ export const mcpOauthRecords = pgTable("mcp_oauth_records", {
   index("mcp_oauth_records_grant_idx").on(table.grantId).where(sql`${table.grantId} is not null`),
 ]);
 
+export const mcpActions = pgTable("mcp_actions", {
+  id: id(),
+  ownerAdminId: smallint("owner_admin_id").notNull().references(() => adminUsers.id, { onDelete: "restrict" }),
+  integrationId: uuid("integration_id").notNull().references(() => mcpClients.id, { onDelete: "restrict" }),
+  oauthClientId: text("oauth_client_id").notNull(),
+  capability: varchar("capability", { length: 80 }).notNull(),
+  schemaVersion: integer("schema_version").notNull().default(1),
+  normalizedArguments: jsonb("normalized_arguments").$type<Record<string, unknown>>(),
+  requestDigest: varchar("request_digest", { length: 64 }).notNull(),
+  idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
+  operationTarget: varchar("operation_target", { length: 240 }).notNull(),
+  expectedState: jsonb("expected_state").$type<Record<string, unknown>>().notNull(),
+  requiredScopes: text("required_scopes").array().notNull(),
+  grantVersion: integer("grant_version").notNull(),
+  ownerAccessGeneration: integer("owner_access_generation").notNull(),
+  writeGateGeneration: integer("write_gate_generation").notNull(),
+  risk: varchar("risk", { length: 16 }).notNull(),
+  status: varchar("status", { length: 16 }).notNull(),
+  authorizationBasis: varchar("authorization_basis", { length: 32 }).notNull().default("owner_verified"),
+  approvalOwnerAdminId: smallint("approval_owner_admin_id").references(() => adminUsers.id, { onDelete: "restrict" }),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  verificationEvidence: jsonb("verification_evidence").$type<Record<string, unknown>>(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  executionStartedAt: timestamp("execution_started_at", { withTimezone: true }),
+  executionFinishedAt: timestamp("execution_finished_at", { withTimezone: true }),
+  outcome: varchar("outcome", { length: 16 }),
+  safeResult: jsonb("safe_result").$type<Record<string, unknown>>(),
+  safeFailureCode: varchar("safe_failure_code", { length: 80 }),
+  providerIntentReference: varchar("provider_intent_reference", { length: 200 }),
+  auditCorrelationId: uuid("audit_correlation_id").notNull().defaultRandom(),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (table) => [
+  uniqueIndex("mcp_actions_idempotency_uq").on(table.ownerAdminId, table.integrationId, table.capability, table.idempotencyKey),
+  index("mcp_actions_owner_status_created_idx").on(table.ownerAdminId, table.status, table.createdAt),
+  index("mcp_actions_integration_created_idx").on(table.integrationId, table.createdAt),
+  check("mcp_actions_schema_version_positive", sql`${table.schemaVersion} > 0`),
+  check("mcp_actions_request_digest_format", sql`${table.requestDigest} ~ '^[0-9a-f]{64}$'`),
+  check("mcp_actions_grant_version_positive", sql`${table.grantVersion} > 0`),
+  check("mcp_actions_owner_access_generation_positive", sql`${table.ownerAccessGeneration} > 0`),
+  check("mcp_actions_write_gate_generation_positive", sql`${table.writeGateGeneration} > 0`),
+  check("mcp_actions_risk_check", sql`${table.risk} in ('routine', 'sensitive', 'high-impact')`),
+  check("mcp_actions_status_check", sql`${table.status} in ('pending', 'approved', 'rejected', 'expired', 'executing', 'committed', 'stale', 'failed', 'uncertain', 'revoked')`),
+  check("mcp_actions_authorization_basis_check", sql`${table.authorizationBasis} in ('integration_scope', 'integration_delegated', 'owner_verified')`),
+  check("mcp_actions_outcome_check", sql`${table.outcome} is null or ${table.outcome} in ('committed', 'failed', 'uncertain')`),
+  check("mcp_actions_scopes_nonempty", sql`cardinality(${table.requiredScopes}) > 0`),
+  check("mcp_actions_argument_retention_state", sql`${table.normalizedArguments} is not null or ${table.status} in ('committed', 'rejected', 'expired', 'stale', 'failed', 'uncertain', 'revoked')`),
+]);
+
+export const mcpActionEvents = pgTable("mcp_action_events", {
+  id: id(),
+  actionId: uuid("action_id").notNull().references(() => mcpActions.id, { onDelete: "restrict" }),
+  actorType: varchar("actor_type", { length: 16 }).notNull(),
+  ownerAdminId: smallint("owner_admin_id").references(() => adminUsers.id, { onDelete: "restrict" }),
+  integrationId: uuid("integration_id").references(() => mcpClients.id, { onDelete: "restrict" }),
+  oauthClientId: text("oauth_client_id"),
+  capability: varchar("capability", { length: 80 }).notNull(),
+  event: varchar("event", { length: 24 }).notNull(),
+  outcome: varchar("outcome", { length: 16 }).notNull(),
+  details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+  occurredAt: createdAt(),
+}, (table) => [
+  check("mcp_action_events_actor_check", sql`${table.actorType} in ('owner', 'integration', 'system')`),
+  check("mcp_action_events_outcome_check", sql`${table.outcome} in ('succeeded', 'denied', 'failed', 'uncertain')`),
+  index("mcp_action_events_action_time_idx").on(table.actionId, table.occurredAt),
+  index("mcp_action_events_recent_idx").on(table.occurredAt),
+]);
+
 export const mcpAuditEvents = pgTable("mcp_audit_events", {
   id: id(),
   clientRecordId: uuid("client_record_id").references(() => mcpClients.id, { onDelete: "set null" }),
@@ -923,6 +994,8 @@ export const schema = {
   emailOutbox,
   guestOrderTokens,
   mcpAuditEvents,
+  mcpActions,
+  mcpActionEvents,
   mcpClients,
   mcpGrants,
   mcpOauthRecords,

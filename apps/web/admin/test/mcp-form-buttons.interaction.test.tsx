@@ -6,7 +6,7 @@ import { dom, testing } from "./interaction-test-setup";
 
 const state = {
   deploymentEnabled: true, endpointConfigured: true, endpoint: "https://api.example.test/mcp", issuer: "https://api.example.test/oauth",
-  ownerAccessEnabled: false, externalWritesEnabled: false, supportedProtocolVersion: "2026-07-28", cimdEnabled: false, dcrEnabled: false,
+  ownerAccessEnabled: false, externalWritesEnabled: false, writeGateEnabled: false, writeDeploymentConfigured: true, supportedProtocolVersion: "2026-07-28", cimdEnabled: false, dcrEnabled: false,
 };
 
 function installCsrfCookie(): () => void {
@@ -23,15 +23,15 @@ test("MCP management access and client registration buttons submit their forms",
     const path = String(input);
     const method = String(init?.method ?? "GET");
     requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
-    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") && method === "GET" ? { data: [] } : path.endsWith("/activity") ? { data: [] } : { data: {} };
+    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") && method === "GET" ? { data: [] } : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   const view = testing.render(<McpManagementPage />);
   try {
     const access = await view.findByRole("button", { name: "Enable access" });
     assert.equal(access.getAttribute("type"), "submit");
-    testing.fireEvent.change(view.getByLabelText(/Confirm owner password/), { target: { value: "owner-password" } });
-    testing.fireEvent.change(view.getByLabelText(/Authenticator code/), { target: { value: "123456" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-password")!, { target: { value: "owner-password" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-code")!, { target: { value: "123456" } });
     await testing.act(async () => { testing.fireEvent.submit(access.closest("form")!); });
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/access") && request.method === "PATCH")));
 
@@ -42,6 +42,13 @@ test("MCP management access and client registration buttons submit their forms",
     assert.equal(register.getAttribute("type"), "submit");
     await testing.act(async () => { testing.fireEvent.submit(register.closest("form")!); });
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations") && request.method === "POST")));
+
+    testing.fireEvent.change(view.container.querySelector("#mcp-write-password")!, { target: { value: "fresh-owner-password" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-write-code")!, { target: { value: "654321" } });
+    const writes = view.getByRole("button", { name: "Enable business writes" });
+    assert.equal(writes.getAttribute("type"), "submit");
+    await testing.act(async () => { testing.fireEvent.submit(writes.closest("form")!); });
+    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/writes") && request.method === "PATCH" && request.body?.includes('"enabled":true'))));
   } finally {
     view.unmount();
     globalThis.fetch = originalFetch;
@@ -85,4 +92,44 @@ test("MCP consent approve submits and deny remains a non-submitting action", asy
     globalThis.fetch = originalFetch;
     restoreCookie();
   }
+});
+
+test("MCP management approval summary shows exact proposed public setting values", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  const businessAction = {
+    id: "123e4567-e89b-12d3-a456-426614174000", capability: "update_business_settings", status: "pending", risk: "sensitive",
+    integrationName: "Test integration", oauthClientId: "https://agent.example.test/mcp", target: "business-settings",
+    requiredScopes: ["settings:write"], createdAt: "2026-12-17T10:00:00.000Z", expiresAt: "2026-12-17T10:15:00.000Z",
+    arguments: { businessName: "Auray", supportEmail: "help@example.test", supportPhone: null, businessAddress: "18 Market Road", whatsappUrl: null, lowStockThreshold: 8 },
+    expectedState: { expectedVersion: 3 },
+  };
+  const privateAction = { ...businessAction, id: "123e4567-e89b-12d3-a456-426614174001", capability: "update_product_content", arguments: { supportEmail: "private@example.test" } };
+  let decisionSubmitted = false;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/decision") && init?.method === "POST") {
+      decisionSubmitted = true;
+      return new Response(JSON.stringify({ data: { id: businessAction.id, status: "expired" } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (decisionSubmitted && path.endsWith("/state")) throw new Error("refresh unavailable");
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/actions/activity") ? { data: [] }
+        : path.endsWith("/actions") ? { data: [businessAction, privateAction] }
+          : path.endsWith("/integrations") || path.endsWith("/activity") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await view.findByText("help@example.test");
+    assert.ok(view.getByText("18 Market Road"));
+    assert.equal(view.getAllByText("Clears existing value").length, 2);
+    assert.equal(view.queryByText("private@example.test"), null);
+    assert.ok(view.getByText("Hidden for privacy"));
+    testing.fireEvent.change(view.container.querySelector(`#mcp-action-password-${businessAction.id}`)!, { target: { value: "owner-password" } });
+    testing.fireEvent.change(view.container.querySelector(`#mcp-action-code-${businessAction.id}`)!, { target: { value: "123456" } });
+    testing.fireEvent.click(view.container.querySelector(`article button`)!);
+    await view.findByText("The action expired before the decision was recorded.");
+    assert.equal(view.container.querySelector(`#mcp-action-password-${businessAction.id}`), null, "the obsolete pending action remains removed after refresh failure");
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
 });

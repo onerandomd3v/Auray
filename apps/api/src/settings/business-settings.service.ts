@@ -9,7 +9,7 @@ import { isEmail } from "class-validator";
 import { sql } from "drizzle-orm";
 import { DATABASE, type Database } from "../database/database.module.js";
 import type { AdminCredential } from "../admin-auth/admin-auth.service.js";
-import { assertMcpWriteScopes, runMcpWriteTransactionHook, type McpWriteActor } from "../mcp/mcp-write-capabilities.js";
+import { assertMcpWriteScopes, runMcpWriteTransactionEntryHook, runMcpWriteTransactionHook, type McpWriteActor } from "../mcp/mcp-write-capabilities.js";
 import { DEFAULT_LOW_STOCK_THRESHOLD, MAX_LOW_STOCK_THRESHOLD, MIN_LOW_STOCK_THRESHOLD } from "./low-stock-threshold.js";
 
 const BUSINESS_SETTINGS_ADVISORY_LOCK = 432432;
@@ -140,6 +140,7 @@ export class BusinessSettingsService {
     if (integrationActor && (!integrationActor.integrationId || !integrationActor.clientId || !integrationActor.requestId)) throw new ConflictException({ code: "MCP_ACTOR_INVALID" });
     const actorAdminId = integrationActor ? null : (actor as AdminCredential).adminId;
     return this.db().transaction(async (tx) => {
+      await runMcpWriteTransactionEntryHook(integrationActor ?? undefined, { kind: "drizzle", handle: tx });
       await tx.execute(sql`select pg_advisory_xact_lock(${BUSINESS_SETTINGS_ADVISORY_LOCK})`);
       const current = (await this.queryRows(tx, sql`
         select business_name as "businessName", support_email as "supportEmail", support_phone as "supportPhone",
@@ -178,8 +179,9 @@ export class BusinessSettingsService {
         insert into audit_events(actor_admin_id,action,entity_type,entity_id,details)
         values(${actorAdminId},${action},'business_settings','1',${JSON.stringify({ version: Number(saved.version), changedFields, ...(integrationActor ? { actorType: integrationActor.kind, integrationId: integrationActor.integrationId, clientId: integrationActor.clientId, requestId: integrationActor.requestId, tool: "update_business_settings", ...(integrationActor.operationIdentity ? { operationIdentity: integrationActor.operationIdentity } : {}) } : {}) })}::jsonb)
       `);
-      await runMcpWriteTransactionHook(integrationActor ?? undefined, { kind: "drizzle", handle: tx });
-      return mapRecord(saved);
+      const result = mapRecord(saved);
+      await runMcpWriteTransactionHook(integrationActor ?? undefined, { kind: "drizzle", handle: tx }, result);
+      return result;
     });
   }
 }
