@@ -1,4 +1,4 @@
-# COD-484 operations analytics integration reference
+# Operations analytics query reference
 
 `OperationsAnalyticsService` is registered in the shared `AnalyticsModule` and composed by `AnalyticsService`. These methods provide current operational and recent-order data; they do not apply a reporting period.
 

@@ -50,7 +50,7 @@ test("rejects invalid values before sending a write", async () => {
   assert.match(validateBusinessSettings({ businessName: "Auray", supportEmail: "bad", supportPhone: "", whatsappUrl: "", businessAddress: "", lowStockThreshold: "5" }), /valid support email/);
 });
 
-test("validates Unicode lengths, E.164 contacts, and the COD-432 WhatsApp URL forms", () => {
+test("validates Unicode lengths, E.164 contacts, and WhatsApp URL forms", () => {
   const values = { businessName: "🌸".repeat(200), supportEmail: "support+owner@example.test", supportPhone: "+12345678", whatsappUrl: "https://wa.me/2348012345678", businessAddress: "🏠".repeat(500), lowStockThreshold: "5" };
   assert.equal(validateBusinessSettings(values), "");
   assert.match(validateBusinessSettings({ ...values, businessName: `${values.businessName}🌸` }), /supported length/);

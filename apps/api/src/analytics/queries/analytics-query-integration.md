@@ -1,12 +1,12 @@
-# COD-485 analytics integration reference
+# Analytics query integration reference
 
-The COD-485 query components, `CustomerAnalyticsService` and `ProductAnalyticsService`, are integrated into the shared `AnalyticsModule`. This note records the composition boundary and the data passed between those services and the central analytics service. Customer identity/cohort logic and historical product ranking logic stay in their query services; the controller and dashboard do not duplicate them.
+The customer and product query components, `CustomerAnalyticsService` and `ProductAnalyticsService`, are integrated into the shared `AnalyticsModule`. This document describes the composition boundary and data passed to the central analytics service. Customer identity/cohort logic and product ranking logic stay in their query services; the controller and dashboard do not duplicate them.
 
 ## Shared query executor and overview snapshot
 
-`AnalyticsQueryable` is exported from `operations-analytics.service.ts` and is structurally compatible with `CustomerAnalyticsQueryable` and `ProductAnalyticsQueryable` from COD-485. The central overview opens one PostgreSQL `repeatable read read only` transaction and passes the same `PoolClient` to financial, operational, and customer current/comparison reads. Commit after all three complete. Customer gate unavailability is a returned result and must not reject or roll back financial or operations data.
+`AnalyticsQueryable` is exported from `operations-analytics.service.ts` and is structurally compatible with the customer and product query executors. The central overview opens one PostgreSQL `repeatable read read only` transaction and passes the same `PoolClient` to financial, operational, and customer current/comparison reads. Commit after all three complete. Customer gate unavailability is a returned result and must not reject or roll back financial or operations data.
 
-COD-483 periods use `Date` bounds, while COD-485 `CustomerAnalyticsPeriod` and `ProductAnalyticsPeriod` use ISO strings. Before calling the customer overview service, pass:
+The shared period parser returns `Date` bounds, while customer and product query services accept ISO strings. Before calling the customer overview service, pass:
 
 ```ts
 {
@@ -31,7 +31,7 @@ COD-483 periods use `Date` bounds, while COD-485 `CustomerAnalyticsPeriod` and `
 
 ## Semantics to preserve
 
-Both query components consume COD-482 `financialFactsSql`; neither may copy financial eligibility predicates. Customer cohorts use linked customer IDs only, complete eligible purchase history, and a separate count for unlinked eligible paid orders. The read gate must not block financial or product analytics. Product rankings use eligible historical order-item snapshots, stable IDs and deterministic sorting; they remain gross, do not allocate refunds to items, and do not substitute current catalogue values for snapshots.
+Both query components consume `financialFactsSql`; neither may copy financial eligibility predicates. Customer cohorts use linked customer IDs only, complete eligible purchase history, and a separate count for unlinked eligible paid orders. The read gate must not block financial or product analytics. Product rankings use eligible historical order-item snapshots, stable IDs and deterministic sorting; they remain gross, do not allocate refunds to items, and do not substitute current catalogue values for snapshots.
 
 ## Integrated contract status
 
@@ -39,4 +39,4 @@ The services are registered in the existing `AnalyticsModule`. `AnalyticsService
 
 Trends call `reportingBuckets` once and provide those same ordered, partial-edge ISO bounds to customer and financial trend queries. The products response is `{ data: { asOf, period, comparison, sort, data } }`, uses the shared period parser, and accepts only `sort=revenue|units` and `limit=1..10`. The API and Admin BFF both authorize through the existing owner-session path, allow only fixed endpoint-specific parameters, and apply no-store/referrer privacy headers. The fixed Admin handler is `/api/admin/analytics/products`.
 
-Focused service composition tests and the isolated PostgreSQL API suite cover these seams. This document remains the COD-483/COD-485 boundary record; the query services own all customer identity, gate, product ranking, and financial eligibility semantics. No new migrations, indexes, environment variables, or infrastructure are introduced.
+Focused service composition tests and the isolated PostgreSQL API suite cover these seams. The query services own customer identity, gate, product ranking, and financial eligibility semantics. No new migrations, indexes, environment variables, or infrastructure are introduced.

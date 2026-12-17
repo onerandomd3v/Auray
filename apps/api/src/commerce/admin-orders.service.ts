@@ -6,7 +6,7 @@ import type { Pool } from "pg";
 
 const orderStates = new Set(["pending", "confirmed", "completed", "on_hold", "cancelled"]);
 const paymentStates = new Set(["pending", "paid", "partially_refunded", "refund_pending", "refunded", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
-// Kept as an alias for the fulfilment queue added in the parallel COD-472/473 PR.
+// Kept as an alias for callers that still use the payment-state subquery name.
 const paymentStateSubquery = adminOrderPaymentStateSql;
 export const fulfilmentQueueStates = ["unfulfilled", "processing", "dispatched", "delivered", "returned"] as const;
 const referencePattern = /^[A-Za-z0-9-]{1,40}$/;

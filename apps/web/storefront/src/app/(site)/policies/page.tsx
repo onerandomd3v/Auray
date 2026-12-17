@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 // Rendered per request (see the (site) layout); the API client caches the policy for 60 seconds, so a new
 // publication shows within a minute without a deploy.
 
-/** Public Business Policies (COD-431): always the active published version from the API, never a draft. */
+/** Show the active published policy from the API; drafts are never public. */
 export default async function PoliciesPage() {
   const load = await loadCurrentPolicy(api());
   return (

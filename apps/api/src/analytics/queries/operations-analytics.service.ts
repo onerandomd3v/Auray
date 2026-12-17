@@ -45,7 +45,7 @@ type RecentOrderRow = {
 };
 
 /**
- * Query/service seam for COD-483's analytics composition. Both methods return
+ * Query/service seam for analytics composition. Both methods return
  * ready-to-embed response data with shared asOf metadata and do not accept a
  * reporting period: these are current operational snapshots.
  */

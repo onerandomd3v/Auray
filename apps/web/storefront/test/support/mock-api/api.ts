@@ -391,7 +391,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
 
     async getStoreInfo(): Promise<StoreInfo> {
       await wait();
-      // Synthetic, clearly-fake values until the owner publishes real details through COD-432.
+      // Synthetic values keep test pages useful before an owner configures store details.
       return {
         storeName: "Auray",
         supportEmail: "support@example.invalid",
