@@ -6,7 +6,7 @@ import { dom, testing } from "./interaction-test-setup";
 
 const state = {
   deploymentEnabled: true, endpointConfigured: true, endpoint: "https://api.example.test/mcp", issuer: "https://api.example.test/oauth",
-  ownerAccessEnabled: false, externalWritesEnabled: false, supportedProtocolVersion: "2026-07-28", cimdEnabled: false, dcrEnabled: false,
+  ownerAccessEnabled: false, externalWritesEnabled: false, writeGateEnabled: false, writeDeploymentConfigured: true, supportedProtocolVersion: "2026-07-28", cimdEnabled: false, dcrEnabled: false,
 };
 
 function installCsrfCookie(): () => void {
@@ -23,15 +23,15 @@ test("MCP management access and client registration buttons submit their forms",
     const path = String(input);
     const method = String(init?.method ?? "GET");
     requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
-    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") && method === "GET" ? { data: [] } : path.endsWith("/activity") ? { data: [] } : { data: {} };
+    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") && method === "GET" ? { data: [] } : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   const view = testing.render(<McpManagementPage />);
   try {
     const access = await view.findByRole("button", { name: "Enable access" });
     assert.equal(access.getAttribute("type"), "submit");
-    testing.fireEvent.change(view.getByLabelText(/Confirm owner password/), { target: { value: "owner-password" } });
-    testing.fireEvent.change(view.getByLabelText(/Authenticator code/), { target: { value: "123456" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-password")!, { target: { value: "owner-password" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-code")!, { target: { value: "123456" } });
     await testing.act(async () => { testing.fireEvent.submit(access.closest("form")!); });
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/access") && request.method === "PATCH")));
 
@@ -42,6 +42,13 @@ test("MCP management access and client registration buttons submit their forms",
     assert.equal(register.getAttribute("type"), "submit");
     await testing.act(async () => { testing.fireEvent.submit(register.closest("form")!); });
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations") && request.method === "POST")));
+
+    testing.fireEvent.change(view.container.querySelector("#mcp-write-password")!, { target: { value: "fresh-owner-password" } });
+    testing.fireEvent.change(view.container.querySelector("#mcp-write-code")!, { target: { value: "654321" } });
+    const writes = view.getByRole("button", { name: "Enable business writes" });
+    assert.equal(writes.getAttribute("type"), "submit");
+    await testing.act(async () => { testing.fireEvent.submit(writes.closest("form")!); });
+    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/writes") && request.method === "PATCH" && request.body?.includes('"enabled":true'))));
   } finally {
     view.unmount();
     globalThis.fetch = originalFetch;

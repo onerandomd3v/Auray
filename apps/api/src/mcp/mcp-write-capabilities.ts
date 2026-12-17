@@ -71,8 +71,14 @@ export type McpWriteActor = Readonly<{
   requestId: string;
   scopes: readonly McpScope[];
   operationIdentity?: string;
-  /** Internal-only callback invoked inside the domain transaction after its mutation and audit write. */
-  transactionHook?: (transaction: McpWriteTransaction) => Promise<void>;
+  /** Approval metadata loaded from the persisted action, never from tool input. */
+  trustedOwnerApproval?: McpTrustedOwnerApprovalEvidence;
+  /** Internal-only callback invoked after the domain mutation with its actual saved result, before commit. */
+  transactionHook?: (transaction: McpWriteTransaction, committedResult?: unknown) => Promise<void>;
+  /** Internal-only authorization/action lock callback invoked at transaction entry, before domain locks and effects. */
+  transactionEntryHook?: (transaction: McpWriteTransaction) => Promise<void>;
+  /** Internal-only projection for values persisted as an action result. */
+  transactionResultProjector?: (committedResult: unknown) => unknown;
 }>;
 
 export type McpWriteTransaction =
@@ -85,6 +91,7 @@ export type McpTrustedOwnerApprovalEvidence = Readonly<{
   actionId: string;
   ownerAdminId: number;
   approvedAt: string;
+  verifiedAt: string;
   operationIdentity: string;
 }>;
 
@@ -102,8 +109,15 @@ export type McpRefundExecutionContract = Readonly<{
   trustedOwnerApproval: McpTrustedOwnerApprovalEvidence;
 }>;
 
-export async function runMcpWriteTransactionHook(actor: McpWriteActor | undefined, transaction: McpWriteTransaction): Promise<void> {
-  await actor?.transactionHook?.(transaction);
+export async function runMcpWriteTransactionEntryHook(actor: McpWriteActor | undefined, transaction: McpWriteTransaction): Promise<void> {
+  await actor?.transactionEntryHook?.(transaction);
+}
+
+export async function runMcpWriteTransactionHook(actor: McpWriteActor | undefined, transaction: McpWriteTransaction, committedResult?: unknown): Promise<void> {
+  const projected = actor?.transactionResultProjector && committedResult !== undefined
+    ? actor.transactionResultProjector(committedResult)
+    : committedResult;
+  await actor?.transactionHook?.(transaction, projected);
 }
 
 export function parseMcpWriteInput<TCapability extends McpWriteCapability>(capability: TCapability, input: unknown): z.infer<(typeof MCP_WRITE_SCHEMAS)[TCapability]> {
@@ -117,5 +131,13 @@ export function assertMcpWriteScopes(actor: McpWriteActor, capability: McpWriteC
 
 export function mcpWriteOperationIdentity(capability: McpWriteCapability, input: unknown): string {
   const normalized = parseMcpWriteInput(capability, input);
-  return createHash("sha256").update(JSON.stringify({ version: 1, capability, input: normalized })).digest("hex");
+  return createHash("sha256").update(canonicalJson({ version: 1, capability, input: normalized })).digest("hex");
+}
+
+/** Canonical JSON for normalized, strict-schema arguments. Arrays preserve order and object keys are sorted recursively. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
 }

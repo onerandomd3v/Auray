@@ -111,14 +111,19 @@ test("product publication is atomic with required ready image evidence and expec
 
   const withImage = productStatusService(3, true);
   let hookTransaction: unknown;
+  let committedResult: unknown;
+  const hookPhases: string[] = [];
   const saved = await withImage.service.adminProductStatus("00000000-0000-4000-8000-000000000001", "published", 3, "draft", {
     ...mcpActor,
-    transactionHook: async (transaction) => { hookTransaction = transaction; },
+    transactionEntryHook: async () => { hookPhases.push("entry"); },
+    transactionHook: async (transaction, result) => { hookTransaction = transaction; committedResult = result; hookPhases.push("result"); },
   });
   assert.equal(saved.status, "published");
   assert.equal(saved.revision, 4);
   assert.equal((hookTransaction as { kind?: string; handle?: unknown }).kind, "drizzle");
   assert.equal((hookTransaction as { handle?: unknown }).handle, withImage.transaction, "the future shared coordinator receives the same transaction used by the domain mutation");
+  assert.deepEqual(hookPhases, ["entry", "result"]);
+  assert.deepEqual(committedResult, saved, "the transaction result hook receives the actual saved row before commit");
   assert.equal(withImage.statements.some((statement) => statement.startsWith("update products set status")), true);
 });
 

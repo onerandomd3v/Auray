@@ -344,15 +344,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const inventoryThresholdMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0029_inventory_low_stock_threshold.sql", import.meta.url))).digest("hex");
   const mcpFoundationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0030_mcp_foundation.sql", import.meta.url))).digest("hex");
   const mcpWriteRevisionsMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0031_mcp_write_revisions.sql", import.meta.url))).digest("hex");
+  const mcpActionExecutionMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0032_mcp_action_execution.sql", import.meta.url))).digest("hex");
+  const mcpActionGenerationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0033_mcp_action_gate_generation.sql", import.meta.url))).digest("hex");
+  const mcpWriteGateMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0034_mcp_write_gate.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
     // Rewind the following MCP migrations too, so Drizzle can replay 0029 through
-    // 0031 in order instead of treating a later migration as already current.
-    await businessSettingsMigrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
-    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash]]);
+    // 0034 in order instead of treating a later migration as already current.
+    await businessSettingsMigrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+    await businessSettingsMigrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[inventoryThresholdMigrationHash, mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash]]);
     await businessSettingsMigrationClient.query("commit");
   } catch (error) {
     await businessSettingsMigrationClient.query("rollback");
@@ -423,8 +426,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       try {
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
-        await migrationClient.query("drop table if exists mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
-        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [mcpFoundationMigrationHash]);
+        await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
+        await migrationClient.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [[mcpFoundationMigrationHash, mcpActionExecutionMigrationHash, mcpActionGenerationMigrationHash, mcpWriteGateMigrationHash]]);
         await migrationClient.query("alter table orders drop constraint if exists orders_customer_fk, drop column if exists customer_id");
         await migrationClient.query("drop table if exists customers");
         await migrationClient.query("delete from drizzle.__drizzle_migrations where hash=$1", [customerRecordsMigrationHash]);
@@ -573,6 +576,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
     let tokenEndpoint = "";
     try {
+      await pool.query("insert into admin_users(id,email,password_hash,mfa_state) values(1,$1,'isolated-mcp-test','active') on conflict(id) do nothing", [`mcp-owner-${randomUUID()}@example.test`]);
       await persistence.setOwnerAccess(true, 1);
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='access.enabled' and details->>'ownerId'='1'")).rows[0]!.count) > 0, true,
         "global access state and its audit record are committed together");
@@ -1194,7 +1198,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 41, "expected all commerce, customer, admin-auth, media-recovery and MCP foundation tables in public schema");
+  assert.equal(Number(tables[0]?.count), 43, "expected all commerce, customer, admin-auth, media-recovery, MCP foundation and action tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(
@@ -4057,7 +4061,36 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const target = conflicted.rows[0]!.customerId;
         const preEnableCorrection = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: target, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
         assert.equal(preEnableCorrection.customerId, target, "owner corrections remain available for reconciliation while customer reads are disabled");
-        await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: target, targetCustomerId: matchingProfileId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
+        const integrationActor: McpWriteActor = {
+          kind: "mcp-integration", integrationId: randomUUID(), clientId: "https://customer-correction.example.test/mcp",
+          requestId: `test_${randomUUID()}`, scopes: ["customers:correct"], operationIdentity: "b".repeat(64),
+          trustedOwnerApproval: { approvalId: randomUUID(), actionId: randomUUID(), ownerAdminId: adminId,
+            approvedAt: new Date().toISOString(), verifiedAt: new Date().toISOString(), operationIdentity: "b".repeat(64) },
+          transactionEntryHook: async (transaction) => {
+            assert.equal(transaction.kind, "postgres");
+            await transaction.handle.query("select pg_advisory_xact_lock($1,$2)", [119301, 494]);
+          },
+          transactionHook: async (transaction, result) => {
+            assert.equal(transaction.kind, "postgres");
+            await transaction.handle.query(
+              `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details)
+               select null,'mcp.test.action_result','order',id,$2::jsonb from orders where order_reference=$1`,
+              [String(firstCreated.data.orderReference), JSON.stringify(result)],
+            );
+          },
+        };
+        const mcpCorrection = await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: target, targetCustomerId: matchingProfileId, reasonCode: "CUSTOMER_REQUEST", mcpActor: integrationActor });
+        assert.equal(mcpCorrection.customerId, matchingProfileId);
+        const atomicAudit = await pool.query<{ count: string }>(
+          "select count(*)::text as count from audit_events where action='mcp.test.action_result' and entity_id=(select id::text from orders where order_reference=$1)",
+          [String(firstCreated.data.orderReference)],
+        );
+        assert.equal(atomicAudit.rows[0]?.count, "1", "integration action result hook commits with the association mutation");
+        await assert.rejects(customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: matchingProfileId, targetCustomerId: target, reasonCode: "CUSTOMER_REQUEST", mcpActor: {
+          ...integrationActor, transactionHook: async () => { throw new Error("injected action result persistence failure"); },
+        } }), /injected action result persistence failure/);
+        const rolledBackAssociation = await pool.query<{ customerId: string }>("select customer_id as \"customerId\" from orders where order_reference=$1", [String(firstCreated.data.orderReference)]);
+        assert.equal(rolledBackAssociation.rows[0]?.customerId, matchingProfileId, "action result failure rolls back the customer association mutation");
         process.env.CUSTOMERS_READS_ENABLED = "true";
         t.after(() => { if (priorReadsFlag === undefined) delete process.env.CUSTOMERS_READS_ENABLED; else process.env.CUSTOMERS_READS_ENABLED = priorReadsFlag; });
         const list = await customers.list({ page: 1, pageSize: 25, q: sharedEmail });
@@ -4096,8 +4129,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal((await pool.query("select source_order_id from customers where id=$1", [separate.customerId])).rows[0]!.source_order_id, null,
           "a correction-created separate profile has no source-order provenance");
         const correctedOrderId = (await pool.query<{id:string}>("select id from orders where order_reference=$1", [String(firstCreated.data.orderReference)])).rows[0]!.id;
-        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='customer.association_corrected' and entity_id=$1", [correctedOrderId])).rows[0]!.count), 4,
+        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='customer.association_corrected' and entity_id=$1", [correctedOrderId])).rows[0]!.count), 3,
           "association corrections are audited without contact values");
+        assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action='mcp.customer.association_corrected' and entity_id=$1", [correctedOrderId])).rows[0]!.count), 1,
+          "MCP correction audit remains separately attributable");
 
         await customers.correctAssociation({ orderReference: String(firstCreated.data.orderReference), expectedCustomerId: separate.customerId, targetCustomerId: matchingProfileId, reasonCode: "OPERATOR_REVIEW", actorAdminId: adminId });
         const orderlessLookup = await customers.correctionTargets({ page: 1, pageSize: 25, q: sharedEmail, excludeCustomerId: matchingProfileId });

@@ -12,6 +12,7 @@ export type McpIntegrationContext = Readonly<{
   integrationId: string;
   scopes: readonly McpScope[];
   requestId: string;
+  writeEnabled?: boolean;
 }>;
 type InputShape = ZodRawShape;
 type AuditRead = McpReadAudit;

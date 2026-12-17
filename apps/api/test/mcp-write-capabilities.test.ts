@@ -9,6 +9,7 @@ import {
   parseMcpWriteInput,
   type McpWriteActor,
 } from "../src/mcp/mcp-write-capabilities.js";
+import { enabledMcpWriteCapabilities, registerMcpWriteTools } from "../src/mcp/mcp-write-tools.js";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const actor: McpWriteActor = {
@@ -31,6 +32,24 @@ test("all fifteen approved write capabilities have strict schemas and remain ext
   assert.deepEqual(MCP_WRITE_CAPABILITIES.adjust_variant_stock.requiredScopes, ["inventory:adjust", "inventory:read"]);
 });
 
+test("external write discovery requires the owner gate and excludes blocked capabilities", () => {
+  const priorEnabled = process.env.MCP_EXTERNAL_WRITES_ENABLED;
+  const priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true";
+  process.env.MCP_WRITE_CAPABILITIES = Object.keys(MCP_WRITE_CAPABILITIES).join(",");
+  try {
+    assert.equal(enabledMcpWriteCapabilities().includes("initiate_refund"), false);
+    assert.equal(enabledMcpWriteCapabilities().includes("correct_order_customer_association"), true);
+    const names: string[] = [];
+    const server = { registerTool: (name: string) => { names.push(name); } };
+    registerMcpWriteTools(server as never, { ...actor, writeEnabled: false }, {} as never, (() => undefined) as never);
+    assert.deepEqual(names, []);
+  } finally {
+    if (priorEnabled === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorEnabled;
+    if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+  }
+});
+
 test("strict write schemas reject unsupported fields and separate stock from variant metadata", () => {
   assert.throws(() => parseMcpWriteInput("update_variant_details", { id, expectedRevision: 1, patch: { onHand: 7 } }));
   assert.throws(() => parseMcpWriteInput("create_product_draft", { categoryId: id, slug: "linen-top", name: "Linen top", status: "published" }));
@@ -43,6 +62,13 @@ test("operation identity uses normalized arguments and expected state", () => {
   const canonical = { categoryId: id, slug: "linen-top", name: "Linen top" };
   assert.equal(mcpWriteOperationIdentity("create_product_draft", input), mcpWriteOperationIdentity("create_product_draft", canonical));
   assert.notEqual(mcpWriteOperationIdentity("create_product_draft", input), mcpWriteOperationIdentity("create_product_draft", { ...canonical, name: "Cotton top" }));
+});
+
+test("canonical operation identity is independent of object key insertion order", () => {
+  const capability = "create_product_draft";
+  const first = { categoryId: "123e4567-e89b-42d3-a456-426614174000", slug: "shirt", name: "Shirt", description: null };
+  const second = { description: null, name: "Shirt", slug: "shirt", categoryId: "123e4567-e89b-42d3-a456-426614174000" };
+  assert.equal(mcpWriteOperationIdentity(capability, first), mcpWriteOperationIdentity(capability, second));
 });
 
 test("domain scope checks require both permissions for stock adjustment", () => {
@@ -60,7 +86,7 @@ test("internal adapters classify from authoritative state and return minimized c
       return { id, status: "published", revision: 5, description: "private request text" };
     },
   };
-  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never);
+  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never, {} as never);
   const result = await adapters.execute("update_product_content", { id, expectedRevision: 4, patch: { description: "new content" } }, actor);
   assert.equal(result.outcome, "committed");
   assert.equal(result.risk, "sensitive");
@@ -74,7 +100,7 @@ test("routine catalogue copy stays routine and settings writes return only a rev
     adminProductUpdate: async () => ({ id, status: "draft", revision: 3, description: "updated" }),
   };
   const settings = { update: async () => ({ businessName: "Auray", supportEmail: "private@example.test", version: 8 }) };
-  const adapters = new McpWriteAdapters(catalogue as never, {} as never, settings as never);
+  const adapters = new McpWriteAdapters(catalogue as never, {} as never, settings as never, {} as never);
   const routine = await adapters.execute("update_product_content", { id, expectedRevision: 2, patch: { description: "updated" } }, actor);
   assert.equal(routine.risk, "routine");
   const settingResult = await adapters.execute("update_business_settings", {
@@ -91,7 +117,7 @@ test("category and variant risk reflects the current record and requested change
     adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
     adminVariantUpdate: async () => ({ id, productId: id, revision: 2 }),
   };
-  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never);
+  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never, {} as never);
   const categoryName = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { name: "Summer" } }, actor);
   const categoryParent = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { parentId: "00000000-0000-4000-8000-000000000003" } }, actor);
   const categoryActivation = await adapters.execute("update_category", { id, expectedRevision: 1, patch: { isActive: false } }, actor);
@@ -129,7 +155,7 @@ test("all service-backed write adapters use domain services and return safe comm
     recordDeliveryPayment: async () => { calls.push("record_delivery_payment"); return { id, quoteId: id, status: "paid", unchanged: false, notes: "private note" }; },
   };
   const settings = { update: async () => { calls.push("update_business_settings"); return { version: 2, supportEmail: "private@example.test" }; } };
-  const adapters = new McpWriteAdapters(catalogue as never, fulfilment as never, settings as never);
+  const adapters = new McpWriteAdapters(catalogue as never, fulfilment as never, settings as never, {} as never);
   const fullActor = { ...actor, scopes: [...actor.scopes, "fulfilment:write" as const, "delivery:write" as const, "settings:write" as const] };
   const expectedVersion = "2026-01-01T00:00:00.000000Z";
   const inputs: Array<[Parameters<typeof adapters.execute>[0], unknown]> = [
@@ -168,11 +194,23 @@ test("all service-backed write adapters use domain services and return safe comm
   ]);
 });
 
-test("customer correction and refund adapters remain blocked without trusted COD-494 evidence", async () => {
-  const adapters = new McpWriteAdapters({} as never, {} as never, {} as never);
-  const correction = await adapters.execute("correct_order_customer_association", { orderReference: "ARY-1", expectedCustomerId: null, targetCustomerId: id, reasonCode: "CUSTOMER_REQUEST" }, actor);
-  assert.equal(correction.outcome, "blocked");
-  assert.equal(correction.reason, "OWNER_VERIFICATION_REQUIRED");
+test("customer correction executes through its domain service with persisted owner approval evidence", async () => {
+  let correctionInput: unknown;
+  const customerCorrection = { correctAssociation: async (input: unknown) => {
+    correctionInput = input;
+    return { orderReference: "ARY-1", customerId: id };
+  } };
+  const adapters = new McpWriteAdapters({} as never, {} as never, {} as never, customerCorrection as never);
+  const trustedOwnerApproval = { approvalId: id, actionId: id, ownerAdminId: 1, approvedAt: "2026-01-01T00:00:00.000Z", verifiedAt: "2026-01-01T00:00:00.000Z", operationIdentity: "a".repeat(64) };
+  const correction = await adapters.execute("correct_order_customer_association", { orderReference: "ARY-1", expectedCustomerId: null, targetCustomerId: id, reasonCode: "CUSTOMER_REQUEST" }, { ...actor, operationIdentity: trustedOwnerApproval.operationIdentity, trustedOwnerApproval });
+  assert.equal(correction.outcome, "committed");
+  assert.deepEqual(correction.result, { orderReference: "ARY-1", customerId: id });
+  assert.equal((correctionInput as { mcpActor: McpWriteActor }).mcpActor.trustedOwnerApproval?.ownerAdminId, 1);
+  assert.equal((correctionInput as { actorAdminId?: number }).actorAdminId, undefined);
+});
+
+test("refund adapter remains blocked while high-impact policy is unresolved", async () => {
+  const adapters = new McpWriteAdapters({} as never, {} as never, {} as never, {} as never);
   const refund = await adapters.execute("initiate_refund", { paymentAttemptId: id, amountKobo: "100", idempotencyKey: "safe-idempotency-123", reason: "Approved by owner" }, actor);
   assert.equal(refund.outcome, "blocked");
   assert.equal(refund.reason, "SHARED_EXECUTION_SAFEGUARDS_REQUIRED");

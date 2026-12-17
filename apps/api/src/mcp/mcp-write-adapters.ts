@@ -1,6 +1,8 @@
+import { Injectable } from "@nestjs/common";
 import { CatalogueService } from "../catalogue/catalogue.service.js";
 import { FulfilmentService } from "../commerce/fulfilment.service.js";
 import { BusinessSettingsService } from "../settings/business-settings.service.js";
+import { CustomersService } from "../customers/customers.service.js";
 import {
   assertMcpWriteScopes,
   MCP_WRITE_CAPABILITIES,
@@ -20,16 +22,42 @@ export type McpWriteExecutionResult = Readonly<{
   reason?: "OWNER_VERIFICATION_REQUIRED" | "SHARED_EXECUTION_SAFEGUARDS_REQUIRED";
 }>;
 
+const safeResultFields: Readonly<Record<McpWriteCapability, readonly string[]>> = {
+  create_product_draft: ["id", "status", "revision"],
+  update_product_content: ["id", "status", "revision"],
+  set_product_status: ["id", "status", "revision", "unchanged"],
+  create_category: ["id", "revision"],
+  update_category: ["id", "revision"],
+  create_variant: ["id", "productId", "revision", "onHand"],
+  update_variant_details: ["id", "productId", "priceKobo", "isActive", "onHand", "revision"],
+  adjust_variant_stock: ["variantId", "beforeOnHand", "onHand", "reserved", "available", "revision"],
+  transition_fulfilment: ["orderReference", "fulfilmentStatus", "version", "unchanged"],
+  create_delivery_quote: ["id", "orderId", "amountKobo", "currency", "status"],
+  update_delivery_quote_status: ["id", "status"],
+  record_delivery_payment: ["id", "quoteId", "status", "unchanged"],
+  correct_order_customer_association: ["orderReference", "customerId"],
+  initiate_refund: ["id", "amountKobo", "currency", "status"],
+  update_business_settings: ["version"],
+};
+
+export function projectMcpWriteResult(capability: McpWriteCapability, value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+  const source = value as Record<string, unknown>;
+  return Object.fromEntries(safeResultFields[capability].filter((field) => Object.hasOwn(source, field)).map((field) => [field, source[field]]));
+}
+
 /**
  * Internal application-service adapters for isolated tests and the future COD-494
  * coordinator. This provider is intentionally absent from McpModule and its
  * Streamable HTTP tool registry.
  */
+@Injectable()
 export class McpWriteAdapters {
   constructor(
     private readonly catalogue: CatalogueService,
     private readonly fulfilment: FulfilmentService,
     private readonly settings: BusinessSettingsService,
+    private readonly customers: CustomersService,
   ) {}
 
   async execute(capability: McpWriteCapability, rawInput: unknown, actor: McpWriteActor): Promise<McpWriteExecutionResult> {
@@ -37,10 +65,15 @@ export class McpWriteAdapters {
     assertMcpWriteScopes(actor, capability);
     const operationIdentity = mcpWriteOperationIdentity(capability, input);
     const executionActor = { ...actor, operationIdentity };
-    const risk = await this.classify(capability, input);
+    const risk = await this.classifyRisk(capability, input);
 
     if (capability === "correct_order_customer_association") {
-      return { capability, operationIdentity, risk, outcome: "blocked", reason: "OWNER_VERIFICATION_REQUIRED" };
+      const saved = await this.customers.correctAssociation({
+        orderReference: String(input.orderReference), expectedCustomerId: input.expectedCustomerId as string | null,
+        targetCustomerId: input.targetCustomerId as string | undefined, createSeparateProfile: input.createSeparateProfile as boolean | undefined,
+        reasonCode: String(input.reasonCode), mcpActor: executionActor,
+      });
+      return committed(capability, operationIdentity, risk, { orderReference: saved.orderReference, customerId: saved.customerId });
     }
     if (capability === "initiate_refund") {
       return { capability, operationIdentity, risk, outcome: "blocked", reason: "SHARED_EXECUTION_SAFEGUARDS_REQUIRED" };
@@ -105,7 +138,8 @@ export class McpWriteAdapters {
     }
   }
 
-  private async classify(capability: McpWriteCapability, input: Record<string, unknown>): Promise<McpWriteRisk> {
+  async classifyRisk(capability: McpWriteCapability, rawInput: unknown): Promise<McpWriteRisk> {
+    const input = MCP_WRITE_SCHEMAS[capability].parse(rawInput) as Record<string, unknown>;
     if (capability === "update_product_content") {
       const current = await this.catalogue.adminProduct(String(input.id));
       const patch = input.patch as Record<string, unknown>;

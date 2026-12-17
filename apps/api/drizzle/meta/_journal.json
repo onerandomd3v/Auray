@@ -225,6 +225,27 @@
       "when": 1797446400000,
       "tag": "0031_mcp_write_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797498412603,
+      "tag": "0032_mcp_action_execution",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797499004610,
+      "tag": "0033_mcp_action_gate_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797501213537,
+      "tag": "0034_mcp_write_gate",
+      "breakpoints": true
     }
   ]
 }

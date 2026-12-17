@@ -4,6 +4,7 @@ import { DATABASE_POOL } from "../database/readiness.js";
 import { createCustomerForOrder, lockAndMatchCustomer, lockCustomerIdentityContacts, normalizeCustomerIdentity } from "./customer-identity.js";
 import { adminOrderPaymentStateSql } from "../commerce/order-payment-state.sql.js";
 import { orderFinancialTotalsSql } from "../reporting/financial-facts.js";
+import { assertMcpWriteScopes, runMcpWriteTransactionEntryHook, runMcpWriteTransactionHook, type McpWriteActor } from "../mcp/mcp-write-capabilities.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REFERENCE = /^[A-Za-z0-9-]{1,40}$/;
@@ -78,8 +79,10 @@ export class CustomersService {
 
   async correctAssociation(input: {
     orderReference: string; expectedCustomerId: string | null; targetCustomerId?: string;
-    createSeparateProfile?: boolean; reasonCode: string; actorAdminId: number;
+    createSeparateProfile?: boolean; reasonCode: string; actorAdminId?: number; mcpActor?: McpWriteActor;
   }) {
+    if (input.mcpActor) assertMcpWriteScopes(input.mcpActor, "correct_order_customer_association");
+    if ((input.actorAdminId === undefined) === (input.mcpActor === undefined)) throw new BadRequestException({ code: "CUSTOMER_ASSOCIATION_CORRECTION_INVALID" });
     const pool = this.requirePool();
     if (!REFERENCE.test(input.orderReference) || (input.expectedCustomerId !== null && !UUID.test(input.expectedCustomerId)) ||
       (input.targetCustomerId !== undefined && !UUID.test(input.targetCustomerId)) ||
@@ -90,6 +93,7 @@ export class CustomersService {
     const client = await pool.connect();
     try {
       await client.query("begin");
+      await runMcpWriteTransactionEntryHook(input.mcpActor, { kind: "postgres", handle: client });
       const beforeLock = await client.query<{id:string;name:string;email:string;phone:string}>(
         `select id,customer_name as name,customer_email as email,customer_phone as phone
            from orders where order_reference=$1`, [input.orderReference]);
@@ -119,11 +123,15 @@ export class CustomersService {
       await client.query("update orders set customer_id=$2 where id=$1", [order.id, targetCustomerId]);
       await client.query(
         `insert into audit_events(actor_admin_id,action,entity_type,entity_id,details)
-         values($1,'customer.association_corrected','order',$2,$3::jsonb)`,
-        [input.actorAdminId, order.id, JSON.stringify({ previousCustomerId: order.customerId, customerId: targetCustomerId, reasonCode: input.reasonCode })],
+         values($1,$2,'order',$3,$4::jsonb)`,
+        [input.actorAdminId ?? null, input.mcpActor ? "mcp.customer.association_corrected" : "customer.association_corrected", order.id,
+          JSON.stringify({ previousCustomerId: order.customerId, customerId: targetCustomerId, reasonCode: input.reasonCode,
+            ...(input.mcpActor ? mcpCustomerActorDetails(input.mcpActor) : {}) })],
       );
+      const result = { orderReference: input.orderReference, previousCustomerId: order.customerId, customerId: targetCustomerId };
+      await runMcpWriteTransactionHook(input.mcpActor, { kind: "postgres", handle: client }, result);
       await client.query("commit");
-      return { orderReference: input.orderReference, previousCustomerId: order.customerId, customerId: targetCustomerId };
+      return result;
     } catch (error) {
       await client.query("rollback");
       throw error;
@@ -140,6 +148,13 @@ export class CustomersService {
   }
 
   readsEnabled(): boolean { return process.env.CUSTOMERS_READS_ENABLED === "true"; }
+}
+
+function mcpCustomerActorDetails(actor: McpWriteActor) {
+  assertMcpWriteScopes(actor, "correct_order_customer_association");
+  return { integrationId: actor.integrationId, oauthClientId: actor.clientId, requestId: actor.requestId,
+    operationIdentity: actor.operationIdentity ?? null, actionId: actor.trustedOwnerApproval?.actionId ?? null,
+    approvalOwnerAdminId: actor.trustedOwnerApproval?.ownerAdminId ?? null };
 }
 
 function customerSummarySql(selectedCustomers: string) {

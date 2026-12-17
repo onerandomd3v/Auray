@@ -153,6 +153,27 @@ test("domain tool discovery follows scopes and rejects unknown schema properties
   assert.equal(registered.get("list_products")?.inputSchema.safeParse({ limit: 10, sql: "select 1" }).success, false);
 });
 
+test("action status is separately scoped, integration-bound, and has no execution side effects", async () => {
+  const registered = new Map<string, { handler: (args: unknown) => Promise<unknown>; inputSchema: { safeParse(value: unknown): { success: boolean } } }>();
+  const server = { registerTool: (name: string, config: { inputSchema: { safeParse(value: unknown): { success: boolean } } }, handler: (args: unknown) => Promise<unknown>) => registered.set(name, { inputSchema: config.inputSchema, handler }) } as never;
+  const statusCalls: unknown[][] = [];
+  const auditCalls: string[] = [];
+  registerMcpDomainTools(server, actor(["actions:status"]), {} as never, {} as never, {} as never, {} as never,
+    async (name) => { auditCalls.push(name); },
+    async (...args) => {
+      statusCalls.push(args);
+      return { id: String(args[0]), capability: "adjust_variant_stock", status: "committed", risk: "sensitive", outcome: "committed", safeResult: { available: 4 }, safeFailureCode: null, expiresAt: new Date(0), createdAt: new Date(0), updatedAt: new Date(0), requiredScopes: ["inventory:read", "inventory:adjust"] };
+    });
+  const tool = registered.get("get_action_status");
+  assert.ok(tool);
+  const id = "123e4567-e89b-42d3-a456-426614174000";
+  assert.equal(tool.inputSchema.safeParse({ actionId: id, execute: true }).success, false);
+  const result = await tool.handler({ actionId: id }) as { structuredContent: { safeResult: unknown } };
+  assert.deepEqual(result.structuredContent.safeResult, null);
+  assert.deepEqual(statusCalls, [[id, "integration", "client"]]);
+  assert.deepEqual(auditCalls, ["get_action_status"]);
+});
+
 test("variant cursor schemas accept cursors emitted by maximum-length escaped SKUs", () => {
   const registered = new Map<string, { inputSchema: { safeParse(value: unknown): { success: boolean } } }>();
   const server = { registerTool: (name: string, config: { inputSchema: { safeParse(value: unknown): { success: boolean } } }) => registered.set(name, config) } as never;

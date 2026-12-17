@@ -1,9 +1,29 @@
-import { Inject, Injectable, ServiceUnavailableException, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
-import type { Pool } from "pg";
+import { ConflictException, Inject, Injectable, ServiceUnavailableException, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import type { Pool, PoolClient } from "pg";
+import { sql, type SQL } from "drizzle-orm";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { PostgresOidcAdapter } from "./postgres-oidc-adapter.js";
+import type { McpWriteTransaction } from "./mcp-write-capabilities.js";
 
 const MCP_CLIENT_LOCK_NAMESPACE = 5_065_552;
+
+function parameterizedSql(query: string, values: unknown[]): SQL {
+  const fragments = query.split(/(\$\d+)/g).filter(Boolean).map((part) => {
+    const parameter = /^\$(\d+)$/.exec(part);
+    return parameter ? sql`${values[Number(parameter[1]) - 1]}` : sql.raw(part);
+  });
+  return sql.join(fragments, sql.empty());
+}
+
+async function transactionQuery<T extends Record<string, unknown>>(transaction: McpWriteTransaction, query: string, values: unknown[] = []): Promise<{ rows: T[]; rowCount: number }> {
+  if (transaction.kind === "postgres") {
+    const result = await transaction.handle.query<T>(query, values);
+    return { rows: result.rows, rowCount: result.rowCount ?? result.rows.length };
+  }
+  const result = await transaction.handle.execute(parameterizedSql(query, values));
+  const rows = result.rows as T[];
+  return { rows, rowCount: result.rowCount ?? rows.length };
+}
 
 export type McpGrantAuthorization = { access_enabled: boolean; client_id: string; client_record_id: string; scopes: string[]; revoked_at: Date | null; client_revoked_at: Date | null };
 export type McpClientRow = {
@@ -12,6 +32,27 @@ export type McpClientRow = {
   grant_id: string | null; scopes: string[] | null; consented_at: Date | null; last_used_at: Date | null; grant_revoked_at: Date | null;
 };
 export type McpActivityRow = { action: string; outcome: string; occurred_at: Date; client_name: string | null; details: Record<string, unknown> };
+export type McpActionState = "pending" | "approved" | "rejected" | "expired" | "executing" | "committed" | "stale" | "failed" | "uncertain" | "revoked";
+export type McpActionProposal = Readonly<{
+  ownerAdminId: number; integrationId: string; oauthClientId: string; capability: string; schemaVersion: number;
+  normalizedArguments: Record<string, unknown>; requestDigest: string; idempotencyKey: string; operationTarget: string;
+  expectedState: Record<string, unknown>; requiredScopes: string[]; grantVersion: number; ownerAccessGeneration: number; writeGateGeneration: number;
+  risk: "routine" | "sensitive" | "high-impact"; expiresAt: Date;
+}>;
+export type McpActionRow = {
+  id: string; owner_admin_id: number; integration_id: string; oauth_client_id: string; capability: string;
+  schema_version: number; normalized_arguments: Record<string, unknown> | null; request_digest: string;
+  idempotency_key: string; operation_target: string; expected_state: Record<string, unknown>; required_scopes: string[];
+  grant_version: number; risk: string; status: McpActionState; approval_owner_admin_id: number | null; approved_at: Date | null;
+  owner_access_generation: number;
+  write_gate_generation: number;
+  verification_evidence: Record<string, unknown> | null;
+  expires_at: Date; execution_started_at: Date | null; execution_finished_at: Date | null; outcome: string | null;
+  safe_result: Record<string, unknown> | null; safe_failure_code: string | null; provider_intent_reference: string | null;
+  audit_correlation_id: string; created_at: Date; updated_at: Date; client_name?: string;
+};
+export type McpActionAuthorizationSnapshot = Readonly<{ ownerAdminId: number; grantVersion: number; ownerAccessGeneration: number; writeGateGeneration: number }>;
+export type McpOwnerActionEvent = Readonly<{ action: string; outcome: string; occurred_at: Date; client_name: string; details: Record<string, unknown> }>;
 type AuditEvent = { action: string; outcome: "succeeded" | "denied" | "failed"; details: Record<string, unknown> };
 
 /** Persistence boundary for OAuth records and the small MCP authorization data model. */
@@ -25,6 +66,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     if (!this.pool) return;
     this.cleanupTimer = setInterval(() => {
       void this.cleanupExpiredOauthRecords().catch(() => process.stderr.write(`${JSON.stringify({ event: "mcp_oauth_cleanup_failed" })}\n`));
+      void this.cleanupExpiredActions().catch(() => process.stderr.write(`${JSON.stringify({ event: "mcp_action_cleanup_failed" })}\n`));
     }, 60 * 60 * 1000);
     this.cleanupTimer.unref();
   }
@@ -62,6 +104,304 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
   async ownerAccessEnabled(): Promise<boolean> {
     const result = await this.db().query<{ access_enabled: boolean }>("select access_enabled from mcp_owner_settings where id=1");
     return result.rows[0]?.access_enabled === true;
+  }
+
+  async writeGateState(): Promise<{ enabled: boolean; generation: number }> {
+    const result = await this.db().query<{ writes_enabled: boolean; write_generation: number }>("select writes_enabled,write_generation from mcp_owner_settings where id=1");
+    return { enabled: result.rows[0]?.writes_enabled === true, generation: result.rows[0]?.write_generation ?? 1 };
+  }
+
+  async setOwnerWriteGate(enabled: boolean, adminId: number): Promise<void> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const updated = await connection.query<{ write_generation: number }>(
+        `update mcp_owner_settings set writes_enabled=$1,write_generation=write_generation+case when writes_enabled is distinct from $1 then 1 else 0 end,updated_at=clock_timestamp(),updated_by=$2 where id=1 returning write_generation`,
+        [enabled, adminId],
+      );
+      if (!updated.rows[0]) throw new ServiceUnavailableException();
+      if (!enabled) await this.invalidateUnexecutedActions(connection, "owner_write_gate_disabled", undefined, adminId);
+      await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values(null,$1,'succeeded',$2::jsonb)", [enabled ? "writes.enabled" : "writes.disabled", JSON.stringify({ ownerId: adminId, writeGeneration: updated.rows[0].write_generation })]);
+      await connection.query("commit");
+    } catch (error) { await connection.query("rollback").catch(() => undefined); throw error; }
+    finally { connection.release(); }
+  }
+
+  /** Reserve an action identity and its immutable proposal in one transaction. */
+  async createActionProposal(proposal: McpActionProposal): Promise<{ action: McpActionRow; replayed: boolean }> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      await connection.query("select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, proposal.integrationId]);
+      const authorization = await connection.query<{ access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number; client_id: string; client_revoked_at: Date | null; grant_version: number; grant_scopes: string[]; grant_revoked_at: Date | null }>(
+        `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at
+         from mcp_owner_settings s join mcp_clients c on c.id=$1 join mcp_grants g on g.client_id=c.id and g.provider_grant_id is not null and g.revoked_at is null
+         where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`, [proposal.integrationId],
+      );
+      const live = authorization.rows[0];
+      if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== proposal.oauthClientId ||
+        live.grant_version !== proposal.grantVersion || live.authorization_generation !== proposal.ownerAccessGeneration ||
+        live.write_generation !== proposal.writeGateGeneration ||
+        proposal.requiredScopes.some((scope) => !live.grant_scopes.includes(scope))) {
+        throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+      }
+      const inserted = await connection.query<McpActionRow>(
+        `insert into mcp_actions(owner_admin_id,integration_id,oauth_client_id,capability,schema_version,normalized_arguments,request_digest,idempotency_key,operation_target,expected_state,required_scopes,grant_version,owner_access_generation,write_gate_generation,risk,status,expires_at)
+         values($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,'pending',$16)
+         on conflict(owner_admin_id,integration_id,capability,idempotency_key) do nothing returning *`,
+        [proposal.ownerAdminId, proposal.integrationId, proposal.oauthClientId, proposal.capability, proposal.schemaVersion,
+          JSON.stringify(proposal.normalizedArguments), proposal.requestDigest, proposal.idempotencyKey, proposal.operationTarget,
+          JSON.stringify(proposal.expectedState), proposal.requiredScopes, proposal.grantVersion, proposal.ownerAccessGeneration, proposal.writeGateGeneration, proposal.risk, proposal.expiresAt],
+      );
+      const created = inserted.rows[0];
+      if (created) {
+        await connection.query(
+          `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome,details)
+           values($1,'integration',$2,$3,$4,'proposed','succeeded',$5::jsonb)`,
+          [created.id, proposal.integrationId, proposal.oauthClientId, proposal.capability, JSON.stringify({ risk: proposal.risk, target: proposal.operationTarget })],
+        );
+        await connection.query("commit");
+        return { action: created, replayed: false };
+      }
+      const existing = await connection.query<McpActionRow>(
+        `select * from mcp_actions where owner_admin_id=$1 and integration_id=$2 and capability=$3 and idempotency_key=$4 for update`,
+        [proposal.ownerAdminId, proposal.integrationId, proposal.capability, proposal.idempotencyKey],
+      );
+      const action = existing.rows[0];
+      if (!action || action.oauth_client_id !== proposal.oauthClientId || action.request_digest !== proposal.requestDigest) {
+        throw new ConflictException({ code: "MCP_ACTION_IDEMPOTENCY_CONFLICT" });
+      }
+      await connection.query("commit");
+      return { action, replayed: true };
+    } catch (error) {
+      await connection.query("rollback").catch(() => undefined);
+      throw error;
+    } finally { connection.release(); }
+  }
+
+  async actionAuthorizationSnapshot(integrationId: string, oauthClientId: string, requiredScopes: readonly string[]): Promise<McpActionAuthorizationSnapshot | undefined> {
+    const result = await this.db().query<{ owner_admin_id: number; grant_version: number; owner_access_generation: number; write_generation: number }>(
+      `select u.id as owner_admin_id,g.version as grant_version,s.authorization_generation as owner_access_generation,s.write_generation
+       from mcp_owner_settings s join mcp_clients c on c.id=$1 and c.revoked_at is null and c.client_id=$2
+       join mcp_grants g on g.client_id=c.id and g.revoked_at is null and g.provider_grant_id is not null
+       join admin_users u on u.id=1 and u.disabled_at is null
+       where s.id=1 and s.access_enabled=true and s.writes_enabled=true and $3::text[] <@ g.scopes order by g.consented_at desc limit 1`,
+      [integrationId, oauthClientId, [...requiredScopes]],
+    );
+    const row = result.rows[0];
+    return row ? { ownerAdminId: row.owner_admin_id, grantVersion: row.grant_version, ownerAccessGeneration: row.owner_access_generation, writeGateGeneration: row.write_generation } : undefined;
+  }
+
+  async actionForExecution(actionId: string, integrationId: string, oauthClientId: string): Promise<McpActionRow | undefined> {
+    const result = await this.db().query<McpActionRow>(
+      `select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3`, [actionId, integrationId, oauthClientId],
+    );
+    return result.rows[0];
+  }
+
+  async beginActionExecution(transaction: McpWriteTransaction, identity: { actionId: string; integrationId: string; oauthClientId: string; scopes: readonly string[] }): Promise<McpActionRow> {
+    await transactionQuery(transaction, "select pg_advisory_xact_lock($1,hashtext($2))", [MCP_CLIENT_LOCK_NAMESPACE, identity.integrationId]);
+    const authorization = await transactionQuery<{
+      access_enabled: boolean; authorization_generation: number; writes_enabled: boolean; write_generation: number; client_id: string; client_revoked_at: Date | null;
+      grant_version: number; grant_scopes: string[]; grant_revoked_at: Date | null; provider_grant_id: string; owner_admin_id: number | null;
+    }>(transaction,
+      `select s.access_enabled,s.authorization_generation,s.writes_enabled,s.write_generation,c.client_id,c.revoked_at as client_revoked_at,
+        g.version as grant_version,g.scopes as grant_scopes,g.revoked_at as grant_revoked_at,g.provider_grant_id,u.id as owner_admin_id
+       from mcp_owner_settings s join mcp_clients c on c.id=$1
+       join mcp_grants g on g.client_id=c.id and g.provider_grant_id is not null and g.revoked_at is null
+       join admin_users u on u.id=1 and u.disabled_at is null where s.id=1 order by g.consented_at desc limit 1 for update of s,c,g`,
+      [identity.integrationId],
+    );
+    const live = authorization.rows[0];
+    if (!live || !live.access_enabled || !live.writes_enabled || live.client_revoked_at || live.grant_revoked_at || live.client_id !== identity.oauthClientId) {
+      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+    }
+    const liveTokens = await transactionQuery<{ model: string }>(transaction,
+      `select model from mcp_oauth_records where grant_id=$1 and model in ('AccessToken','RefreshToken')
+       and (expires_at is null or expires_at>clock_timestamp()) for update`, [live.provider_grant_id],
+    );
+    if (!liveTokens.rows.some((token) => token.model === "AccessToken")) throw new ConflictException({ code: "MCP_ACTION_PROVIDER_GRANT_REVOKED" });
+    const rows = await transactionQuery<McpActionRow>(transaction,
+      `select * from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3 for update`,
+      [identity.actionId, identity.integrationId, identity.oauthClientId],
+    );
+    const action = rows.rows[0];
+    if (!action) throw new ConflictException({ code: "MCP_ACTION_UNAVAILABLE" });
+    if (["committed", "rejected", "expired", "stale", "failed", "uncertain", "revoked"].includes(action.status)) {
+      throw new ConflictException({ code: "MCP_ACTION_ALREADY_TERMINAL" });
+    }
+    if (action.expires_at <= new Date()) throw new ConflictException({ code: "MCP_ACTION_EXPIRED" });
+    if (action.owner_admin_id !== live.owner_admin_id || action.grant_version !== live.grant_version || action.owner_access_generation !== live.authorization_generation || action.write_gate_generation !== live.write_generation ||
+      action.required_scopes.some((scope) => !live.grant_scopes.includes(scope) || !identity.scopes.includes(scope))) {
+      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+    }
+    if (action.risk === "routine" ? action.status !== "pending" : action.status !== "approved") {
+      throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
+    }
+    if (action.risk !== "routine" && (!action.approval_owner_admin_id || !action.approved_at || action.verification_evidence?.method !== "fresh_password_totp" || typeof action.verification_evidence.verifiedAt !== "string")) throw new ConflictException({ code: "MCP_ACTION_APPROVAL_REQUIRED" });
+    const changed = await transactionQuery<McpActionRow>(transaction,
+      `update mcp_actions set status='executing',execution_started_at=clock_timestamp(),updated_at=clock_timestamp()
+       where id=$1 and status=$2 returning *`, [action.id, action.status],
+    );
+    const executing = changed.rows[0];
+    if (!executing) throw new ConflictException({ code: "MCP_ACTION_ALREADY_CLAIMED" });
+    await transactionQuery(transaction,
+      `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome)
+       values($1,'integration',$2,$3,$4,'execution_started','succeeded')`,
+      [action.id, identity.integrationId, identity.oauthClientId, action.capability],
+    );
+    return executing;
+  }
+
+  async completeActionExecution(transaction: McpWriteTransaction, action: McpActionRow, result: unknown): Promise<void> {
+    if (typeof result !== "object" || result === null || Array.isArray(result)) throw new ConflictException({ code: "MCP_ACTION_RESULT_INVALID" });
+    const safeResult = JSON.stringify(result);
+    const completed = await transactionQuery<McpActionRow>(transaction,
+      `update mcp_actions set status='committed',outcome='committed',safe_result=$2::jsonb,
+        execution_finished_at=clock_timestamp(),updated_at=clock_timestamp() where id=$1 and status='executing' returning *`,
+      [action.id, safeResult],
+    );
+    if (!completed.rows[0]) throw new ConflictException({ code: "MCP_ACTION_STATE_CONFLICT" });
+    await transactionQuery(transaction,
+      `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome,details)
+       values($1,'integration',$2,$3,$4,'committed','succeeded',$5::jsonb)`,
+      [action.id, action.integration_id, action.oauth_client_id, action.capability, JSON.stringify({ resultKeys: Object.keys(result as Record<string, unknown>) })],
+    );
+  }
+
+  async recordActionFailure(actionId: string, state: "stale" | "failed", safeFailureCode: string): Promise<void> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const updated = await connection.query<McpActionRow>(
+        `update mcp_actions set status=$2,outcome=case when $2='stale' then null else 'failed' end,safe_failure_code=$3,execution_finished_at=clock_timestamp(),updated_at=clock_timestamp()
+         where id=$1 and status in ('pending','approved','executing') returning *`, [actionId, state, safeFailureCode],
+      );
+      const action = updated.rows[0];
+      if (action) await connection.query(
+        `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome,details)
+         values($1,'integration',$2,$3,$4,$5,$6,$7::jsonb)`,
+        [action.id, action.integration_id, action.oauth_client_id, action.capability, state, state === "stale" ? "denied" : "failed", JSON.stringify({ code: safeFailureCode })],
+      );
+      await connection.query("commit");
+    } catch (error) { await connection.query("rollback").catch(() => undefined); throw error; }
+    finally { connection.release(); }
+  }
+
+  async decideAction(actionId: string, ownerAdminId: number, decision: "approved" | "rejected", verificationEvidence: Record<string, unknown>): Promise<McpActionRow | undefined> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      const found = await connection.query<McpActionRow>("select * from mcp_actions where id=$1 and owner_admin_id=$2 for update", [actionId, ownerAdminId]);
+      const action = found.rows[0];
+      if (!action) { await connection.query("commit"); return undefined; }
+      if (action.status !== "pending" || action.expires_at <= new Date()) {
+        if (action.status === "pending") {
+          await connection.query("update mcp_actions set status='expired',updated_at=clock_timestamp() where id=$1 and status='pending'", [actionId]);
+          await connection.query("insert into mcp_action_events(action_id,actor_type,owner_admin_id,integration_id,oauth_client_id,capability,event,outcome) values($1,'system',$2,$3,$4,$5,'expired','succeeded')", [action.id, ownerAdminId, action.integration_id, action.oauth_client_id, action.capability]);
+        }
+        await connection.query("commit");
+        return { ...action, status: action.status === "pending" ? "expired" : action.status };
+      }
+      const updated = await connection.query<McpActionRow>(
+        `update mcp_actions set status=$2,approval_owner_admin_id=$3,approved_at=case when $2='approved' then clock_timestamp() else null end,verification_evidence=case when $2='approved' then $4::jsonb else null end,updated_at=clock_timestamp()
+         where id=$1 and status='pending' returning *`, [actionId, decision, ownerAdminId, JSON.stringify(verificationEvidence)],
+      );
+      const saved = updated.rows[0];
+      if (saved) await connection.query(
+        `insert into mcp_action_events(action_id,actor_type,owner_admin_id,integration_id,oauth_client_id,capability,event,outcome,details)
+         values($1,'owner',$2,$3,$4,$5,$6,'succeeded',$7::jsonb)`,
+        [saved.id, ownerAdminId, saved.integration_id, saved.oauth_client_id, saved.capability, decision, JSON.stringify(decision === "approved" ? { verificationMethod: verificationEvidence.method ?? "fresh_password_totp" } : {})],
+      );
+      await connection.query("commit");
+      return saved;
+    } catch (error) { await connection.query("rollback").catch(() => undefined); throw error; }
+    finally { connection.release(); }
+  }
+
+  async ownerAction(actionId: string, ownerAdminId: number): Promise<McpActionRow | undefined> {
+    const result = await this.db().query<McpActionRow>(
+      `select a.*,c.client_name from mcp_actions a join mcp_clients c on c.id=a.integration_id where a.id=$1 and a.owner_admin_id=$2`, [actionId, ownerAdminId],
+    );
+    return result.rows[0];
+  }
+
+  async pendingActions(ownerAdminId: number, limit = 50): Promise<McpActionRow[]> {
+    const result = await this.db().query<McpActionRow>(
+      `select a.*,c.client_name from mcp_actions a join mcp_clients c on c.id=a.integration_id where a.owner_admin_id=$1 and a.status='pending' order by a.created_at desc limit $2`, [ownerAdminId, Math.min(100, Math.max(1, limit))],
+    );
+    return result.rows;
+  }
+
+  async ownerActionActivity(ownerAdminId: number, limit = 50): Promise<McpOwnerActionEvent[]> {
+    const result = await this.db().query<McpOwnerActionEvent>(
+      `select e.event as action,e.outcome,e.occurred_at,c.client_name,
+        jsonb_build_object('actionId',a.id,'capability',a.capability,'target',a.operation_target,'risk',a.risk,'status',a.status) as details
+       from mcp_action_events e join mcp_actions a on a.id=e.action_id join mcp_clients c on c.id=a.integration_id
+       where a.owner_admin_id=$1 order by e.occurred_at desc limit $2`,
+      [ownerAdminId, Math.min(100, Math.max(1, limit))],
+    );
+    return result.rows;
+  }
+
+  async cleanupExpiredActions(): Promise<void> {
+    const connection = await this.db().connect();
+    try {
+      await connection.query("begin");
+      await connection.query(
+        `with expired as (
+           update mcp_actions set status='expired',normalized_arguments=null,safe_failure_code='MCP_ACTION_EXPIRED',updated_at=clock_timestamp()
+           where status in ('pending','approved') and expires_at<=clock_timestamp()
+           returning id,owner_admin_id,integration_id,oauth_client_id,capability
+         )
+         insert into mcp_action_events(action_id,actor_type,owner_admin_id,integration_id,oauth_client_id,capability,event,outcome,details)
+         select id,'system',owner_admin_id,integration_id,oauth_client_id,capability,'expired','succeeded','{}'::jsonb from expired`,
+      );
+      await connection.query(
+        `update mcp_actions set normalized_arguments=null,updated_at=clock_timestamp()
+         where status in ('rejected','expired','stale','failed','uncertain','revoked','committed')
+           and normalized_arguments is not null and coalesce(execution_finished_at,approved_at,created_at)<clock_timestamp()-interval '90 days'`,
+      );
+      await connection.query("commit");
+    } catch (error) { await connection.query("rollback").catch(() => undefined); throw error; }
+    finally { connection.release(); }
+  }
+
+  private async invalidateUnexecutedActions(connection: PoolClient, reason: string, integrationId?: string, ownerAdminId?: number): Promise<void> {
+    const selected = await connection.query<McpActionRow>(
+      `select * from mcp_actions where status in ('pending','approved') and ($1::uuid is null or integration_id=$1) for update`,
+      [integrationId ?? null],
+    );
+    if (selected.rows.length === 0) return;
+    const ids = selected.rows.map((action) => action.id);
+    await connection.query("update mcp_actions set status='revoked',updated_at=clock_timestamp() where id=any($1::uuid[])", [ids]);
+    for (const action of selected.rows) await connection.query(
+      `insert into mcp_action_events(action_id,actor_type,owner_admin_id,integration_id,oauth_client_id,capability,event,outcome,details)
+       values($1,$2,$3,$4,$5,$6,'revoked','succeeded',$7::jsonb)`,
+      [action.id, ownerAdminId ? "owner" : "system", ownerAdminId ?? null, action.integration_id, action.oauth_client_id, action.capability, JSON.stringify({ reason })],
+    );
+  }
+
+  async actionStatusForClient(actionId: string, integrationId: string, oauthClientId: string): Promise<{
+    id: string; capability: string; status: McpActionState; risk: string; outcome: string | null;
+    safeResult: Record<string, unknown> | null; safeFailureCode: string | null; expiresAt: Date;
+    createdAt: Date; updatedAt: Date; requiredScopes: string[];
+  } | undefined> {
+    const result = await this.db().query<{
+      id: string; capability: string; status: McpActionState; risk: string; outcome: string | null;
+      safe_result: Record<string, unknown> | null; safe_failure_code: string | null; expires_at: Date;
+      created_at: Date; updated_at: Date; required_scopes: string[];
+    }>(
+      `select id,capability,status,risk,outcome,safe_result,safe_failure_code,expires_at,created_at,updated_at,required_scopes
+       from mcp_actions where id=$1 and integration_id=$2 and oauth_client_id=$3`, [actionId, integrationId, oauthClientId],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      id: row.id, capability: row.capability, status: row.status, risk: row.risk, outcome: row.outcome,
+      safeResult: row.safe_result, safeFailureCode: row.safe_failure_code, expiresAt: row.expires_at,
+      createdAt: row.created_at, updatedAt: row.updated_at, requiredScopes: row.required_scopes,
+    };
   }
 
   private async cleanupExpiredOauthRecords(): Promise<void> {
@@ -129,8 +469,9 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
     const connection = await this.db().connect();
     try {
       await connection.query("begin");
-      const result = await connection.query("update mcp_owner_settings set access_enabled=$1,updated_at=clock_timestamp(),updated_by=$2 where id=1", [enabled, adminId]);
+      const result = await connection.query("update mcp_owner_settings set authorization_generation=authorization_generation+case when access_enabled is distinct from $1 then 1 else 0 end,access_enabled=$1,updated_at=clock_timestamp(),updated_by=$2 where id=1", [enabled, adminId]);
       if (result.rowCount !== 1) throw new ServiceUnavailableException();
+      if (!enabled) await this.invalidateUnexecutedActions(connection, "owner_access_disabled", undefined, adminId);
       await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values(null,$1,'succeeded',$2::jsonb)", [enabled ? "access.enabled" : "access.disabled", JSON.stringify({ ownerId: adminId })]);
       await connection.query("commit");
     } catch (error) {
@@ -203,6 +544,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
       if (!client.rows[0]) { await connection.query("commit"); return undefined; }
       await connection.query("update mcp_clients set revoked_at=coalesce(revoked_at,clock_timestamp()) where id=$1", [clientRecordId]);
       await connection.query("update mcp_grants set revoked_at=coalesce(revoked_at,clock_timestamp()),version=version+1 where client_id=$1 and revoked_at is null", [clientRecordId]);
+      await this.invalidateUnexecutedActions(connection, "integration_revoked", clientRecordId);
       await connection.query("delete from mcp_oauth_records where model<>'Client' and payload->>'clientId'=$1", [client.rows[0].client_id]);
       if (audit) await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,$2,$3,$4::jsonb)", [clientRecordId, audit.action, audit.outcome, JSON.stringify(audit.details)]);
       await connection.query("commit");
@@ -231,6 +573,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
           "update mcp_grants set revoked_at=clock_timestamp(),version=version+1 where client_id=$1 and provider_grant_id=$2 and revoked_at is null",
           [clientRecordId, providerGrantId],
         );
+        await this.invalidateUnexecutedActions(connection, "provider_grant_revoked", clientRecordId);
         await connection.query("delete from mcp_oauth_records where grant_id=$1", [providerGrantId]);
         await connection.query(
           "insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,'authorization.provider_grant_revoked','succeeded',$2::jsonb)",
@@ -270,6 +613,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
         [grant.id, scopes],
       );
       if (audit) await connection.query("insert into mcp_audit_events(client_record_id,action,outcome,details) values($1,$2,$3,$4::jsonb)", [clientRecordId, audit.action, audit.outcome, JSON.stringify(audit.details)]);
+      await this.invalidateUnexecutedActions(connection, "grant_scopes_changed", clientRecordId);
       await connection.query("commit");
       return updated.rows[0] ? { provider_grant_id: grant.provider_grant_id, scopes: updated.rows[0].scopes } : undefined;
     } catch (error) {

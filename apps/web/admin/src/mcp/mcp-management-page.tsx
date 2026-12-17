@@ -6,10 +6,12 @@ import { Badge, Feedback, LoadingState } from "../components/feedback";
 import { Input, Select, Textarea } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
 import { adminFetch } from "../client/admin-fetch";
+import { actionFields, type PendingAction } from "./mcp-action-summary";
 
-type State = { deploymentEnabled: boolean; endpointConfigured: boolean; endpoint: string | null; issuer: string | null; ownerAccessEnabled: boolean; externalWritesEnabled: false; supportedProtocolVersion: string; cimdEnabled: boolean; dcrEnabled: boolean };
+type State = { deploymentEnabled: boolean; endpointConfigured: boolean; endpoint: string | null; issuer: string | null; ownerAccessEnabled: boolean; externalWritesEnabled: boolean; writeGateEnabled: boolean; writeDeploymentConfigured: boolean; supportedProtocolVersion: string; cimdEnabled: boolean; dcrEnabled: boolean };
 type Integration = { id: string; clientId: string; name: string; applicationType: string; redirects: string[]; registeredAt: string; revoked: boolean; scopes: string[]; consentedAt: string | null; lastActivityAt: string | null };
 type Activity = { action: string; outcome: string; occurredAt: string; clientName: string | null; details: Record<string, unknown> };
+type ActionActivity = { action: string; outcome: string; occurredAt: string; clientName: string; details: { actionId: string; capability: string; target: string; risk: string; status: string } };
 type ScopeOption = { id: string; label: string; description: string };
 
 const scopes: ScopeOption[] = [
@@ -47,6 +49,12 @@ export function McpManagementPage() {
   const [state, setState] = useState<State | null>(null);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [actions, setActions] = useState<PendingAction[]>([]);
+  const [actionActivity, setActionActivity] = useState<ActionActivity[]>([]);
+  const [approvalPassword, setApprovalPassword] = useState("");
+  const [approvalCode, setApprovalCode] = useState("");
+  const [writePassword, setWritePassword] = useState("");
+  const [writeCode, setWriteCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -61,10 +69,10 @@ export function McpManagementPage() {
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try {
-      const [status, registered, events] = await Promise.all([
-        jsonRequest("/api/admin/mcp/state"), jsonRequest("/api/admin/mcp/integrations"), jsonRequest("/api/admin/mcp/activity"),
-      ]) as [{ data?: State }, { data?: Integration[] }, { data?: Activity[] }];
-      setState(status.data ?? null); setIntegrations(registered.data ?? []); setActivity(events.data ?? []);
+      const [status, registered, events, pending, actionEvents] = await Promise.all([
+        jsonRequest("/api/admin/mcp/state"), jsonRequest("/api/admin/mcp/integrations"), jsonRequest("/api/admin/mcp/activity"), jsonRequest("/api/admin/mcp/actions"), jsonRequest("/api/admin/mcp/actions/activity"),
+      ]) as [{ data?: State }, { data?: Integration[] }, { data?: Activity[] }, { data?: PendingAction[] }, { data?: ActionActivity[] }];
+      setState(status.data ?? null); setIntegrations(registered.data ?? []); setActivity(events.data ?? []); setActions(pending.data ?? []); setActionActivity(actionEvents.data ?? []);
       setSelectedScopes(Object.fromEntries((registered.data ?? []).map((entry) => [entry.id, entry.scopes])));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP settings could not be loaded."); }
     finally { setLoading(false); }
@@ -112,14 +120,22 @@ export function McpManagementPage() {
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-access-title">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div><h2 id="mcp-access-title" className="m-0 text-title">Server access</h2><p className="mb-0 mt-1 text-small text-text-muted">Availability and owner access are separate controls.</p></div>
-          <div className="flex flex-wrap gap-2"><Badge tone={state.deploymentEnabled ? "success" : "warning"}>{state.deploymentEnabled ? "Deployment enabled" : "Deployment disabled"}</Badge><Badge tone={state.ownerAccessEnabled ? "success" : "neutral"}>{state.ownerAccessEnabled ? "Owner access on" : "Owner access off"}</Badge><Badge tone="neutral">Writes off</Badge></div>
+          <div className="flex flex-wrap gap-2"><Badge tone={state.deploymentEnabled ? "success" : "warning"}>{state.deploymentEnabled ? "Deployment enabled" : "Deployment disabled"}</Badge><Badge tone={state.ownerAccessEnabled ? "success" : "neutral"}>{state.ownerAccessEnabled ? "Owner access on" : "Owner access off"}</Badge><Badge tone={state.writeGateEnabled ? "warning" : "neutral"}>{state.writeGateEnabled ? "Owner write gate on" : "Owner write gate off"}</Badge><Badge tone={state.externalWritesEnabled ? "warning" : "neutral"}>{state.externalWritesEnabled ? "Write gates on" : "External writes disabled"}</Badge></div>
         </div>
-        <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-caption text-text-muted">MCP endpoint</dt><dd className="break-all font-mono text-small">{state.endpointConfigured ? state.endpoint : "Not configured"}</dd></div><div><dt className="text-caption text-text-muted">Authorization server</dt><dd className="break-all font-mono text-small">{state.endpointConfigured ? state.issuer : "Not configured"}</dd></div><div><dt className="text-caption text-text-muted">API management</dt><dd>Connected</dd></div><div><dt className="text-caption text-text-muted">External business writes</dt><dd>Unavailable in this phase</dd></div></dl>
+        <dl className="grid gap-3 sm:grid-cols-2"><div><dt className="text-caption text-text-muted">MCP endpoint</dt><dd className="break-all font-mono text-small">{state.endpointConfigured ? state.endpoint : "Not configured"}</dd></div><div><dt className="text-caption text-text-muted">Authorization server</dt><dd className="break-all font-mono text-small">{state.endpointConfigured ? state.issuer : "Not configured"}</dd></div><div><dt className="text-caption text-text-muted">API management</dt><dd>Connected</dd></div><div><dt className="text-caption text-text-muted">External business writes</dt><dd>Controlled by deployment and owner gates</dd></div></dl>
         {!state.endpointConfigured && <p className="m-0 border border-warning-border bg-warning-bg p-3 text-small">Configure the public endpoint and OAuth signing keys in the API deployment before connecting an agent.</p>}
         <form className="grid gap-3 border-t border-border pt-4 sm:grid-cols-[1fr_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void submit("/api/admin/mcp/access", "PATCH", state.ownerAccessEnabled ? { enabled: false } : { enabled: true, password, code }); }}>
           {!state.ownerAccessEnabled && <><InputField id="mcp-password" label="Confirm owner password" type="password" value={password} onChange={setPassword} /><InputField id="mcp-code" label="Authenticator code" value={code} onChange={setCode} /></>}
           <div className="flex items-end"><Button type="submit" variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled || !password || !/^\d{6}$/.test(code)))}>{state.ownerAccessEnabled ? "Disable access" : "Enable access"}</Button></div>
         </form>
+        <div className="grid gap-3 border-t border-border pt-4">
+          <div><h3 className="m-0 text-body">External business-write gate</h3><p className="mb-0 mt-1 text-small text-text-muted">This independent emergency gate defaults off. Enabling it also requires deployment configuration and a capability allowlist. Turning it off invalidates pending approvals.</p></div>
+          <form className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void submit("/api/admin/mcp/writes", "PATCH", state.writeGateEnabled ? { enabled: false } : { enabled: true, password: writePassword, code: writeCode }).then(() => { setWritePassword(""); setWriteCode(""); }); }}>
+            {!state.writeGateEnabled && <><InputField id="mcp-write-password" label="Confirm owner password" type="password" value={writePassword} onChange={setWritePassword} /><InputField id="mcp-write-code" label="Authenticator code" value={writeCode} onChange={setWriteCode} /></>}
+            <div className="flex items-end"><Button type="submit" variant={state.writeGateEnabled ? "danger" : "secondary"} disabled={saving || (!state.writeGateEnabled && (!state.writeDeploymentConfigured || !writePassword || !/^\d{6}$/.test(writeCode)))}>{state.writeGateEnabled ? "Disable business writes" : "Enable business writes"}</Button></div>
+          </form>
+          {!state.writeDeploymentConfigured && <p className="m-0 text-caption text-text-muted">Deployment-level writes are disabled or no capability allowlist is configured. The owner gate cannot override that control.</p>}
+        </div>
       </section>
 
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-connect-title">
@@ -164,10 +180,24 @@ export function McpManagementPage() {
         <p className="m-0 text-small">Read scopes and sensitive scopes are distinct. Permission changes are checked against the current grant on every request. Reducing a grant invalidates tokens that contain removed scopes. Enabling access does not enable writes.</p>
       </section>
 
+      <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-actions-title">
+        <div><h2 id="mcp-actions-title" className="m-0 text-title">Pending MCP actions</h2><p className="mb-0 mt-1 text-small text-text-muted">Review the exact stored request before deciding. Approval requires fresh owner password and authenticator verification.</p></div>
+        {actions.length === 0 ? <p className="m-0 text-small text-text-muted">No pending actions.</p> : actions.map((action) => <article key={action.id} className="grid gap-3 border border-border p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="m-0 text-body">{action.capability.replaceAll("_", " ")}</h3><p className="m-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Integration"} · {action.risk} · expires {new Date(action.expiresAt).toLocaleString()}</p><a className="mt-2 inline-block text-small underline" href={`/mcp/approvals/${action.id}`}>Open action detail</a></div><Badge tone="warning">{action.status}</Badge></div>
+          <p className="m-0 text-small">Target: <code>{action.target}</code></p><dl className="grid gap-2 border border-border bg-surface p-3 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]">{actionFields(action).map(([label, value]) => <div key={label} className="contents"><dt className="font-medium capitalize">{label}</dt><dd className="m-0 break-words">{value}</dd></div>)}</dl>
+          <div className="grid gap-3 sm:grid-cols-2"><InputField id={`mcp-action-password-${action.id}`} label="Confirm owner password" type="password" value={approvalPassword} onChange={setApprovalPassword} /><InputField id={`mcp-action-code-${action.id}`} label="Authenticator code" value={approvalCode} onChange={setApprovalCode} /></div>
+          <div className="flex flex-wrap gap-2"><Button disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void submit(`/api/admin/mcp/actions/${action.id}/decision`, "POST", { decision: "approved", password: approvalPassword, code: approvalCode }).then(() => { setApprovalPassword(""); setApprovalCode(""); })}>Approve exact action</Button><Button variant="danger" disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void submit(`/api/admin/mcp/actions/${action.id}/decision`, "POST", { decision: "rejected", password: approvalPassword, code: approvalCode }).then(() => { setApprovalPassword(""); setApprovalCode(""); })}>Reject</Button></div>
+        </article>)}
+      </section>
+
       <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-activity-title">
         <h2 id="mcp-activity-title" className="m-0 text-title">Authorization activity</h2>
         {activity.length === 0 ? <p className="m-0 text-small text-text-muted">No authorization activity recorded.</p> : <ul className="m-0 grid gap-2 p-0">{activity.map((entry, index) => <li key={`${entry.action}-${entry.occurredAt}-${index}`} className="flex flex-wrap justify-between gap-2 border-b border-border py-2 text-small"><span>{entry.action.replaceAll(".", " ")} · {entry.clientName ?? "Auray"} · {entry.outcome}</span><time dateTime={entry.occurredAt}>{new Date(entry.occurredAt).toLocaleString()}</time></li>)}</ul>}
         <p className="m-0 text-caption text-text-muted">This history contains authorization events only. It does not imply an integration is currently connected or show business-tool activity.</p>
+      </section>
+      <section className="grid gap-4 border border-border bg-surface-raised p-5" aria-labelledby="mcp-action-activity-title">
+        <div><h2 id="mcp-action-activity-title" className="m-0 text-title">Action activity</h2><p className="mb-0 mt-1 text-caption text-text-muted">Bounded, redacted proposal and execution history remains available to the owner after integration revocation.</p></div>
+        {actionActivity.length === 0 ? <p className="m-0 text-small text-text-muted">No MCP action activity recorded.</p> : <ul className="m-0 grid gap-2 p-0">{actionActivity.map((entry, index) => <li key={`${entry.details.actionId}-${entry.action}-${entry.occurredAt}-${index}`} className="grid gap-1 border-b border-border py-2 text-small sm:grid-cols-[1fr_auto]"><span><strong>{entry.action.replaceAll("_", " ")}</strong> · {entry.details.capability.replaceAll("_", " ")} · {entry.clientName} · {entry.outcome} · {entry.details.status}<br /><span className="text-caption text-text-muted">Target {entry.details.target} · {entry.details.risk} risk</span></span><time dateTime={entry.occurredAt}>{new Date(entry.occurredAt).toLocaleString()}</time></li>)}</ul>}
       </section>
     </> : <Feedback title="MCP settings are unavailable">Reload the page or contact the Auray technical contact.</Feedback>}
   </div>;
