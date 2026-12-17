@@ -79,6 +79,18 @@ test("domain scope checks require both permissions for stock adjustment", () => 
   assert.throws(() => assertMcpWriteScopes({ ...actor, kind: "admin" as never }, "adjust_variant_stock"), { status: 403 });
 });
 
+test("stock proposal state captures on-hand, reserved, available and revision", async () => {
+  const catalogue = {
+    adminVariantStock: async (variantId: string) => {
+      assert.equal(variantId, id);
+      return { onHand: 8, reserved: 3, available: 5, revision: 6 };
+    },
+  };
+  const adapters = new McpWriteAdapters(catalogue as never, {} as never, {} as never, {} as never);
+  const state = await adapters.proposalState("adjust_variant_stock", { id, expectedStockRevision: 6, onHand: 10, reason: "Counted" });
+  assert.deepEqual(state, { onHand: 8, reserved: 3, available: 5, revision: 6 });
+});
+
 test("internal adapters classify from authoritative state and return minimized committed results", async () => {
   const calls: unknown[] = [];
   const catalogue = {

@@ -6,7 +6,7 @@ import { Button } from "../components/button";
 import { Badge, Feedback, LoadingState } from "../components/feedback";
 import { Input } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
-import { actionFields, type PendingAction } from "./mcp-action-summary";
+import { actionConsequence, actionFields, type PendingAction } from "./mcp-action-summary";
 
 type ActionDetail = PendingAction & {
   digest: string;
@@ -65,8 +65,9 @@ export function McpActionDetailPage({ actionId }: { actionId: string }) {
     {notice && <Feedback tone="success" title="Decision recorded">{notice}</Feedback>}
     {loading && !action ? <LoadingState label="Loading MCP action" /> : action ? <section className="grid gap-4 border border-border bg-surface-raised p-5">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="m-0 text-title">{action.capability.replaceAll("_", " ")}</h2><p className="mb-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Integration"} · {action.risk} risk</p></div><Badge tone={action.status === "committed" ? "success" : action.status === "pending" ? "warning" : "neutral"}>{action.status}</Badge></div>
-      <dl className="grid gap-2 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]"><dt>Target</dt><dd className="m-0 break-all"><code>{action.target}</code></dd><dt>Created</dt><dd className="m-0">{new Date(action.createdAt).toLocaleString()}</dd><dt>Expires</dt><dd className="m-0">{new Date(action.expiresAt).toLocaleString()}</dd><dt>Request digest</dt><dd className="m-0 break-all font-mono text-caption">{action.digest}</dd></dl>
+      <dl className="grid gap-2 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]"><dt>Requesting integration</dt><dd className="m-0">{action.integrationName ?? "Integration"}</dd><dt>OAuth client</dt><dd className="m-0 break-all"><code>{action.oauthClientId}</code></dd><dt>Target</dt><dd className="m-0 break-all"><code>{action.target}</code></dd><dt>Created</dt><dd className="m-0">{new Date(action.createdAt).toLocaleString()}</dd><dt>Expires</dt><dd className="m-0">{new Date(action.expiresAt).toLocaleString()}</dd><dt>Request digest</dt><dd className="m-0 break-all font-mono text-caption">{action.digest}</dd></dl>
       <h3 className="m-0 text-body">Stored proposed changes and expected state</h3>
+      <p className="m-0 text-small"><strong>Consequence</strong> {actionConsequence(action)}</p>
       <dl className="grid gap-2 border border-border bg-surface p-3 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]">{actionFields(action).map(([label, value], index) => <div key={`${label}-${index}`} className="contents"><dt className="font-medium capitalize">{label}</dt><dd className="m-0 break-words">{value}</dd></div>)}</dl>
       {action.outcome && <p className="m-0 text-small">Outcome: {action.outcome}</p>}
       {action.safeFailureCode && <p className="m-0 text-small">Failure code: <code>{action.safeFailureCode}</code></p>}

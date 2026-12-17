@@ -47,9 +47,8 @@ export function projectMcpWriteResult(capability: McpWriteCapability, value: unk
 }
 
 /**
- * Internal application-service adapters for isolated tests and the future COD-494
- * coordinator. This provider is intentionally absent from McpModule and its
- * Streamable HTTP tool registry.
+ * Typed application-service adapters used by the COD-494 coordinator. This
+ * provider does not expose a transport or bypass the shared execution boundary.
  */
 @Injectable()
 export class McpWriteAdapters {
@@ -161,6 +160,14 @@ export class McpWriteAdapters {
       return "routine";
     }
     return MCP_WRITE_CAPABILITIES[capability].risk;
+  }
+
+  async proposalState(capability: McpWriteCapability, rawInput: unknown): Promise<Record<string, unknown>> {
+    const input = MCP_WRITE_SCHEMAS[capability].parse(rawInput) as Record<string, unknown>;
+    if (capability === "adjust_variant_stock") {
+      return this.catalogue.adminVariantStock(String(input.id));
+    }
+    return {};
   }
 }
 

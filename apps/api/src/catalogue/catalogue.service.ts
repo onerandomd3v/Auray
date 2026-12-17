@@ -378,6 +378,15 @@ export class CatalogueService {
     return { data, nextCursor: more && last ? Buffer.from(JSON.stringify({ productId, sku: last.sku })).toString("base64url") : null };
   }
   async adminVariant(id:string):Promise<Row> { const x=await this.one(`select v.id,v.product_id as "productId",v.sku,v.size,v.color,v.color_code as "colorCode",v.price_kobo::text as "priceKobo",v.is_active as "isActive",v.revision,coalesce(s.revision,1) as "stockRevision",coalesce(s.on_hand,0) as "onHand" from product_variants v left join variant_stock s on s.variant_id=v.id where v.id=$1`,[id]); if(!x) throw new NotFoundException(); return {...x,revision:Number(x.revision),stockRevision:Number(x.stockRevision)}; }
+  async adminVariantStock(id: string): Promise<{ onHand: number; reserved: number; available: number; revision: number }> {
+    requireUuid(id);
+    const row = await this.one(`select s.on_hand as "onHand",s.reserved,s.revision
+      from product_variants v join variant_stock s on s.variant_id=v.id where v.id=$1`, [id]);
+    if (!row) throw new NotFoundException();
+    const onHand = Number(row.onHand);
+    const reserved = Number(row.reserved);
+    return { onHand, reserved, available: onHand - reserved, revision: Number(row.revision) };
+  }
   async adminVariantCreate(productId:string,b:Row,expectedProductRevision?:number,mcpActor?:McpWriteActor):Promise<Row> { if (mcpActor) assertMcpWriteScopes(mcpActor, "create_variant"); requireUuid(productId); const price=money(b.priceKobo); try { return await this.mcpWriteTransaction(mcpActor, async(tx)=>{const p=(await this.execute(tx,"select id,deletion_state,revision from products where id=$1 for update",[productId]))[0]; if(!p) throw new NotFoundException(); if(p.deletion_state !== "active") throw new ConflictException("PRODUCT_DELETION_IN_PROGRESS"); if(expectedProductRevision!==undefined&&Number(p.revision)!==expectedProductRevision) throw new ConflictException({code:"PRODUCT_REVISION_CONFLICT",currentRevision:Number(p.revision)}); const v=(await this.execute(tx,`insert into product_variants(product_id,sku,size,color,color_code,price_kobo) values($1,$2,$3,$4,$5,$6) returning id,product_id as "productId",sku,size,color,color_code as "colorCode",price_kobo::text as "priceKobo",is_active as "isActive",revision`,[productId,requiredText(b.sku,100),requiredText(b.size,80),requiredText(b.color,100),optionalText(b.colorCode,16),price]))[0]!; await this.execute(tx,"insert into variant_stock(variant_id,on_hand,reserved) values($1,0,0)",[v.id]); if(mcpActor) await this.execute(tx,`insert into audit_events(actor_admin_id,action,entity_type,entity_id,details) values(null,'mcp.catalog.variant.created','variant',$1,$2::jsonb)`,[v.id,JSON.stringify(mcpActorDetails(mcpActor,"create_variant"))]); const result = {...v,onHand:0}; await runMcpWriteTransactionHook(mcpActor, { kind: "drizzle", handle: tx }, result); return result; }); } catch(e){return this.mapVariantWriteError(e);} }
   async adminVariantUpdate(id:string,b:Row,expectedRevision?:number,mcpActor?:McpWriteActor):Promise<Row> {
     if (mcpActor) assertMcpWriteScopes(mcpActor, "update_variant_details");

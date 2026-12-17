@@ -48,6 +48,10 @@ export class McpWriteExecutionCoordinator {
 
     const snapshot = await this.persistence.actionAuthorizationSnapshot(context.integrationId, context.clientId, MCP_WRITE_CAPABILITIES[capability].requiredScopes);
     if (!snapshot) throw new ForbiddenException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+    const proposalCurrentState = await this.adapters.proposalState(capability, input);
+    if (capability === "adjust_variant_stock" && proposalCurrentState.revision !== input.expectedStockRevision) {
+      throw new ConflictException({ code: "STOCK_REVISION_CONFLICT", currentRevision: proposalCurrentState.revision });
+    }
     const digest = mcpWriteOperationIdentity(capability, input);
     const reservation = await this.persistence.createActionProposal({
       ownerAdminId: snapshot.ownerAdminId,
@@ -59,7 +63,10 @@ export class McpWriteExecutionCoordinator {
       requestDigest: digest,
       idempotencyKey,
       operationTarget: targetFor(capability, input),
-      expectedState: expectedStateFor(input),
+      expectedState: {
+        ...expectedStateFor(input),
+        ...(Object.keys(proposalCurrentState).length > 0 ? { proposalCurrentState } : {}),
+      },
       requiredScopes: [...MCP_WRITE_CAPABILITIES[capability].requiredScopes],
       grantVersion: snapshot.grantVersion,
       ownerAccessGeneration: snapshot.ownerAccessGeneration,

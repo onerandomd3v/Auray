@@ -645,6 +645,7 @@ export class McpService {
     return {
       id: action.id, capability: action.capability, status: action.status, risk: action.risk,
       integrationName: (action as typeof action & { client_name?: string }).client_name ?? null,
+      oauthClientId: action.oauth_client_id,
       target: action.operation_target, requiredScopes: action.required_scopes,
       createdAt: action.created_at, expiresAt: action.expires_at,
       outcome: action.outcome, safeResult: action.safe_result, safeFailureCode: action.safe_failure_code,
