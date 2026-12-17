@@ -44,13 +44,19 @@ export function McpActionDetailPage({ actionId }: { actionId: string }) {
     setError("");
     setNotice("");
     try {
-      await adminFetch(`/api/admin/mcp/actions/${encodeURIComponent(actionId)}/decision`, {
+      const response = await adminFetch<{ data: ActionDetail }>(`/api/admin/mcp/actions/${encodeURIComponent(actionId)}/decision`, {
         method: "POST", body: JSON.stringify({ decision, password, code }),
       });
+      const authoritative = apiData<ActionDetail>(response);
+      setAction(authoritative);
       setPassword("");
       setCode("");
-      setNotice(decision === "approved" ? "Action approved. Execution remains subject to current authorization and state checks." : "Action rejected.");
-      await load();
+      const notice = authoritative.status === decision
+        ? decision === "approved" ? "Action approved. Execution remains subject to current authorization and state checks." : "Action rejected."
+        : authoritative.status === "expired" ? "The action expired before the decision was recorded."
+          : `The action is already ${authoritative.status}. The requested decision was not recorded.`;
+      setNotice(notice);
+      try { await load(); } catch { /* keep the authoritative response already displayed */ }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The action decision could not be saved.");
     } finally {

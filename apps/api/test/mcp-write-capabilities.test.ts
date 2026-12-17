@@ -159,12 +159,12 @@ test("all service-backed write adapters use domain services and return safe comm
     adminCategoryUpdate: async () => { calls.push("update_category"); return { id, revision: 2, description: "private copy" }; },
     adminVariantCreate: async () => { calls.push("create_variant"); return { id, productId: id, revision: 1, priceKobo: "1000" }; },
     adminVariant: async () => ({ id, productId: id, priceKobo: "1000", isActive: true }),
-    adminVariantUpdate: async () => { calls.push("update_variant_details"); return { id, productId: id, revision: 2, priceKobo: "1200", onHand: 5 }; },
+    adminVariantUpdate: async () => { calls.push("update_variant_details"); return { id, productId: id, revision: 2, priceKobo: "1200", isActive: true, onHand: 5 }; },
     adjustVariantStock: async () => { calls.push("adjust_variant_stock"); return { id, before: 5, onHand: 4, reserved: 1, available: 3, revision: 2 }; },
   };
   const fulfilment = {
     transition: async () => { calls.push("transition_fulfilment"); return { orderReference: "ARY-1", fulfilmentStatus: "processing", version: "2026-01-01T00:00:00.000000Z", unchanged: false }; },
-    createQuote: async () => { calls.push("create_delivery_quote"); return { id, amountKobo: "1000", currency: "NGN", status: "quoted", notes: "private note" }; },
+    createQuote: async () => { calls.push("create_delivery_quote"); return { id, orderId: id, amountKobo: "1000", currency: "NGN", status: "quoted", notes: "private note" }; },
     updateQuote: async () => { calls.push("update_delivery_quote_status"); return { id, status: "accepted", notes: "private note" }; },
     recordDeliveryPayment: async () => { calls.push("record_delivery_payment"); return { id, quoteId: id, status: "paid", unchanged: false, notes: "private note" }; },
   };
@@ -198,10 +198,10 @@ test("all service-backed write adapters use domain services and return safe comm
     { id, revision: 1 },
     { id, revision: 2 },
     { id, productId: id, revision: 1 },
-    { id, productId: id, revision: 2 },
+    { id, productId: id, priceKobo: "1200", isActive: true, revision: 2 },
     { id, before: 5, onHand: 4, reserved: 1, available: 3, revision: 2 },
     { orderReference: "ARY-1", fulfilmentStatus: "processing", version: expectedVersion, unchanged: false },
-    { id, amountKobo: "1000", currency: "NGN", status: "quoted" },
+    { id, orderId: id, amountKobo: "1000", currency: "NGN", status: "quoted" },
     { id, status: "accepted" },
     { id, quoteId: id, status: "paid", unchanged: false },
     { version: 2 },

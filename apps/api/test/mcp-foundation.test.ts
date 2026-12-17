@@ -9,7 +9,7 @@ import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
 import { McpService, type McpHttpApp } from "../src/mcp/mcp.service.js";
 import { loadMcpRouteConfiguration, validateEnvironment } from "../src/runtime-config.js";
 import { hasDiagnosticScope, parseMcpScopeString, parseMcpScopes } from "../src/mcp/mcp-scopes.js";
-import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
+import { oidcRecordLookupKey, PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import { matchesMcpRequestHeaders, mcpHeaderMismatchResponse } from "../src/mcp/mcp-request-headers.js";
 
 test("MCP request headers match the JSON-RPC method, protocol version and named capability", () => {
@@ -630,19 +630,22 @@ test("execution locks and rechecks owner and write generations before claiming t
       client_id: action.oauth_client_id, client_revoked_at: null, grant_version: 1,
       grant_scopes: ["catalogue:write"], grant_revoked_at: null, provider_grant_id: "provider-grant", owner_admin_id: 1,
     }], rowCount: 1 };
-    if (sql.includes("from mcp_oauth_records")) return { rows: accessTokenExists ? [{ model: "AccessToken" }, { model: "RefreshToken" }] : [], rowCount: accessTokenExists ? 2 : 0 };
+    if (sql.includes("model='Grant'")) return { rows: [{ payload: { clientId: action.oauth_client_id, resources: { "https://api.example.test/mcp": "catalogue:write" } }, valid: true }], rowCount: 1 };
+    if (sql.includes("model='AccessToken'") && sql.includes("select payload")) return { rows: accessTokenExists ? [{ payload: { clientId: action.oauth_client_id, grantId: "provider-grant", scope: "catalogue:write", aud: "https://api.example.test/mcp" } }] : [], rowCount: accessTokenExists ? 1 : 0 };
+    if (sql.includes("model='AccessToken'")) return { rows: accessTokenExists ? [{ valid: true }] : [], rowCount: accessTokenExists ? 1 : 0 };
+    if (sql.includes("select expires_at>clock_timestamp()")) return { rows: [{ valid: true }], rowCount: 1 };
     if (sql.includes("select * from mcp_actions")) return { rows: [action], rowCount: 1 };
     if (sql.includes("update mcp_actions set status='executing'")) return { rows: [{ ...action, status: "executing" }], rowCount: 1 };
     return { rows: [], rowCount: 1 };
   } } };
   const persistence = new McpPersistenceService({} as Pool);
-  const identity = { actionId: action.id, integrationId: action.integration_id, oauthClientId: action.oauth_client_id, scopes: ["catalogue:write"] };
+  const identity = { actionId: action.id, integrationId: action.integration_id, oauthClientId: action.oauth_client_id, scopes: ["catalogue:write"], accessTokenRecordId: "a".repeat(64), providerGrantId: "provider-grant", providerGrantRecordId: oidcRecordLookupKey("provider-grant"), resourceAudience: "https://api.example.test/mcp" };
   const executing = await persistence.beginActionExecution(transaction as never, identity);
   assert.equal(executing.status, "executing");
   assert.match(statements[0]!, /pg_advisory_xact_lock/);
   assert.match(statements[1]!, /s\.write_generation/);
-  assert.match(statements[2]!, /mcp_oauth_records.*for update/s);
-  assert.ok(statements.indexOf(statements.find((sql) => sql.includes("from mcp_oauth_records"))!) < statements.findIndex((sql) => sql.includes("select * from mcp_actions")));
+  assert.match(statements[2]!, /model='Grant'.*for update/s);
+  assert.ok(statements.indexOf(statements.find((sql) => sql.includes("model='AccessToken'") && sql.includes("select payload"))!) < statements.findIndex((sql) => sql.includes("select * from mcp_actions")));
 
   writeEnabled = false;
   const deniedStatements: string[] = [];

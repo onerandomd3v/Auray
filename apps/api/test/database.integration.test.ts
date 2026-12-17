@@ -16,7 +16,7 @@ import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { McpService } from "../src/mcp/mcp.service.js";
 import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
 import { MCP_WRITE_CAPABILITIES, mcpWriteOperationIdentity, type McpWriteActor } from "../src/mcp/mcp-write-capabilities.js";
-import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
+import { oidcRecordLookupKey, PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
 import type Provider from "oidc-provider";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../src/catalogue/catalogue.service.js";
@@ -587,8 +587,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         [original.recordId, original.clientId, createHash("sha256").update(randomUUID()).digest("hex"), `activity-${randomUUID()}`],
       )).rows[0]!;
       await pool.query(
-        `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome)
-         values($1,'integration',$2,$3,'update_product_content','proposed','succeeded')`,
+        `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome,created_at)
+         values($1,'integration',$2,$3,'update_product_content','proposed','succeeded',clock_timestamp())`,
         [activityAction.id, original.recordId, original.clientId],
       );
       const activity = await persistence.ownerActionActivity(1);
@@ -741,7 +741,143 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         integrationId: actionClient.recordId,
         oauthClientId: actionClient.clientId,
         scopes: requiredScopes,
+        accessTokenRecordId: oidcRecordLookupKey((actionTokenResponse.body as { access_token: string }).access_token),
+        providerGrantId: actionAuthorization.grantId,
+        providerGrantRecordId: oidcRecordLookupKey(actionAuthorization.grantId),
+        resourceAudience: resourceUri,
       };
+      const exactToken = (await pool.query<{ payload: Record<string, unknown>; expires_at: Date }>(
+        "select payload,expires_at from mcp_oauth_records where model='AccessToken' and record_id=$1 and grant_id=$2",
+        [executionIdentity.accessTokenRecordId, executionIdentity.providerGrantId],
+      )).rows[0];
+      assert.ok(exactToken, "the authenticated access token has its own persisted OAuth record");
+      const siblingRecordId = oidcRecordLookupKey(`sibling-access-${randomUUID()}`);
+      await pool.query(
+        "insert into mcp_oauth_records(model,record_id,payload,grant_id,expires_at) values('AccessToken',$1,$2::jsonb,$3,clock_timestamp()+interval '5 minutes')",
+        [siblingRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId],
+      );
+      const assertExactTokenRejected = async () => {
+        const client = await pool.connect();
+        try {
+          await client.query("begin");
+          await assert.rejects(persistence.beginActionExecution({ kind: "postgres", handle: client }, executionIdentity),
+            (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_ACCESS_TOKEN_INVALID");
+          await client.query("rollback");
+        } catch (error) { await client.query("rollback").catch(() => undefined); throw error; }
+        finally { client.release(); }
+      };
+      await pool.query("update mcp_oauth_records set expires_at=clock_timestamp()-interval '1 millisecond' where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+      await assertExactTokenRejected();
+      assert.ok((await pool.query("select 1 from mcp_oauth_records where model='AccessToken' and record_id=$1 and expires_at>clock_timestamp()", [siblingRecordId])).rowCount === 1,
+        "a live sibling token in the grant cannot authorize an expired request token");
+      await pool.query("update mcp_oauth_records set expires_at=$2 where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId, exactToken.expires_at]);
+      const removedToken = await pool.query("delete from mcp_oauth_records where model='AccessToken' and record_id=$1", [executionIdentity.accessTokenRecordId]);
+      assert.equal(removedToken.rowCount, 1);
+      await assertExactTokenRejected();
+      assert.ok((await pool.query("select 1 from mcp_oauth_records where model='AccessToken' and record_id=$1 and expires_at>clock_timestamp()", [siblingRecordId])).rowCount === 1,
+        "a live sibling token in the grant cannot authorize a revoked request token");
+      await pool.query(
+        "insert into mcp_oauth_records(model,record_id,payload,grant_id,expires_at) values('AccessToken',$1,$2::jsonb,$3,$4)",
+        [executionIdentity.accessTokenRecordId, JSON.stringify(exactToken.payload), executionIdentity.providerGrantId, exactToken.expires_at],
+      );
+      await pool.query("delete from mcp_oauth_records where model='AccessToken' and record_id=$1", [siblingRecordId]);
+      const raceKey = `mcp-race-${randomUUID()}`;
+      const raceArguments = { categoryId: randomUUID(), slug: `mcp-replay-${randomUUID()}`, name: `MCP replay ${randomUUID()}` };
+      const raceProposal = {
+        ownerAdminId: authorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+        capability: "create_product_draft", schemaVersion: 1, normalizedArguments: raceArguments,
+        requestDigest: mcpWriteOperationIdentity("create_product_draft", raceArguments), idempotencyKey: raceKey,
+        operationTarget: "create_product_draft:new", expectedState: {}, requiredScopes: ["catalogue:write"],
+        grantVersion: authorization.grantVersion, ownerAccessGeneration: authorization.ownerAccessGeneration,
+        writeGateGeneration: authorization.writeGateGeneration, risk: "routine" as const, expiresAt: new Date(Date.now() + 60_000),
+      };
+      const concurrentReservations = await Promise.all([persistence.createActionProposal(raceProposal), persistence.createActionProposal(raceProposal)]);
+      assert.equal(concurrentReservations.filter((entry) => !entry.replayed).length, 1, "a concurrent first submission reserves one durable idempotency action");
+      assert.equal(concurrentReservations[0]!.action.id, concurrentReservations[1]!.action.id);
+      const changedRaceArguments = { ...raceArguments, name: "Changed request" };
+      await assert.rejects(persistence.createActionProposal({ ...raceProposal, normalizedArguments: changedRaceArguments, requestDigest: mcpWriteOperationIdentity("create_product_draft", changedRaceArguments) }),
+        (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_IDEMPOTENCY_CONFLICT");
+      const reservedReplay = concurrentReservations[0]!.action;
+      await pool.query("update mcp_actions set status='committed',outcome='committed',safe_result='{}'::jsonb,operation_target='product:removed-after-commit' where id=$1", [reservedReplay.id]);
+      const durableReplay = await persistence.findActionByIdempotency(authorization.ownerAdminId, actionClient.recordId, actionClient.clientId, "create_product_draft", raceKey, raceProposal.requestDigest);
+      assert.equal(durableReplay?.id, reservedReplay.id);
+      assert.equal(durableReplay?.status, "committed", "durable replay remains available after the target-state snapshot changes");
+      const createExpiredApproval = async (idempotencyKey: string) => {
+        const expiredProposal = await persistence.createActionProposal({
+          ownerAdminId: authorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+          capability: "update_product_content", schemaVersion: 1, normalizedArguments: arguments_,
+          requestDigest: mcpWriteOperationIdentity("update_product_content", arguments_), idempotencyKey,
+          operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+          grantVersion: authorization.grantVersion, ownerAccessGeneration: authorization.ownerAccessGeneration,
+          writeGateGeneration: authorization.writeGateGeneration, risk: "sensitive", expiresAt: new Date(Date.now() + 60_000),
+        });
+        await persistence.decideAction(expiredProposal.action.id, 1, "approved", { method: "fresh_password_totp", verifiedAt: new Date().toISOString() });
+        await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [expiredProposal.action.id]);
+        return expiredProposal.action;
+      };
+      const expiredPoolAction = await createExpiredApproval(`expired-pool-${randomUUID()}`);
+      const expiredPoolClient = await pool.connect();
+      try {
+        await expiredPoolClient.query("begin");
+        await assert.rejects(persistence.beginActionExecution({ kind: "postgres", handle: expiredPoolClient }, { ...executionIdentity, actionId: expiredPoolAction.id }),
+          (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_EXPIRED");
+        await expiredPoolClient.query("commit");
+      } catch (error) { await expiredPoolClient.query("rollback").catch(() => undefined); throw error; }
+      finally { expiredPoolClient.release(); }
+      const expiredDrizzleAction = await createExpiredApproval(`expired-drizzle-${randomUUID()}`);
+      await db.transaction(async (transaction) => {
+        await assert.rejects(persistence.beginActionExecution({ kind: "drizzle", handle: transaction }, { ...executionIdentity, actionId: expiredDrizzleAction.id }),
+          (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_EXPIRED");
+      });
+      for (const expiredAction of [expiredPoolAction, expiredDrizzleAction]) {
+        const savedExpired = await persistence.actionForExecution(expiredAction.id, actionClient.recordId, actionClient.clientId);
+        assert.equal(savedExpired?.status, "approved", "failed transaction acceptance cannot persist an execution claim or outcome");
+        assert.equal(savedExpired?.safe_result, null);
+        assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event in ('execution_started','committed')", [expiredAction.id])).rows[0]!.count), 0,
+          "expired approval produces neither an execution event nor a committed result through either transaction adapter");
+      }
+      const expireWhileWaiting = async (adapterKind: "postgres" | "drizzle") => {
+        const waitingProposal = await persistence.createActionProposal({
+          ownerAdminId: authorization.ownerAdminId, integrationId: actionClient.recordId, oauthClientId: actionClient.clientId,
+          capability: "update_product_content", schemaVersion: 1, normalizedArguments: arguments_,
+          requestDigest: mcpWriteOperationIdentity("update_product_content", arguments_), idempotencyKey: `expiry-wait-${adapterKind}-${randomUUID()}`,
+          operationTarget: `product:${productId}`, expectedState: { revision: 1 }, requiredScopes,
+          grantVersion: authorization.grantVersion, ownerAccessGeneration: authorization.ownerAccessGeneration,
+          writeGateGeneration: authorization.writeGateGeneration, risk: "sensitive", expiresAt: new Date(Date.now() + 60_000),
+        });
+        await persistence.decideAction(waitingProposal.action.id, 1, "approved", { method: "fresh_password_totp", verifiedAt: new Date().toISOString() });
+        const lockHolder = await pool.connect();
+        await lockHolder.query("select pg_advisory_lock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+        const executeClaim = async () => {
+          if (adapterKind === "drizzle") {
+            await db.transaction(async (transaction) => {
+              await persistence.beginActionExecution({ kind: "drizzle", handle: transaction }, { ...executionIdentity, actionId: waitingProposal.action.id });
+            });
+            return;
+          }
+          const client = await pool.connect();
+          try {
+            await client.query("begin");
+            await persistence.beginActionExecution({ kind: "postgres", handle: client }, { ...executionIdentity, actionId: waitingProposal.action.id });
+            await client.query("commit");
+          } catch (error) { await client.query("rollback").catch(() => undefined); throw error; }
+          finally { client.release(); }
+        };
+        const claim = executeClaim();
+        try {
+          await waitForAdvisoryLockWaiters(pool, 1);
+          await pool.query("update mcp_actions set expires_at=clock_timestamp()-interval '1 millisecond' where id=$1", [waitingProposal.action.id]);
+        } finally {
+          await lockHolder.query("select pg_advisory_unlock($1,hashtext($2))", [5_065_552, actionClient.recordId]);
+          lockHolder.release();
+        }
+        await assert.rejects(claim, (error: unknown) => error instanceof Error && "getResponse" in error && (error as { getResponse(): { code?: string } }).getResponse().code === "MCP_ACTION_EXPIRED");
+        const saved = await persistence.actionForExecution(waitingProposal.action.id, actionClient.recordId, actionClient.clientId);
+        assert.equal(saved?.status, "approved");
+        assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event in ('execution_started','committed')", [waitingProposal.action.id])).rows[0]!.count), 0);
+      };
+      await expireWhileWaiting("postgres");
+      await expireWhileWaiting("drizzle");
       const firstExecution = await pool.connect();
       const competingExecution = await pool.connect();
       let completedAction: Awaited<ReturnType<typeof persistence.beginActionExecution>> | undefined;
@@ -753,7 +889,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         await waitForAdvisoryLockWaiters(pool, 1);
         const providerRevocation = adapter("AccessToken").revokeByGrantId(actionAuthorization.grantId);
         await waitForLockWaiters(pool, 1, "delete from mcp_oauth_records where grant_id");
-        await persistence.completeActionExecution({ kind: "postgres", handle: firstExecution }, completedAction, { productId, status: "updated" });
+        await persistence.completeActionExecution({ kind: "postgres", handle: firstExecution }, completedAction, { productId, status: "updated" }, executionIdentity);
         await firstExecution.query("commit");
         await providerRevocation;
         await assert.rejects(duplicate);
@@ -773,6 +909,20 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.deepEqual(committedAction?.safe_result, { productId, status: "updated" });
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='committed'", [action.id])).rows[0]!.count), 1,
         "a repeated execution request cannot add a second committed event");
+      const lifecycle = await pool.query<{ event: string; created_at: Date; timestamp_matches_action: boolean }>(
+        `select e.event,e.created_at,e.created_at=case e.event when 'execution_started' then a.execution_started_at else a.execution_finished_at end as timestamp_matches_action
+         from mcp_action_events e join mcp_actions a on a.id=e.action_id
+         where e.action_id=$1 and e.event in ('execution_started','committed')`, [action.id],
+      );
+      const startedEvent = lifecycle.rows.find((row) => row.event === "execution_started");
+      const committedEvent = lifecycle.rows.find((row) => row.event === "committed");
+      assert.equal(startedEvent?.timestamp_matches_action, true);
+      assert.equal(committedEvent?.timestamp_matches_action, true);
+      await pool.query("update mcp_action_events set created_at=$2 where action_id=$1 and event='execution_started'", [action.id, committedEvent!.created_at]);
+      const boundedActivity = await persistence.ownerActionActivity(1, 100);
+      const relatedActivity = boundedActivity.filter((row) => row.details.actionId === action.id);
+      assert.ok(relatedActivity.findIndex((row) => row.action === "committed") < relatedActivity.findIndex((row) => row.action === "execution_started"),
+        "when occurrence timestamps tie, the bounded owner activity feed puts the completion event before the earlier start event");
 
       await persistence.setOwnerWriteGate(true, 1);
       const revokedFirstClient = await register("Revocation-before-execution client");
@@ -814,6 +964,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           integrationId: revokedFirstClient.recordId,
           oauthClientId: revokedFirstClient.clientId,
           scopes: requiredScopes,
+          accessTokenRecordId: oidcRecordLookupKey((revokedFirstTokenResponse.body as { access_token: string }).access_token),
+          providerGrantId: revokedFirstAuthorization.grantId,
+          providerGrantRecordId: oidcRecordLookupKey(revokedFirstAuthorization.grantId),
+          resourceAudience: resourceUri,
         }));
         await revokedFirstExecution.query("rollback");
       } finally {

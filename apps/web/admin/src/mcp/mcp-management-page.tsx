@@ -13,6 +13,7 @@ type Integration = { id: string; clientId: string; name: string; applicationType
 type Activity = { action: string; outcome: string; occurredAt: string; clientName: string | null; details: Record<string, unknown> & { tool?: string; clientId?: string; requestId?: string } };
 type ActionActivity = { action: string; outcome: string; occurredAt: string; clientName: string; details: { actionId: string; capability: string; target: string; risk: string; status: string } };
 type ScopeOption = { id: string; label: string; description: string };
+type DecisionResult = { data?: { id: string; status: string } };
 
 const scopes: ScopeOption[] = [
   { id: "mcp:diagnostic", label: "MCP diagnostic", description: "Check that the authorized transport is responding. No business data." },
@@ -83,6 +84,21 @@ export function McpManagementPage() {
     setSaving(true); setError("");
     try { await jsonRequest(path, method, body); await load(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP change could not be saved."); }
+    finally { setSaving(false); }
+  }
+
+  async function decideAction(actionId: string, decision: "approved" | "rejected") {
+    setSaving(true); setError("");
+    try {
+      const response = await jsonRequest(`/api/admin/mcp/actions/${actionId}/decision`, "POST", { decision, password: approvalPassword, code: approvalCode }) as DecisionResult;
+      const authoritative = response.data;
+      if (authoritative?.id === actionId) {
+        setActions((current) => current.filter((action) => action.id !== actionId));
+      }
+      setApprovalPassword(""); setApprovalCode("");
+      try { await load(); } catch { /* keep the authoritative terminal result reflected locally */ }
+      if (authoritative?.status !== decision) setError(authoritative?.status === "expired" ? "The action expired before the decision was recorded." : `The action is already ${authoritative?.status ?? "terminal"}. The requested decision was not recorded.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP action decision could not be saved."); }
     finally { setSaving(false); }
   }
 
@@ -186,7 +202,7 @@ export function McpManagementPage() {
           <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="m-0 text-body">{action.capability.replaceAll("_", " ")}</h3><p className="m-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Integration"} · {action.risk} · expires {new Date(action.expiresAt).toLocaleString()}</p><a className="mt-2 inline-block text-small underline" href={`/mcp/approvals/${action.id}`}>Open action detail</a></div><Badge tone="warning">{action.status}</Badge></div>
           <p className="m-0 text-small">Target: <code>{action.target}</code></p><p className="m-0 text-small">OAuth client: <code className="break-all">{action.oauthClientId}</code></p><p className="m-0 text-small"><strong>Consequence</strong> {actionConsequence(action)}</p><dl className="grid gap-2 border border-border bg-surface p-3 text-small sm:grid-cols-[minmax(10rem,auto)_1fr]">{actionFields(action).map(([label, value]) => <div key={label} className="contents"><dt className="font-medium capitalize">{label}</dt><dd className="m-0 break-words">{value}</dd></div>)}</dl>
           <div className="grid gap-3 sm:grid-cols-2"><InputField id={`mcp-action-password-${action.id}`} label="Confirm owner password" type="password" value={approvalPassword} onChange={setApprovalPassword} /><InputField id={`mcp-action-code-${action.id}`} label="Authenticator code" value={approvalCode} onChange={setApprovalCode} /></div>
-          <div className="flex flex-wrap gap-2"><Button disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void submit(`/api/admin/mcp/actions/${action.id}/decision`, "POST", { decision: "approved", password: approvalPassword, code: approvalCode }).then(() => { setApprovalPassword(""); setApprovalCode(""); })}>Approve exact action</Button><Button variant="danger" disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void submit(`/api/admin/mcp/actions/${action.id}/decision`, "POST", { decision: "rejected", password: approvalPassword, code: approvalCode }).then(() => { setApprovalPassword(""); setApprovalCode(""); })}>Reject</Button></div>
+          <div className="flex flex-wrap gap-2"><Button disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void decideAction(action.id, "approved")}>Approve exact action</Button><Button variant="danger" disabled={saving || !approvalPassword || !/^\d{6}$/.test(approvalCode)} onClick={() => void decideAction(action.id, "rejected")}>Reject</Button></div>
         </article>)}
       </section>
 

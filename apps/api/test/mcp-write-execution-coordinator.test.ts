@@ -4,6 +4,8 @@ import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { McpWriteExecutionCoordinator } from "../src/mcp/mcp-write-execution-coordinator.js";
 import type { McpIntegrationContext } from "../src/mcp/mcp-analytics-tools.js";
 import type { McpActionRow } from "../src/mcp/mcp-persistence.service.js";
+import { mcpWriteOperationIdentity } from "../src/mcp/mcp-write-capabilities.js";
+import { projectMcpWriteResult } from "../src/mcp/mcp-write-adapters.js";
 
 const actionId = "00000000-0000-4000-8000-000000000001";
 const integrationId = "00000000-0000-4000-8000-000000000002";
@@ -50,6 +52,7 @@ test("sensitive submission persists a proposal and does not call the domain muta
   const persistence = {
     writeGateState: async () => ({ enabled: true }),
     actionAuthorizationSnapshot: async () => ({ ownerAdminId: 1, grantVersion: 1, ownerAccessGeneration: 1, writeGateGeneration: 1 }),
+    findActionByIdempotency: async () => undefined,
     createActionProposal: async () => ({ action: proposal, replayed: false }),
   };
   const adapters = {
@@ -90,6 +93,7 @@ test("stock proposal stores observed quantities and rejects stale proposal revis
   const persistence = {
     writeGateState: async () => ({ enabled: true }),
     actionAuthorizationSnapshot: async () => ({ ownerAdminId: 1, grantVersion: 1, ownerAccessGeneration: 1, writeGateGeneration: 1 }),
+    findActionByIdempotency: async () => undefined,
     createActionProposal: async (input: Record<string, unknown>) => { proposalInput = input; return { action: proposal, replayed: false }; },
   };
   const adapters = {
@@ -117,6 +121,47 @@ test("stock proposal stores observed quantities and rejects stale proposal revis
     if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
     if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
   }
+});
+
+test("committed stock idempotency replay precedes mutable target and revision checks", async () => {
+  const input = { id: "00000000-0000-4000-8000-000000000003", expectedStockRevision: 6, onHand: 10, reason: "Counted" };
+  const saved = action({ capability: "adjust_variant_stock", status: "committed", normalized_arguments: input,
+    required_scopes: ["inventory:adjust", "inventory:read"], request_digest: mcpWriteOperationIdentity("adjust_variant_stock", input),
+    safe_result: { variantId: input.id, beforeOnHand: 8, onHand: 10, reserved: 3, available: 7, revision: 7 } });
+  let mutableReads = 0;
+  const persistence = {
+    writeGateState: async () => ({ enabled: true }),
+    actionAuthorizationSnapshot: async () => ({ ownerAdminId: 1, grantVersion: 1, ownerAccessGeneration: 1, writeGateGeneration: 1 }),
+    findActionByIdempotency: async () => saved,
+    createActionProposal: async () => { throw new Error("replay must not reserve another proposal"); },
+  };
+  const adapters = { classifyRisk: async () => { mutableReads += 1; throw new Error("target is no longer available"); }, proposalState: async () => { mutableReads += 1; throw new Error("revision advanced"); } };
+  const coordinator = new McpWriteExecutionCoordinator(persistence as never, adapters as never);
+  const priorGate = process.env.MCP_EXTERNAL_WRITES_ENABLED;
+  const priorAllowlist = process.env.MCP_WRITE_CAPABILITIES;
+  process.env.MCP_EXTERNAL_WRITES_ENABLED = "true"; process.env.MCP_WRITE_CAPABILITIES = "adjust_variant_stock";
+  try {
+    const result = await coordinator.submit({ ...context, scopes: ["inventory:adjust", "inventory:read"] }, "adjust_variant_stock", input, saved.idempotency_key);
+    assert.equal(result.status, "committed"); assert.equal(result.replayed, true);
+    assert.deepEqual(result.result, saved.safe_result);
+    assert.equal(mutableReads, 0);
+  } finally {
+    if (priorGate === undefined) delete process.env.MCP_EXTERNAL_WRITES_ENABLED; else process.env.MCP_EXTERNAL_WRITES_ENABLED = priorGate;
+    if (priorAllowlist === undefined) delete process.env.MCP_WRITE_CAPABILITIES; else process.env.MCP_WRITE_CAPABILITIES = priorAllowlist;
+  }
+});
+
+test("persisted action projections retain authoritative fields and exclude catalogue stock", () => {
+  assert.deepEqual(projectMcpWriteResult("set_product_status", { id: "p", status: "published", revision: 8, unchanged: true }),
+    { id: "p", status: "published", revision: 8, unchanged: true });
+  assert.deepEqual(projectMcpWriteResult("record_delivery_payment", { id: "e", status: "paid", unchanged: false }, { quoteId: null }),
+    { id: "e", status: "paid", unchanged: false, quoteId: null });
+  assert.deepEqual(projectMcpWriteResult("create_variant", { id: "v", productId: "p", revision: 1, onHand: 0 }),
+    { id: "v", productId: "p", revision: 1 });
+  assert.deepEqual(projectMcpWriteResult("update_variant_details", { id: "v", productId: "p", priceKobo: "500", isActive: true, revision: 2, onHand: 7 }),
+    { id: "v", productId: "p", priceKobo: "500", isActive: true, revision: 2 });
+  assert.deepEqual(projectMcpWriteResult("adjust_variant_stock", { variantId: "v", onHand: 7, reserved: 2, available: 5, revision: 3 }),
+    { variantId: "v", onHand: 7, reserved: 2, available: 5, revision: 3 });
 });
 
 test("approved execution rechecks the deployment capability allowlist", async () => {

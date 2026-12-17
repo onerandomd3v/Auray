@@ -7,7 +7,7 @@ import { Input } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
 import { adminFetch } from "../client/admin-fetch";
 
-type ConsentDetails = { interactionId: string; clientName: string; requestedScopes: string[]; availableScopes: string[]; expiresAt: string };
+type ConsentDetails = { interactionId: string; clientName: string; requestedScopes: string[]; availableScopes: string[]; expiresAt: string; scopeDescriptions?: Record<string, string> };
 type ScopeOption = { id: string; label: string; description: string };
 
 const scopeLabels: Record<string, ScopeOption> = {
@@ -15,22 +15,22 @@ const scopeLabels: Record<string, ScopeOption> = {
   "analytics:read": { id: "analytics:read", label: "Business analytics", description: "Read period metrics, sales trends, product rankings and current operations." },
   "analytics:customers:read": { id: "analytics:customers:read", label: "Customer analytics", description: "Read customer cohort and trend sections when the customer-read feature is enabled." },
   "catalogue:read": { id: "catalogue:read", label: "Catalogue read", description: "Read bounded product, category, variant and existing public image metadata. Stock quantities also require inventory read." },
-  "catalogue:write": { id: "catalogue:write", label: "Catalogue changes", description: "Unavailable for consent until shared write safeguards are reviewed." },
+  "catalogue:write": { id: "catalogue:write", label: "Catalogue changes", description: "Allowlisted catalogue changes need active write gates. Sensitive changes need explicit owner approval and current state checks." },
   "inventory:read": { id: "inventory:read", label: "Inventory read", description: "Read inventory alerts and stock quantities included with catalogue variant details." },
-  "inventory:adjust": { id: "inventory:adjust", label: "Inventory adjustments", description: "Unavailable for consent until shared write safeguards are reviewed. Inventory read is also required." },
+  "inventory:adjust": { id: "inventory:adjust", label: "Inventory adjustments", description: "Must be granted with inventory:read. Every stock adjustment needs explicit owner approval and a current revision check." },
   "orders:read": { id: "orders:read", label: "Orders read", description: "Search and read order details and recent order summaries. Customer fields require customers:read and the customer-read feature gate." },
   "fulfilment:read": { id: "fulfilment:read", label: "Fulfilment read", description: "Read the bounded fulfilment queue and fulfilment status. Delivery details also require delivery read." },
-  "fulfilment:write": { id: "fulfilment:write", label: "Fulfilment changes", description: "Unavailable for consent until shared write safeguards are reviewed." },
+  "fulfilment:write": { id: "fulfilment:write", label: "Fulfilment changes", description: "Allowlisted fulfilment transitions need explicit owner approval and current order-state checks." },
   "delivery:read": { id: "delivery:read", label: "Delivery read", description: "Read delivery quote metadata and allowlisted delivery state and history. Free-form notes are omitted." },
-  "delivery:write": { id: "delivery:write", label: "Delivery changes", description: "Unavailable for consent until shared write safeguards are reviewed." },
+  "delivery:write": { id: "delivery:write", label: "Delivery changes", description: "Allowlisted delivery changes need explicit owner approval. Delivery payments remain separate from product payment." },
   "customers:read": { id: "customers:read", label: "Customer records", description: "Read minimized customer directory, correction targets and gated order customer details. Requires the customer-read feature gate." },
   "customers:financial:read": { id: "customers:financial:read", label: "Customer financial history", description: "Additional permission for customer spend and order financial history. Also requires customers:read." },
-  "actions:status": { id: "actions:status", label: "Action status", description: "Reserved for a future phase. Action status is unavailable." },
-  "customers:correct": { id: "customers:correct", label: "Customer association correction", description: "Unavailable until trusted owner verification is handled by the shared safeguards." },
+  "actions:status": { id: "actions:status", label: "Action status", description: "Read this integration's own action status and authorized safe results. This cannot execute or retry an action." },
+  "customers:correct": { id: "customers:correct", label: "Customer association correction", description: "Allowlisted association corrections need fresh owner approval and current association checks." },
   "refunds:read": { id: "refunds:read", label: "Refund review", description: "Read bounded refund review items, allowlisted lifecycle history and safe refund summaries." },
   "refunds:initiate": { id: "refunds:initiate", label: "Refund initiation", description: "Unavailable until high-impact owner verification and durable provider-intent safeguards are reviewed." },
   "settings:read": { id: "settings:read", label: "Business settings read", description: "Read only the public allowlisted business contact settings." },
-  "settings:write": { id: "settings:write", label: "Business settings changes", description: "Unavailable for consent until shared write safeguards are reviewed." },
+  "settings:write": { id: "settings:write", label: "Business settings changes", description: "Allowlisted public setting changes need explicit owner approval and a current version check." },
 };
 
 export function McpConsentPage({ interactionId }: { interactionId: string }) {
@@ -85,7 +85,7 @@ export function McpConsentPage({ interactionId }: { interactionId: string }) {
             {details.availableScopes.map((scope) => {
               const item = scopeLabels[scope];
               if (!item) return null;
-              return <label key={scope} className="flex items-start gap-3 text-small"><input className="mt-1" type="checkbox" checked={selected.includes(scope)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, scope] : current.filter((value) => value !== scope))} /><span><strong>{item.label}</strong><br /><span className="text-text-muted">{item.description}</span></span></label>;
+              return <label key={scope} className="flex items-start gap-3 text-small"><input className="mt-1" type="checkbox" checked={selected.includes(scope)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, scope] : current.filter((value) => value !== scope))} /><span><strong>{item.label}</strong><br /><span className="text-text-muted">{details.scopeDescriptions?.[scope] ?? item.description}</span></span></label>;
             })}
             {details.requestedScopes.some((scope) => !details.availableScopes.includes(scope)) && <p className="m-0 text-small text-warning">Some requested permissions are unavailable and will not be granted.</p>}
           </fieldset>

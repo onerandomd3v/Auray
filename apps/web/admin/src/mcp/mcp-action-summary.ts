@@ -17,7 +17,9 @@ export function actionFields(action: PendingAction): Array<[string, string]> {
   const fields: Array<[string, string]> = [];
   const flatten = (key: string, value: unknown): void => {
     const label = key.replaceAll(/([a-z])([A-Z])/g, "$1 $2").replaceAll("_", " ");
-    if (/email|phone|address|customerName|notes?/i.test(key)) {
+    if (action.capability === "update_business_settings" && ["businessName", "supportEmail", "supportPhone", "businessAddress", "whatsappUrl", "lowStockThreshold"].includes(key)) {
+      fields.push([label, value === null ? "Clears existing value" : String(value)]);
+    } else if (/email|phone|address|customerName|notes?/i.test(key)) {
       fields.push([label, "Hidden for privacy"]);
     } else if (Array.isArray(value)) {
       value.forEach((item, index) => flatten(`${key} ${index + 1}`, item));

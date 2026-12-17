@@ -5,6 +5,8 @@ import type { McpScope } from "./mcp-scopes.js";
 import type { McpReadActor, McpCatalogueReadService, McpOrderReadService, McpCustomerReadService, McpRefundSettingsReadService } from "./mcp-read-services.js";
 import { executeAuditedMcpRead, type McpReadAudit } from "./mcp-tool-results.js";
 import { VARIANT_CURSOR_MAX_LENGTH } from "../catalogue/catalogue-cursors.js";
+import { projectMcpWriteResult } from "./mcp-write-adapters.js";
+import type { McpWriteCapability } from "./mcp-write-capabilities.js";
 
 type AuditRead = McpReadAudit;
 const uuidSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -87,7 +89,7 @@ export function registerMcpDomainTools(
     const mayDiscloseResult = action.requiredScopes.every((scope) => actor.scopes.includes(scope as McpScope));
     return {
       id: action.id, capability: action.capability, status: action.status, risk: action.risk,
-      outcome: action.outcome, safeResult: mayDiscloseResult ? action.safeResult : null,
+      outcome: action.outcome, safeResult: mayDiscloseResult ? projectMcpWriteResult(action.capability as McpWriteCapability, action.safeResult) : null,
       safeFailureCode: action.safeFailureCode, expiresAt: action.expiresAt,
       createdAt: action.createdAt, updatedAt: action.updatedAt,
     };

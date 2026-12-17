@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { CatalogueService } from "../catalogue/catalogue.service.js";
 import { FulfilmentService } from "../commerce/fulfilment.service.js";
 import { BusinessSettingsService } from "../settings/business-settings.service.js";
@@ -28,8 +28,8 @@ const safeResultFields: Readonly<Record<McpWriteCapability, readonly string[]>> 
   set_product_status: ["id", "status", "revision", "unchanged"],
   create_category: ["id", "revision"],
   update_category: ["id", "revision"],
-  create_variant: ["id", "productId", "revision", "onHand"],
-  update_variant_details: ["id", "productId", "priceKobo", "isActive", "onHand", "revision"],
+  create_variant: ["id", "productId", "revision"],
+  update_variant_details: ["id", "productId", "priceKobo", "isActive", "revision"],
   adjust_variant_stock: ["variantId", "beforeOnHand", "onHand", "reserved", "available", "revision"],
   transition_fulfilment: ["orderReference", "fulfilmentStatus", "version", "unchanged"],
   create_delivery_quote: ["id", "orderId", "amountKobo", "currency", "status"],
@@ -40,10 +40,14 @@ const safeResultFields: Readonly<Record<McpWriteCapability, readonly string[]>> 
   update_business_settings: ["version"],
 };
 
-export function projectMcpWriteResult(capability: McpWriteCapability, value: unknown): Record<string, unknown> {
+export function projectMcpWriteResult(capability: McpWriteCapability, value: unknown, normalizedInput?: Record<string, unknown>): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
   const source = value as Record<string, unknown>;
-  return Object.fromEntries(safeResultFields[capability].filter((field) => Object.hasOwn(source, field)).map((field) => [field, source[field]]));
+  const fields = safeResultFields[capability];
+  if (!fields) return {};
+  const projected = Object.fromEntries(fields.filter((field) => Object.hasOwn(source, field)).map((field) => [field, source[field]]));
+  if (capability === "record_delivery_payment" && normalizedInput) projected.quoteId = normalizedInput.quoteId ?? null;
+  return projected;
 }
 
 /**
@@ -53,10 +57,10 @@ export function projectMcpWriteResult(capability: McpWriteCapability, value: unk
 @Injectable()
 export class McpWriteAdapters {
   constructor(
-    private readonly catalogue: CatalogueService,
-    private readonly fulfilment: FulfilmentService,
-    private readonly settings: BusinessSettingsService,
-    private readonly customers: CustomersService,
+    @Inject(CatalogueService) private readonly catalogue: CatalogueService,
+    @Inject(FulfilmentService) private readonly fulfilment: FulfilmentService,
+    @Inject(BusinessSettingsService) private readonly settings: BusinessSettingsService,
+    @Inject(CustomersService) private readonly customers: CustomersService,
   ) {}
 
   async execute(capability: McpWriteCapability, rawInput: unknown, actor: McpWriteActor): Promise<McpWriteExecutionResult> {
@@ -89,7 +93,7 @@ export class McpWriteAdapters {
       }
       case "set_product_status": {
         const saved = await this.catalogue.adminProductStatus(String(input.id), String(input.status), Number(input.expectedRevision), String(input.expectedStatus), executionActor);
-        return committed(capability, operationIdentity, risk, { id: saved.id, status: saved.status, revision: Number(saved.revision), unchanged: Number(saved.revision) === Number(input.expectedRevision) });
+        return committed(capability, operationIdentity, risk, { id: saved.id, status: saved.status, revision: Number(saved.revision), unchanged: saved.unchanged === true });
       }
       case "create_category": {
         const saved = await this.catalogue.adminCategoryCreate(input, executionActor);
@@ -105,7 +109,7 @@ export class McpWriteAdapters {
       }
       case "update_variant_details": {
         const saved = await this.catalogue.adminVariantUpdate(String(input.id), input.patch as Record<string, unknown>, Number(input.expectedRevision), executionActor);
-        return committed(capability, operationIdentity, risk, { id: saved.id, productId: saved.productId, revision: Number(saved.revision) });
+        return committed(capability, operationIdentity, risk, { id: saved.id, productId: saved.productId, priceKobo: saved.priceKobo, isActive: saved.isActive, revision: Number(saved.revision) });
       }
       case "adjust_variant_stock": {
         const saved = await this.catalogue.adjustVariantStock(String(input.id), Number(input.onHand), Number(input.expectedStockRevision), String(input.reason), executionActor);
@@ -118,7 +122,7 @@ export class McpWriteAdapters {
       case "create_delivery_quote": {
         const expected = deliveryState(input);
         const saved = await this.fulfilment.createQuote(String(input.orderReference), { amountKobo: Number(input.amountKobo), notes: input.notes as string | null | undefined }, null, expected, executionActor);
-        return committed(capability, operationIdentity, risk, { id: saved.id, amountKobo: String(saved.amountKobo), currency: saved.currency, status: saved.status });
+        return committed(capability, operationIdentity, risk, { id: saved.id, orderId: saved.orderId, amountKobo: String(saved.amountKobo), currency: saved.currency, status: saved.status });
       }
       case "update_delivery_quote_status": {
         const expected = deliveryState(input);

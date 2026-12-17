@@ -1,8 +1,8 @@
-import { ConflictException, ForbiddenException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { MCP_WRITE_CAPABILITIES, mcpWriteOperationIdentity, parseMcpWriteInput, type McpWriteActor, type McpWriteCapability } from "./mcp-write-capabilities.js";
 import type { McpScope } from "./mcp-scopes.js";
 import type { McpIntegrationContext } from "./mcp-analytics-tools.js";
-import { McpPersistenceService, type McpActionRow } from "./mcp-persistence.service.js";
+import { McpPersistenceService, type McpActionRow, type McpExecutionTokenBinding } from "./mcp-persistence.service.js";
 import { McpWriteAdapters, projectMcpWriteResult } from "./mcp-write-adapters.js";
 
 const ACTION_LIFETIME_MS = 15 * 60 * 1000;
@@ -33,26 +33,46 @@ function isStaleFailure(error: unknown): boolean {
     /REVISION_CONFLICT|VERSION_CONFLICT|STATE_CONFLICT|EXPECTED|STALE/.test(response.code);
 }
 
+function isExpiredFailure(error: unknown): boolean {
+  if (!(error instanceof ConflictException)) return false;
+  const response = error.getResponse();
+  return typeof response === "object" && response !== null && "code" in response && response.code === "MCP_ACTION_EXPIRED";
+}
+
 @Injectable()
 export class McpWriteExecutionCoordinator {
-  constructor(private readonly persistence: McpPersistenceService, private readonly adapters: McpWriteAdapters) {}
+  constructor(
+    @Inject(McpPersistenceService) private readonly persistence: McpPersistenceService,
+    @Inject(McpWriteAdapters) private readonly adapters: McpWriteAdapters,
+  ) {}
 
   async submit(context: McpIntegrationContext, capability: McpWriteCapability, rawArguments: unknown, idempotencyKey: unknown): Promise<Record<string, unknown>> {
     await this.assertCapabilityEnabled(capability);
     if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) throw new ConflictException({ code: "MCP_IDEMPOTENCY_KEY_REQUIRED" });
     const input = parseMcpWriteInput(capability, rawArguments) as Record<string, unknown>;
     this.assertScopes(context.scopes, capability);
-    const risk = await this.adapters.classifyRisk(capability, input);
-    if (risk === "high-impact") throw new ForbiddenException({ code: "MCP_HIGH_IMPACT_POLICY_UNRESOLVED" });
     if (!MCP_WRITE_CAPABILITIES[capability].externallyExecutable || UNFINISHED_CAPABILITIES.has(capability)) throw new ForbiddenException({ code: "MCP_CAPABILITY_BLOCKED" });
-
     const snapshot = await this.persistence.actionAuthorizationSnapshot(context.integrationId, context.clientId, MCP_WRITE_CAPABILITIES[capability].requiredScopes);
     if (!snapshot) throw new ForbiddenException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
-    const proposalCurrentState = await this.adapters.proposalState(capability, input);
-    if (capability === "adjust_variant_stock" && proposalCurrentState.revision !== input.expectedStockRevision) {
-      throw new ConflictException({ code: "STOCK_REVISION_CONFLICT", currentRevision: proposalCurrentState.revision });
-    }
     const digest = mcpWriteOperationIdentity(capability, input);
+    const existing = await this.persistence.findActionByIdempotency(snapshot.ownerAdminId, context.integrationId, context.clientId, capability, idempotencyKey, digest);
+    if (existing) return this.replayExisting(existing, context, snapshot, digest);
+
+    let risk: Awaited<ReturnType<McpWriteAdapters["classifyRisk"]>>;
+    let proposalCurrentState: Record<string, unknown>;
+    try {
+      risk = await this.adapters.classifyRisk(capability, input);
+      if (risk === "high-impact") throw new ForbiddenException({ code: "MCP_HIGH_IMPACT_POLICY_UNRESOLVED" });
+      proposalCurrentState = await this.adapters.proposalState(capability, input);
+      if (capability === "adjust_variant_stock" && proposalCurrentState.revision !== input.expectedStockRevision) {
+        throw new ConflictException({ code: "STOCK_REVISION_CONFLICT", currentRevision: proposalCurrentState.revision });
+      }
+    } catch (error) {
+      const raced = await this.persistence.findActionByIdempotency(snapshot.ownerAdminId, context.integrationId, context.clientId, capability, idempotencyKey, digest);
+      if (raced) return this.replayExisting(raced, context, snapshot, digest);
+      throw error;
+    }
+
     const reservation = await this.persistence.createActionProposal({
       ownerAdminId: snapshot.ownerAdminId,
       integrationId: context.integrationId,
@@ -75,8 +95,19 @@ export class McpWriteExecutionCoordinator {
       expiresAt: new Date(Date.now() + ACTION_LIFETIME_MS),
     });
 
-    if (reservation.action.status !== "pending" || risk === "sensitive") return this.actionProjection(reservation.action, reservation.replayed);
+    if (reservation.replayed) return this.replayExisting(reservation.action, context, snapshot, digest);
+    if (reservation.action.status !== "pending" || risk === "sensitive") return this.actionProjection(reservation.action, false);
     return this.execute(reservation.action, context, input, reservation.replayed);
+  }
+
+  private replayExisting(action: McpActionRow, context: McpIntegrationContext, snapshot: NonNullable<Awaited<ReturnType<McpPersistenceService["actionAuthorizationSnapshot"]>>>, digest: string): Record<string, unknown> {
+    if (action.owner_admin_id !== snapshot.ownerAdminId || action.grant_version !== snapshot.grantVersion ||
+      action.owner_access_generation !== snapshot.ownerAccessGeneration || action.write_gate_generation !== snapshot.writeGateGeneration || action.request_digest !== digest ||
+      action.required_scopes.some((scope) => !context.scopes.includes(scope as McpScope))) {
+      throw new ConflictException({ code: "MCP_ACTION_AUTHORIZATION_CHANGED" });
+    }
+    if (action.normalized_arguments) this.verifyStoredArguments(action);
+    return this.actionProjection(action, true);
   }
 
   async executeApprovedAction(context: McpIntegrationContext, actionId: string): Promise<Record<string, unknown>> {
@@ -104,6 +135,7 @@ export class McpWriteExecutionCoordinator {
       await this.persistence.recordActionFailure(action.id, "stale", "MCP_ACTION_RISK_CHANGED");
       throw new ConflictException({ code: "MCP_ACTION_RISK_CHANGED" });
     }
+    const tokenBinding = this.executionTokenBinding(context);
     const actor: McpWriteActor = {
       kind: "mcp-integration",
       integrationId: context.integrationId,
@@ -121,6 +153,7 @@ export class McpWriteExecutionCoordinator {
       transactionEntryHook: async (transaction) => {
         const accepted = await this.persistence.beginActionExecution(transaction, {
           actionId: action.id, integrationId: context.integrationId, oauthClientId: context.clientId, scopes: context.scopes,
+          ...tokenBinding,
         });
         if (capability === "correct_order_customer_association" && (!actor.trustedOwnerApproval || accepted.approval_owner_admin_id !== actor.trustedOwnerApproval.ownerAdminId ||
           accepted.id !== actor.trustedOwnerApproval.actionId || accepted.request_digest !== actor.trustedOwnerApproval.operationIdentity ||
@@ -129,10 +162,10 @@ export class McpWriteExecutionCoordinator {
           throw new ConflictException({ code: "MCP_ACTION_OWNER_VERIFICATION_REQUIRED" });
         }
       },
-      transactionResultProjector: (result) => projectMcpWriteResult(capability, result),
+      transactionResultProjector: (result) => projectMcpWriteResult(capability, result, input),
       transactionHook: async (transaction, result) => {
         if (!result) throw new ConflictException({ code: "MCP_ACTION_RESULT_MISSING" });
-        await this.persistence.completeActionExecution(transaction, action, result);
+        await this.persistence.completeActionExecution(transaction, action, result, tokenBinding);
       },
     };
     try {
@@ -147,7 +180,7 @@ export class McpWriteExecutionCoordinator {
       const latest = await this.persistence.actionForExecution(action.id, context.integrationId, context.clientId).catch(() => undefined);
       if (latest?.status === "committed") return this.actionProjection(latest, true);
       const code = safeFailureCode(error);
-      await this.persistence.recordActionFailure(action.id, isStaleFailure(error) ? "stale" : "failed", code).catch(() => undefined);
+      await this.persistence.recordActionFailure(action.id, isExpiredFailure(error) ? "expired" : isStaleFailure(error) ? "stale" : "failed", code).catch(() => undefined);
       throw error;
     }
   }
@@ -167,9 +200,22 @@ export class McpWriteExecutionCoordinator {
       risk: action.risk,
       expiresAt: action.expires_at,
       ...(action.status === "pending" && action.risk !== "routine" ? { approvalUrl: `/mcp/approvals/${action.id}` } : {}),
-      ...(action.status === "committed" ? { result: action.safe_result } : {}),
+      ...(action.status === "committed" ? { result: projectMcpWriteResult(action.capability as McpWriteCapability, action.safe_result) } : {}),
       ...(action.safe_failure_code ? { failureCode: action.safe_failure_code } : {}),
       ...(replayed ? { replayed: true } : {}),
+    };
+  }
+
+  private executionTokenBinding(context: McpIntegrationContext): McpExecutionTokenBinding {
+    if (!context.accessTokenRecordId || !/^[a-f0-9]{64}$/.test(context.accessTokenRecordId) || !context.providerGrantId ||
+      !context.providerGrantRecordId || !/^[a-f0-9]{64}$/.test(context.providerGrantRecordId) || !context.resourceAudience) {
+      throw new ForbiddenException({ code: "MCP_ACTION_TOKEN_BINDING_INVALID" });
+    }
+    return {
+      accessTokenRecordId: context.accessTokenRecordId,
+      providerGrantId: context.providerGrantId,
+      providerGrantRecordId: context.providerGrantRecordId,
+      resourceAudience: context.resourceAudience,
     };
   }
 
