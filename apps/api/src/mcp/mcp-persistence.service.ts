@@ -304,7 +304,7 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
         return { ...action, status: action.status === "pending" ? "expired" : action.status };
       }
       const updated = await connection.query<McpActionRow>(
-        `update mcp_actions set status=$2,approval_owner_admin_id=$3,approved_at=case when $2='approved' then clock_timestamp() else null end,verification_evidence=case when $2='approved' then $4::jsonb else null end,updated_at=clock_timestamp()
+        `update mcp_actions set status=$2::varchar,approval_owner_admin_id=$3,approved_at=case when $2::varchar='approved' then clock_timestamp() else null end,verification_evidence=case when $2::varchar='approved' then $4::jsonb else null end,updated_at=clock_timestamp()
          where id=$1 and status='pending' returning *`, [actionId, decision, ownerAdminId, JSON.stringify(verificationEvidence)],
       );
       const saved = updated.rows[0];
@@ -335,10 +335,10 @@ export class McpPersistenceService implements OnModuleInit, OnModuleDestroy {
 
   async ownerActionActivity(ownerAdminId: number, limit = 50): Promise<McpOwnerActionEvent[]> {
     const result = await this.db().query<McpOwnerActionEvent>(
-      `select e.event as action,e.outcome,e.occurred_at,c.client_name,
+      `select e.event as action,e.outcome,e.created_at as occurred_at,c.client_name,
         jsonb_build_object('actionId',a.id,'capability',a.capability,'target',a.operation_target,'risk',a.risk,'status',a.status) as details
        from mcp_action_events e join mcp_actions a on a.id=e.action_id join mcp_clients c on c.id=a.integration_id
-       where a.owner_admin_id=$1 order by e.occurred_at desc limit $2`,
+       where a.owner_admin_id=$1 order by e.created_at desc limit $2`,
       [ownerAdminId, Math.min(100, Math.max(1, limit))],
     );
     return result.rows;

@@ -15,7 +15,7 @@ import sharp from "sharp";
 import { DatabaseReadinessService } from "../src/database/readiness.js";
 import { McpService } from "../src/mcp/mcp.service.js";
 import { McpPersistenceService } from "../src/mcp/mcp-persistence.service.js";
-import type { McpWriteActor } from "../src/mcp/mcp-write-capabilities.js";
+import { MCP_WRITE_CAPABILITIES, mcpWriteOperationIdentity, type McpWriteActor } from "../src/mcp/mcp-write-capabilities.js";
 import { PostgresOidcAdapter } from "../src/mcp/postgres-oidc-adapter.js";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
 import type Provider from "oidc-provider";
@@ -581,6 +581,22 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(Number((await pool.query("select count(*)::int as count from mcp_audit_events where action='access.enabled' and details->>'ownerId'='1'")).rows[0]!.count) > 0, true,
         "global access state and its audit record are committed together");
       const original = await register("Original client metadata");
+      const activityAction = (await pool.query<{ id: string }>(
+        `insert into mcp_actions(owner_admin_id,integration_id,oauth_client_id,capability,schema_version,normalized_arguments,request_digest,idempotency_key,operation_target,expected_state,required_scopes,grant_version,owner_access_generation,write_gate_generation,risk,status,expires_at)
+         values(1,$1,$2,'update_product_content',1,'{}'::jsonb,$3,$4,'update_product_content:fixture','{}'::jsonb,array['catalogue:write'],1,1,1,'sensitive','pending',clock_timestamp()+interval '10 minutes') returning id`,
+        [original.recordId, original.clientId, createHash("sha256").update(randomUUID()).digest("hex"), `activity-${randomUUID()}`],
+      )).rows[0]!;
+      await pool.query(
+        `insert into mcp_action_events(action_id,actor_type,integration_id,oauth_client_id,capability,event,outcome)
+         values($1,'integration',$2,$3,'update_product_content','proposed','succeeded')`,
+        [activityAction.id, original.recordId, original.clientId],
+      );
+      const activity = await persistence.ownerActionActivity(1);
+      const proposalActivity = activity.find((item) => item.details.actionId === activityAction.id);
+      assert.equal(proposalActivity?.action, "proposed");
+      assert.equal(proposalActivity?.client_name, "Original client metadata");
+      assert.equal(proposalActivity?.details.status, "pending");
+      assert.ok(proposalActivity?.occurred_at instanceof Date, "owner activity projects the event's persisted timestamp");
       const originalProviderClient = await adapter("Client").find(original.clientId);
       assert.equal(originalProviderClient?.client_name, "Original client metadata");
       await assert.rejects(service.registerClient({ headers: {} } as never, {
@@ -684,6 +700,128 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier,
         redirect_uri: "http://127.0.0.1:43123/callback", resource: resourceUri,
       });
+
+      // Exercise durable action claiming against PostgreSQL, including a competing request
+      // on a separate connection. A mock cannot establish the row/advisory-lock behavior.
+      const actionClient = await register("Action execution concurrency client");
+      const actionAuthorization = await issueCode(actionClient.clientId, actionClient.recordId, ["catalogue:write"]);
+      const actionTokenResponse = await redeemCode(actionClient.clientId, actionAuthorization.code, actionAuthorization.verifier);
+      assert.equal(actionTokenResponse.response.status, 200, JSON.stringify(actionTokenResponse.body));
+      const previousWriteGate = await persistence.writeGateState();
+      await persistence.setOwnerWriteGate(true, 1);
+      const productId = randomUUID();
+      const arguments_ = { id: productId, expectedRevision: 1, patch: { name: "Approved title" } };
+      const requiredScopes = [...MCP_WRITE_CAPABILITIES.update_product_content.requiredScopes];
+      const authorization = await persistence.actionAuthorizationSnapshot(actionClient.recordId, actionClient.clientId, requiredScopes);
+      assert.ok(authorization, "a live OAuth grant and enabled owner gates authorize a stored proposal");
+      const { action } = await persistence.createActionProposal({
+        ownerAdminId: authorization.ownerAdminId,
+        integrationId: actionClient.recordId,
+        oauthClientId: actionClient.clientId,
+        capability: "update_product_content",
+        schemaVersion: 1,
+        normalizedArguments: arguments_,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", arguments_),
+        idempotencyKey: `integration-${randomUUID()}`,
+        operationTarget: `product:${productId}`,
+        expectedState: { revision: 1 },
+        requiredScopes,
+        grantVersion: authorization.grantVersion,
+        ownerAccessGeneration: authorization.ownerAccessGeneration,
+        writeGateGeneration: authorization.writeGateGeneration,
+        risk: "sensitive",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      await persistence.decideAction(action.id, 1, "approved", {
+        method: "fresh_password_totp",
+        verifiedAt: new Date().toISOString(),
+      });
+      const executionIdentity = {
+        actionId: action.id,
+        integrationId: actionClient.recordId,
+        oauthClientId: actionClient.clientId,
+        scopes: requiredScopes,
+      };
+      const firstExecution = await pool.connect();
+      const competingExecution = await pool.connect();
+      let completedAction: Awaited<ReturnType<typeof persistence.beginActionExecution>> | undefined;
+      try {
+        await firstExecution.query("begin");
+        completedAction = await persistence.beginActionExecution({ kind: "postgres", handle: firstExecution }, executionIdentity);
+        await competingExecution.query("begin");
+        const duplicate = persistence.beginActionExecution({ kind: "postgres", handle: competingExecution }, executionIdentity);
+        await waitForAdvisoryLockWaiters(pool, 1);
+        const providerRevocation = adapter("AccessToken").revokeByGrantId(actionAuthorization.grantId);
+        await waitForLockWaiters(pool, 1, "delete from mcp_oauth_records where grant_id");
+        await persistence.completeActionExecution({ kind: "postgres", handle: firstExecution }, completedAction, { productId, status: "updated" });
+        await firstExecution.query("commit");
+        await providerRevocation;
+        await assert.rejects(duplicate);
+        await competingExecution.query("rollback");
+        await persistence.revokeProviderGrant(actionAuthorization.grantId);
+      } catch (error) {
+        await firstExecution.query("rollback").catch(() => undefined);
+        await competingExecution.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        firstExecution.release();
+        competingExecution.release();
+        await persistence.setOwnerWriteGate(previousWriteGate.enabled, 1);
+      }
+      const committedAction = await persistence.actionForExecution(action.id, actionClient.recordId, actionClient.clientId);
+      assert.equal(committedAction?.status, "committed", "only the transaction that claimed the action can commit it");
+      assert.deepEqual(committedAction?.safe_result, { productId, status: "updated" });
+      assert.equal(Number((await pool.query("select count(*)::int as count from mcp_action_events where action_id=$1 and event='committed'", [action.id])).rows[0]!.count), 1,
+        "a repeated execution request cannot add a second committed event");
+
+      await persistence.setOwnerWriteGate(true, 1);
+      const revokedFirstClient = await register("Revocation-before-execution client");
+      const revokedFirstAuthorization = await issueCode(revokedFirstClient.clientId, revokedFirstClient.recordId, ["catalogue:write"]);
+      const revokedFirstTokenResponse = await redeemCode(revokedFirstClient.clientId, revokedFirstAuthorization.code, revokedFirstAuthorization.verifier);
+      assert.equal(revokedFirstTokenResponse.response.status, 200, JSON.stringify(revokedFirstTokenResponse.body));
+      const revokedFirstSnapshot = await persistence.actionAuthorizationSnapshot(revokedFirstClient.recordId, revokedFirstClient.clientId, requiredScopes);
+      assert.ok(revokedFirstSnapshot);
+      const revokedFirstArguments = { id: randomUUID(), expectedRevision: 1, patch: { name: "Must not execute" } };
+      const revokedFirstProposal = await persistence.createActionProposal({
+        ownerAdminId: revokedFirstSnapshot.ownerAdminId,
+        integrationId: revokedFirstClient.recordId,
+        oauthClientId: revokedFirstClient.clientId,
+        capability: "update_product_content",
+        schemaVersion: 1,
+        normalizedArguments: revokedFirstArguments,
+        requestDigest: mcpWriteOperationIdentity("update_product_content", revokedFirstArguments),
+        idempotencyKey: `integration-${randomUUID()}`,
+        operationTarget: `product:${revokedFirstArguments.id}`,
+        expectedState: { revision: 1 },
+        requiredScopes,
+        grantVersion: revokedFirstSnapshot.grantVersion,
+        ownerAccessGeneration: revokedFirstSnapshot.ownerAccessGeneration,
+        writeGateGeneration: revokedFirstSnapshot.writeGateGeneration,
+        risk: "sensitive",
+        expiresAt: new Date(Date.now() + 5 * 60_000),
+      });
+      await persistence.decideAction(revokedFirstProposal.action.id, 1, "approved", {
+        method: "fresh_password_totp",
+        verifiedAt: new Date().toISOString(),
+      });
+      await adapter("AccessToken").revokeByGrantId(revokedFirstAuthorization.grantId);
+      await persistence.revokeProviderGrant(revokedFirstAuthorization.grantId);
+      const revokedFirstExecution = await pool.connect();
+      try {
+        await revokedFirstExecution.query("begin");
+        await assert.rejects(persistence.beginActionExecution({ kind: "postgres", handle: revokedFirstExecution }, {
+          actionId: revokedFirstProposal.action.id,
+          integrationId: revokedFirstClient.recordId,
+          oauthClientId: revokedFirstClient.clientId,
+          scopes: requiredScopes,
+        }));
+        await revokedFirstExecution.query("rollback");
+      } finally {
+        revokedFirstExecution.release();
+        await persistence.setOwnerWriteGate(previousWriteGate.enabled, 1);
+      }
+      const revokedAction = await persistence.actionForExecution(revokedFirstProposal.action.id, revokedFirstClient.recordId, revokedFirstClient.clientId);
+      assert.equal(revokedAction?.status, "revoked", "a provider grant revoked before execution invalidates the approved action");
 
       const rotationClient = await register("Refresh rotation client");
       const firstAuthorization = await issueCode(rotationClient.clientId, rotationClient.recordId, ["mcp:diagnostic"]);
