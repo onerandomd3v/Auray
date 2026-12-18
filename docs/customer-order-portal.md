@@ -1,6 +1,6 @@
 # Customer order portal architecture and security contract
 
-**Status: proposed technical contract; no customer authentication or portal runtime is implemented by this document.** Guest checkout remains available without registration, a password, or email verification. This contract defines the boundary for a later implementation and requires the unresolved decisions and release gates below to be closed first.
+**Status: proposed technical contract; no customer authentication or portal runtime is implemented by this document.** Guest checkout remains available without registration, a password, or email verification. Implementation and production activation must satisfy the applicable prerequisites below. Lost or expired unclaimed-order recovery is a separate, disabled capability; its approval is required only to enable recovery, not to launch the passwordless portal.
 
 ## Scope and invariants
 
@@ -141,7 +141,7 @@ No migration is authorized by this contract. A later implementation requires rev
 3. **Private verification:** in non-production, validate key management, SendByte template/delivery, outbox encryption/cleanup if required, API limits, session/CSRF/CSP/headers, auth genericity and browser cookie behavior. Use synthetic inboxes and orders only.
 4. **Shadow/limited enablement:** no historical email-based grant backfill. Enable OTP only behind explicit server-side environment and owner controls; enable verified-checkout grants and one-order token claims only after security review. Customer list/history remains unavailable when the gate is off. Monitor aggregate abuse, delivery, auth failures and unexpected order reads.
 5. **Rollback:** disable new customer endpoints and Storefront routes first, revoke all customer sessions/challenges and stop challenge dispatch. Keep orders, guest tokens, identities, grants, audit and financial rows intact for investigation/retention. Roll back application code only if schema is backward-compatible. Do not drop tables or delete grants as an emergency rollback. A follow-up reviewed retention migration handles data disposition.
-6. **Release gate:** require owner approval of support recovery/handoff, privacy/customer notices, email template, Bachs NGN card refund evidence, manual repayment wording, working-day calendar, live backup/restore readiness, alert ownership, rate limits and final security review. No partial production activation.
+6. **Production activation gate:** require approved privacy/customer notices, email template, configured and monitored rate limits, SendByte quota confirmation, Bachs NGN card refund evidence and required server-side fee enforcement, manual repayment wording, approved textual delivery bands, live backup/restore readiness, alert ownership and final security review. Do not enable portal traffic until these applicable portal gates are satisfied. Support recovery/handoff approval is not part of this gate; recovery remains disabled unless its separate approval gate below is met.
 
 ## Threat model and controls
 
@@ -158,9 +158,30 @@ No migration is authorized by this contract. A later implementation requires rev
 | Abuse and cost exhaustion                               | Shared per-email/IP/global/provider throttles, cooldown without account lockout, edge rules and alerts                                                                   | Distributed source IPs and email aliasing; operational tuning required.                                             |
 | PII leakage through cache, logs or referrers            | no-store/no-referrer/noindex, no sensitive URLs, body/header redaction, bounded DTOs, no analytics                                                                       | Third-party browser extensions/device compromise remain outside service control.                                    |
 
-## Operational prerequisites and unresolved owner decisions
+## Implementation and production prerequisites
 
-Before implementation/release, obtain explicit decisions on: approved independent support verification and secure handoff (unclaimed-order recovery remains disabled pending this); privacy approval of proposed bounded authentication metadata retention and identity/grant retention requirements; exact authenticated-checkout verification UX while guest checkout remains prominent; secret-custody operator, rotation and incident procedures; OTP delivery template and message wording; alert ownership and confirmation that configured global delivery ceilings fit SendByte account quota; Bachs-confirmed zero-additional-fee NGN card refund behavior and how old fee-bearing intents are described; treatment of other payment methods through support; delivery-band classification and accessibility/localization of errors; and rollout feature-gate ownership. No self-service email changes or automatic historical email association are in the initial release. None of these decisions authorizes Bachs Payouts, customer financial operations, production migration or deployment.
+### Before implementation
+
+- Approve the proposed authentication, ownership, privacy and data-retention contracts, including bounded challenge/session/rate-limit metadata retention and the retention basis for identities and grants.
+- Confirm the customer experience for optional email verification during checkout while keeping guest checkout available without registration or verification.
+- Assign server-side secret custody and approve separate-key rotation, revocation and incident procedures for OTP HMAC, encrypted delivery material, BFF authentication, rate-limit subject hashing and other cryptographic purposes.
+- Approve the SendByte OTP template, generic response wording and the initial shared abuse-limit configuration. Confirm those limits can be enforced across API instances and align with the SendByte account quota.
+- Define support wording for repayments through customer support for non-card methods, approved textual delivery bands, accessibility/localization of customer-facing errors and ownership of rollout controls.
+
+These implementation prerequisites do not include support verification or secure handoff for lost or expired unclaimed orders. The initial portal implementation must leave that recovery path disabled and must not add a recovery endpoint or override.
+
+### Before production activation
+
+- Confirm production secret provisioning and rotation, origin/proxy configuration, configured rate limits, global delivery ceilings, SendByte quota, alert ownership, backup/restore readiness, privacy notices and final security review.
+- Verify Bachs evidence for zero-additional-customer-deduction NGN card refunds and enforce organization-borne fees before dispatch before enabling the customer-facing card refund projection. Preserve historical refund records and their original dispatch terms.
+- Approve customer-facing manual repayment wording for other payment methods and the textual delivery estimates; do not expose unverified repayment states or calculated calendar dates.
+- Complete the implementation verification requirements below and verify feature gates default off and can disable portal endpoints and Storefront routes safely.
+
+### Separate approval to enable unclaimed-order recovery
+
+Lost or expired unclaimed-order recovery remains disabled in the initial portal release and is not a blocker to launching the passwordless portal or providing cross-device access to already-granted orders. Enable recovery only after the owner approves an independent support-verification procedure and secure handoff channel, and a technical review confirms the procedure cannot be satisfied using only an order reference or old/new contact details. Until that separate approval is complete, expired or lost guest credentials cannot be reissued and no support override may create or transfer a grant.
+
+No self-service email changes or automatic historical email association are included in the initial release. None of these requirements authorizes Bachs Payouts, customer financial operations, production migration or deployment.
 
 ## Verification requirements for the implementation phase
 
