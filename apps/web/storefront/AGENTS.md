@@ -1,7 +1,7 @@
 # Storefront agent instructions
 
 Inherit root `AGENTS.md`. This is the **public** Next.js application, deployed independently of the owner admin.
-- Public browsing, categories, variants, cart, guest checkout, **public currently published Business Policies page**, policy acceptance and private read-only order confirmation belong here. No customer refund application/portal; requests are handled over official support channels.
+- Public browsing, categories, variants, cart, guest checkout, **public currently published Business Policies page**, policy acceptance and private read-only order confirmation belong here. The current runtime has no customer authentication or order portal and no customer refund application; refund requests are handled over official support channels. The proposed read-only portal contract does not authorize runtime changes by itself.
 - Never implement authoritative prices, stock decrements, payment verification, privileged auth or direct DB access in this app.
 - Always request server-calculated checkout totals; do not expose guest order details using only an order number. Require acceptance of the active immutable policy version when placing an order; show updated terms and seek fresh acceptance if the version changes before submission.
 - Use accessible responsive Next.js patterns; follow root `BRAND.md` and the `@auray/brand` tokens/assets; do not invent other branding.
