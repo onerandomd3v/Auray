@@ -8,6 +8,7 @@ import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSec
 
 const RESEND_SECONDS = 60;
 const MAX_ACTIVE_CHALLENGES = 3;
+const OTP_PROCESSING_LEASE_SECONDS = 60;
 export const CUSTOMER_CHALLENGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DELIVERY_HARD_LIMIT_15M = 100;
 const DELIVERY_HARD_LIMIT_1D = 1_000;
@@ -106,8 +107,8 @@ export class CustomerAuthService {
 
   private async consumeLimit(client: PoolClient, scope: string, subject: string, seconds: number, maximum: number): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
     await this.incrementLimit(client, scope, subject);
-    const allowed = (await this.countLimit(client, scope, subject, seconds)) <= maximum;
-    return { allowed, retryAfterSeconds: allowed ? 0 : await this.retryAfterSeconds(client, scope, subject, seconds, maximum) };
+    const count = await this.countLimit(client, scope, subject, seconds);
+    return { allowed: count <= maximum, retryAfterSeconds: count >= maximum ? await this.retryAfterSeconds(client, scope, subject, seconds, maximum) : 0 };
   }
 
   private async incrementLimit(client: PoolClient, scope: string, subject: string): Promise<void> {
@@ -204,8 +205,8 @@ export class CustomerAuthService {
           order by created_at desc limit 1 for update`, [email, flowHash]);
       const previous = current.rows[0];
       if (!limitsOk.allowed) return { accepted: false as const, challengeId: previous?.id, retryAfterSeconds: limitsOk.retryAfterSeconds };
-      if (previous?.resend_blocked) return { accepted: true as const, challengeId: previous.id };
       if (previous && previous.attempt_count >= 5) return { accepted: false as const, challengeId: undefined, retryAfterSeconds: previous.retry_after_seconds };
+      if (previous?.resend_blocked) return { accepted: true as const, challengeId: previous.id };
       const activeCount = await client.query<{ count: string; retry_after_seconds: number | null }>(
         `select count(*)::text as count,
                 greatest(1,ceil(extract(epoch from (min(expires_at)-clock_timestamp())))::int) as retry_after_seconds
@@ -388,7 +389,11 @@ export class CustomerAuthService {
       and to_regclass('public.customer_sessions') is not null
       and to_regclass('public.customer_auth_rate_limits') is not null as ready`);
     if (!readiness.rows[0]?.ready) return empty;
-    const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at + interval '5 minutes' <= statement_timestamp() and delivery_ciphertext is not null limit 500)
+    const erased = await pool.query(`with victims as (
+        select ctid from customer_auth_challenges
+         where expires_at <= statement_timestamp() and delivery_ciphertext is not null
+         order by expires_at, id limit 500
+      )
       update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where ctid in(select ctid from victims)`);
     const events = await this.transaction(async (client) => {
       await client.query("select set_config('auray.customer_auth_retention','on',true)");
@@ -422,15 +427,15 @@ export class CustomerAuthService {
     }
     const lag = await pool.query<{ seconds: number | null }>(`select greatest(0,coalesce(max(lag_seconds),0))::int as seconds from (
       select extract(epoch from statement_timestamp()-(expires_at+interval '5 minutes')) as lag_seconds from customer_auth_challenges
-        where delivery_ciphertext is not null and expires_at+interval '5 minutes' <= statement_timestamp()
+        where delivery_ciphertext is not null and expires_at <= statement_timestamp()-interval '5 minutes'
       union all select extract(epoch from statement_timestamp()-metadata_delete_after) from customer_auth_challenges where metadata_delete_after <= statement_timestamp()
       union all select extract(epoch from statement_timestamp()-metadata_delete_after) from customer_sessions where metadata_delete_after <= statement_timestamp()
-      union all select extract(epoch from statement_timestamp()-(window_started_at+interval '48 hours')) from customer_auth_rate_limits where window_started_at+interval '48 hours' <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-(window_started_at+interval '48 hours')) from customer_auth_rate_limits where window_started_at <= statement_timestamp()-interval '48 hours'
       union all select extract(epoch from statement_timestamp()-(d.received_at+interval '30 days')) from email_delivery_events d
         join email_outbox e on e.id=d.outbox_id where e.event_type='customer.auth.otp'
-          and d.received_at+interval '30 days' <= statement_timestamp()
+          and d.received_at <= statement_timestamp()-interval '30 days'
       union all select extract(epoch from statement_timestamp()-(e.created_at+interval '30 days')) from email_outbox e
-        where e.event_type='customer.auth.otp' and e.created_at+interval '30 days' <= statement_timestamp()
+        where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days'
           and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id and d.received_at > statement_timestamp()-interval '30 days')
     ) eligible`);
     return { ciphertextsErased: erased.rowCount ?? 0, deliveryEventsDeleted: events.rowCount ?? 0, outboxRowsDeleted: outbox.rowCount ?? 0,
@@ -465,6 +470,16 @@ export class CustomerAuthService {
       // database time even when this lock had to wait past the challenge or lease deadline.
       const outbox = await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
       if (!outbox.rowCount) return "stale";
+      const renewed = await client.query(
+        `update email_outbox e set claimed_until=statement_timestamp()+($4::int * interval '1 second'),updated_at=statement_timestamp()
+          from customer_auth_challenges c
+         where e.id=$1 and e.status='processing' and e.attempt_count=$2 and e.claimed_until > statement_timestamp()
+           and c.id=$3 and c.delivery_outbox_id=e.id and c.consumed_at is null and c.superseded_at is null
+           and c.expires_at > statement_timestamp()+($5::int * interval '1 second') and c.delivery_ciphertext is not null
+           and e.recipient=c.canonical_email and c.canonical_email=$6 returning e.id`,
+        [outboxId, attempt, challengeId, OTP_PROCESSING_LEASE_SECONDS, MIN_OTP_SEND_WINDOW_SECONDS, recipient],
+      );
+      if (!renewed.rowCount) return "stale";
       const current = await client.query<{ challenge_valid: boolean; lease_valid: boolean; send_window_valid: boolean }>(
         `select c.consumed_at is null and c.superseded_at is null and c.expires_at > clock_timestamp() as challenge_valid,
                 e.claimed_until > clock_timestamp() as lease_valid,

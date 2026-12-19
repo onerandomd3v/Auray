@@ -16,7 +16,7 @@ export async function dispatchSendByteOutbox(): Promise<void> {
     const sender = new SendByteEmailSender(process.env.SENDBYTE_API_KEY, process.env.SENDBYTE_WEBHOOK_SECRET);
     const service = new NotificationsService(pool, sender, new AdminAuthService(pool, process.env), new CustomerAuthService(pool, process.env));
     const result = await service.dispatch(Number(process.argv.find((arg) => arg.startsWith("--limit="))?.slice(8) ?? 25), process.argv.includes("--retry-failed"));
-    process.stdout.write(`SendByte outbox batch complete: ${result.sent} sent, ${result.retried} scheduled for retry, ${result.failed} terminal failures, ${result.requeued} terminal failures requeued.\n`);
+    process.stdout.write(`SendByte outbox batch complete: ${result.sent} durably settled, ${result.retried} scheduled for retry, ${result.failed} terminal failures, ${result.requeued} eligible failed notifications requeued, ${result.otpProviderAccepted} OTPs accepted by SendByte, ${result.otpDurablySettled} OTPs durably settled, ${result.otpUnsettledAccepted} accepted OTPs awaiting settlement recovery.\n`);
   } finally { await pool.end(); }
 }
 
