@@ -125,9 +125,13 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const response = context.getResponse<HttpResponse>();
     const correlationId = getOrCreateCorrelationId(request.aurayCorrelationId ?? request.headers["x-correlation-id"]);
     const requestPath = request.originalUrl?.split("?", 1)[0] ?? "";
-    if (/^\/(?:v1\/)?checkouts\/?$/.test(requestPath) || /^\/(?:v1\/)?guest\/orders\//.test(requestPath)) {
+    if (/^\/(?:v1\/)?checkouts\/?$/.test(requestPath) || /^\/(?:v1\/)?guest\/orders\//.test(requestPath) || /^\/(?:v1\/)?customer\//.test(requestPath)) {
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("Referrer-Policy", "no-referrer");
+    }
+    if (/^\/(?:v1\/)?customer\//.test(requestPath)) {
+      response.setHeader("Pragma", "no-cache");
+      response.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
     }
 
     const exceptionBody = exception instanceof HttpException ? exception.getResponse() : undefined;
@@ -136,6 +140,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const parserStatus = this.getParserStatus(exception);
     const status = exception instanceof HttpException ? exception.getStatus()
       : parserStatus ?? (malformedJson ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR);
+    if (status === HttpStatus.TOO_MANY_REQUESTS && body.code === "RATE_LIMITED" && Number.isSafeInteger(body.retryAfterSeconds)
+      && Number(body.retryAfterSeconds) > 0 && Number(body.retryAfterSeconds) <= 86_460) {
+      response.setHeader("Retry-After", String(body.retryAfterSeconds));
+    }
     const isValidation = body.code === "VALIDATION_FAILED";
     const code = malformedJson ? "MALFORMED_JSON"
       : typeof body.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(body.code) ? body.code

@@ -6,18 +6,20 @@ const SENDBYTE_MAX_ATTEMPTS = 3;
 
 export class SendByteEmailSender implements EmailSender {
   private readonly client: SendByte | undefined;
+  private readonly singleAttemptClient: SendByte | undefined;
   constructor(apiKey?: string, private readonly webhookSecret?: string, client?: SendByte) {
-    if (apiKey) this.client = client ?? new SendByte(apiKey, {
-      timeoutMs: SENDBYTE_REQUEST_TIMEOUT_MS,
-      maxAttempts: SENDBYTE_MAX_ATTEMPTS,
-      fetch: withBoundedResponseBody(fetch, SENDBYTE_REQUEST_TIMEOUT_MS),
-    });
+    if (apiKey) {
+      const options = { timeoutMs: SENDBYTE_REQUEST_TIMEOUT_MS, fetch: withBoundedResponseBody(fetch, SENDBYTE_REQUEST_TIMEOUT_MS) };
+      this.client = client ?? new SendByte(apiKey, { ...options, maxAttempts: SENDBYTE_MAX_ATTEMPTS });
+      this.singleAttemptClient = client ? undefined : new SendByte(apiKey, { ...options, maxAttempts: 1 });
+    }
   }
 
   async sendTransactional(message: EmailMessage): Promise<EmailSendResult> {
-    if (!this.client) throw new ProviderError("SendByte", "configuration", false);
+    const client = message.maxAttempts === 1 ? this.singleAttemptClient ?? this.client : this.client;
+    if (!client) throw new ProviderError("SendByte", "configuration", false);
     try {
-      const result = await this.client.emails.send({ from: message.from, to: message.to, subject: message.subject, html: message.html, idempotency_key: message.idempotencyKey });
+      const result = await client.emails.send({ from: message.from, to: message.to, subject: message.subject, html: message.html, idempotency_key: message.idempotencyKey });
       if (!result.id) throw new ProviderError("SendByte", "terminal", false);
       return { providerMessageId: result.id };
     } catch (error) {

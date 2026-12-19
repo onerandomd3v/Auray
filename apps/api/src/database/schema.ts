@@ -762,6 +762,103 @@ export const adminAuthRateLimits = pgTable(
   ],
 );
 
+export const customerIdentities = pgTable(
+  "customer_identities",
+  {
+    id: id(),
+    canonicalEmail: varchar("canonical_email", { length: 320 }).notNull().unique(),
+    normalizerVersion: smallint("normalizer_version").notNull().default(1),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    disabledAt: timestamp("disabled_at", { withTimezone: true }),
+  },
+  (table) => [
+    check("customer_identities_email_nonempty", sql`length(${table.canonicalEmail}) between 3 and 320`),
+    check("customer_identities_normalizer_positive", sql`${table.normalizerVersion} > 0`),
+  ],
+);
+
+export const customerAuthChallenges = pgTable(
+  "customer_auth_challenges",
+  {
+    id: id(),
+    canonicalEmail: varchar("canonical_email", { length: 320 }).notNull(),
+    flowIdHash: varchar("flow_id_hash", { length: 64 }).notNull(),
+    purpose: varchar("purpose", { length: 24 }).notNull().default("customer_sign_in"),
+    codeMac: varchar("code_mac", { length: 64 }).notNull(),
+    macKeyId: varchar("mac_key_id", { length: 32 }).notNull(),
+    deliveryCiphertext: text("delivery_ciphertext"),
+    deliveryKeyId: varchar("delivery_key_id", { length: 32 }),
+    attemptCount: smallint("attempt_count").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    resendAfter: timestamp("resend_after", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    supersededAt: timestamp("superseded_at", { withTimezone: true }),
+    deliveryOutboxId: uuid("delivery_outbox_id"),
+    metadataDeleteAfter: timestamp("metadata_delete_after", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check("customer_auth_challenges_email_nonempty", sql`length(${table.canonicalEmail}) between 3 and 320`),
+    check("customer_auth_challenges_flow_hash_format", sql`${table.flowIdHash} ~ '^[0-9a-f]{64}$'`),
+    check("customer_auth_challenges_mac_format", sql`${table.codeMac} ~ '^[0-9a-f]{64}$'`),
+    check("customer_auth_challenges_key_id_format", sql`${table.macKeyId} ~ '^[A-Za-z_][A-Za-z0-9_-]{0,31}$'`),
+    check("customer_auth_challenges_delivery_key_pair", sql`(${table.deliveryCiphertext} is null and ${table.deliveryKeyId} is null) or (${table.deliveryCiphertext} is not null and ${table.deliveryKeyId} is not null)`),
+    check("customer_auth_challenges_delivery_key_id_format", sql`${table.deliveryKeyId} is null or ${table.deliveryKeyId} ~ '^[A-Za-z_][A-Za-z0-9_-]{0,31}$'`),
+    check("customer_auth_challenges_purpose_check", sql`${table.purpose} = 'customer_sign_in'`),
+    check("customer_auth_challenges_attempts_check", sql`${table.attemptCount} between 0 and 5`),
+    check("customer_auth_challenges_expiry_after_creation", sql`${table.expiresAt} > ${table.createdAt}`),
+    check("customer_auth_challenges_resend_after_creation", sql`${table.resendAfter} >= ${table.createdAt}`),
+    check("customer_auth_challenges_terminal_state_check", sql`not (${table.consumedAt} is not null and ${table.supersededAt} is not null)`),
+    index("customer_auth_challenges_email_created_idx").on(table.canonicalEmail, table.createdAt),
+    index("customer_auth_challenges_flow_email_created_idx").on(table.flowIdHash, table.canonicalEmail, table.createdAt),
+    index("customer_auth_challenges_expiry_idx").on(table.expiresAt),
+    index("customer_auth_challenges_metadata_retention_idx").on(table.metadataDeleteAfter),
+    uniqueIndex("customer_auth_challenges_outbox_uidx").on(table.deliveryOutboxId),
+  ],
+);
+
+export const customerSessions = pgTable(
+  "customer_sessions",
+  {
+    id: id(),
+    identityId: uuid("identity_id").notNull().references(() => customerIdentities.id, { onDelete: "restrict" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    csrfTokenHash: varchar("csrf_token_hash", { length: 64 }).notNull(),
+    createdAt: createdAt(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    idleExpiresAt: timestamp("idle_expires_at", { withTimezone: true }).notNull(),
+    absoluteExpiresAt: timestamp("absolute_expires_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    metadataDeleteAfter: timestamp("metadata_delete_after", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check("customer_sessions_token_hash_format", sql`${table.tokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("customer_sessions_csrf_hash_format", sql`${table.csrfTokenHash} ~ '^[0-9a-f]{64}$'`),
+    check("customer_sessions_idle_expiry_check", sql`${table.idleExpiresAt} <= ${table.absoluteExpiresAt}`),
+    index("customer_sessions_identity_expiry_idx").on(table.identityId, table.absoluteExpiresAt),
+    index("customer_sessions_metadata_retention_idx").on(table.metadataDeleteAfter),
+  ],
+);
+
+export const customerAuthRateLimits = pgTable(
+  "customer_auth_rate_limits",
+  {
+    scope: varchar("scope", { length: 40 }).notNull(),
+    subjectKeyHash: varchar("subject_key_hash", { length: 64 }).notNull(),
+    windowStartedAt: timestamp("window_started_at", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.scope, table.subjectKeyHash, table.windowStartedAt], name: "customer_auth_rate_limits_pk" }),
+    check("customer_auth_rate_limits_scope_check", sql`${table.scope} in ('challenge_email_15m', 'challenge_email_1d', 'challenge_ip_15m', 'verify_email_15m', 'verify_ip_15m', 'delivery_15m', 'delivery_1d')`),
+    check("customer_auth_rate_limits_hash_format", sql`${table.subjectKeyHash} ~ '^[0-9a-f]{64}$'`),
+    check("customer_auth_rate_limits_count_positive", sql`${table.requestCount} > 0`),
+    index("customer_auth_rate_limits_window_idx").on(table.windowStartedAt),
+  ],
+);
+
 export const emailOutbox = pgTable(
   "email_outbox",
   {
@@ -786,6 +883,7 @@ export const emailOutbox = pgTable(
     check("email_outbox_status_check", sql`${table.status} in ('pending', 'processing', 'sent', 'failed', 'cancelled')`),
     check("email_outbox_attempt_count_nonnegative", sql`${table.attemptCount} >= 0`),
     index("email_outbox_pending_idx").on(table.availableAt, table.createdAt).where(sql`${table.status} in ('pending', 'processing')`),
+    index("email_outbox_customer_auth_cleanup_idx").on(table.createdAt).where(sql`${table.eventType} = 'customer.auth.otp'`),
     index("email_outbox_provider_message_idx").on(table.providerMessageId).where(sql`${table.providerMessageId} is not null`),
     check("email_outbox_delivery_status_check", sql`${table.deliveryStatus} in ('queued', 'sent', 'delivered', 'bounced', 'complained', 'deferred')`),
   ],
@@ -982,6 +1080,10 @@ export const mcpAuditEvents = pgTable("mcp_audit_events", {
 
 export const schema = {
   activePolicy,
+  customerAuthChallenges,
+  customerAuthRateLimits,
+  customerIdentities,
+  customerSessions,
   adminSessions,
   adminUsers,
   auditEvents,

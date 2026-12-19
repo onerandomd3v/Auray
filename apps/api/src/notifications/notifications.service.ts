@@ -4,6 +4,7 @@ import { DATABASE_POOL } from "../database/readiness.js";
 import { EMAIL_SENDER } from "../providers/providers.module.js";
 import { ProviderError, type EmailDeliveryEvent, type EmailSender } from "../providers/contracts.js";
 import { AdminAuthService } from "../admin-auth/admin-auth.service.js";
+import { CustomerAuthService } from "../customer-auth/customer-auth.service.js";
 
 const LEASE_SECONDS = 60;
 const MAX_BATCH = 100;
@@ -14,15 +15,16 @@ export class NotificationsService {
     @Inject(DATABASE_POOL) private readonly pool: Pool | undefined,
     @Inject(EMAIL_SENDER) private readonly sender: EmailSender,
     @Optional() @Inject(AdminAuthService) private readonly adminAuth?: AdminAuthService,
+    @Optional() @Inject(CustomerAuthService) private readonly customerAuth?: CustomerAuthService,
   ) {}
 
   /** Claim and deliver a bounded batch. Safe to run from multiple API workers. */
-  async dispatch(limit = 25, retryFailed = false): Promise<{ sent: number; retried: number; failed: number; requeued: number }> {
+  async dispatch(limit = 25, retryFailed = false): Promise<{ sent: number; retried: number; failed: number; requeued: number; otpProviderAccepted: number; otpDurablySettled: number; otpUnsettledAccepted: number }> {
     const pool = this.poolOrThrow();
     const requested = Number.isFinite(limit) ? Math.trunc(limit) : 25;
     const count = Math.max(1, Math.min(MAX_BATCH, requested));
     const requeued = retryFailed
-      ? (await pool.query("update email_outbox set status='pending',available_at=clock_timestamp(),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where status='failed'")).rowCount ?? 0
+      ? (await pool.query("update email_outbox set status='pending',available_at=clock_timestamp(),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where status='failed' and event_type <> 'customer.auth.otp'")).rowCount ?? 0
       : 0;
     const claimed = await pool.query<{ id: string; key: string; type: string; recipient: string; senderEmail: string | null; payload: Record<string, unknown>; attempt: number }>(
       `with candidates as (
@@ -34,10 +36,39 @@ export class NotificationsService {
          from candidates c where e.id=c.id
          returning e.id,e.idempotency_key as key,e.event_type as type,e.recipient,e.sender_email as "senderEmail",e.payload,e.attempt_count as attempt`, [count, LEASE_SECONDS, process.env.SENDBYTE_FROM ?? null]);
     let sent = 0; let retried = 0; let failed = 0;
+    let otpProviderAccepted = 0; let otpDurablySettled = 0; let otpUnsettledAccepted = 0;
     for (const row of claimed.rows) {
+      let otpChallengeId: string | undefined;
+      let otpSendAccepted = false;
       try {
-        if (!row.senderEmail) throw new ProviderError("SendByte", "configuration", false);
         const data = row.payload;
+        if (row.type === "customer.auth.otp") otpChallengeId = typeof data.challengeId === "string" ? data.challengeId : undefined;
+        if (!row.senderEmail) throw new ProviderError("SendByte", "configuration", false);
+        if (row.type === "customer.auth.otp") {
+          const message = otpChallengeId && this.customerAuth
+            ? await this.customerAuth.createOtpMessage(otpChallengeId, row.id, row.attempt, row.recipient, row.senderEmail, row.key)
+            : undefined;
+          if (!message) {
+            if (otpChallengeId && this.customerAuth) await this.customerAuth.cancelOtpOutbox(row.id, otpChallengeId, row.attempt);
+            else await pool.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+            continue;
+          }
+          const result = await this.sender.sendTransactional(message);
+          otpSendAccepted = true;
+          otpProviderAccepted++;
+          const settled = await this.customerAuth!.finishOtpOutbox(row.id, otpChallengeId!, row.attempt, result.providerMessageId);
+          if (settled) {
+            otpDurablySettled++;
+            sent++;
+          } else {
+            otpUnsettledAccepted++;
+          }
+          continue;
+        }
+        if (row.type.startsWith("customer.auth.")) {
+          await pool.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+          continue;
+        }
         if (row.type === "admin.account_security.password_reset_requested" || row.type === "admin.account_security.email_verification_requested") {
           const challengeId = typeof data.challengeId === "string" ? data.challengeId : "";
           if (!this.adminAuth) throw new ProviderError("SendByte", "configuration", false);
@@ -145,6 +176,27 @@ export class NotificationsService {
           where id=$1 and status='processing' and attempt_count=$3`, [row.id, result.providerMessageId, row.attempt]);
         if (completed.rowCount) sent++;
       } catch (error) {
+        if (row.type === "customer.auth.otp") {
+          if (otpSendAccepted) {
+            otpUnsettledAccepted++;
+            continue;
+          }
+          if (error instanceof ProviderError && !error.retryable) {
+            if (otpChallengeId && this.customerAuth) await this.customerAuth.cancelOtpOutbox(row.id, otpChallengeId, row.attempt);
+            else await pool.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
+            failed++;
+            continue;
+          }
+          const backoffSeconds = Math.min(3600, 15 * (2 ** Math.min(row.attempt - 1, 8)));
+          const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code.slice(0, 80) : "provider_unavailable";
+          if (otpChallengeId && this.customerAuth) {
+            if (await this.customerAuth.retryOtpOutbox(row.id, otpChallengeId, row.attempt, backoffSeconds, code)) retried++;
+          } else {
+            const retry = await pool.query(`update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2`, [row.id, row.attempt]);
+            if (retry.rowCount) failed++;
+          }
+          continue;
+        }
         if (error instanceof ProviderError && !error.retryable) {
           const code = error.code ?? error.kind;
           const markedFailed = await pool.query(`update email_outbox set status='failed',claimed_until=null,last_error_code=$2,updated_at=clock_timestamp()
@@ -159,7 +211,7 @@ export class NotificationsService {
         if (released.rowCount) retried++;
       }
     }
-    return { sent, retried, failed, requeued };
+    return { sent, retried, failed, requeued, otpProviderAccepted, otpDurablySettled, otpUnsettledAccepted };
   }
 
   /** Signature verification is performed by the adapter before this method is called. */
