@@ -325,7 +325,9 @@ export class CustomerAuthService {
       [challengeId, outboxId, attempt, recipient],
     );
     if (!stillClaimed.rowCount) return undefined;
-    if (!(await this.reserveDeliveryCapacity())) throw new ProviderError("SendByte", "retryable", true, "otp_capacity");
+    const reservation = await this.reserveOtpDeliveryCapacity(challengeId, outboxId, attempt, recipient);
+    if (reservation === "stale") return undefined;
+    if (reservation === "full") throw new ProviderError("SendByte", "retryable", true, "otp_capacity");
     return message;
   }
 
@@ -380,6 +382,32 @@ export class CustomerAuthService {
       await this.incrementLimit(client, "delivery_15m", "global");
       await this.incrementLimit(client, "delivery_1d", "global");
       return true;
+    });
+  }
+
+  private async reserveOtpDeliveryCapacity(challengeId: string, outboxId: string, attempt: number, recipient: string): Promise<"reserved" | "full" | "stale"> {
+    const limit15m = Number(this.env.CUSTOMER_OTP_SEND_LIMIT_15M ?? DELIVERY_HARD_LIMIT_15M);
+    const limitDaily = Number(this.env.CUSTOMER_OTP_SEND_LIMIT_1D ?? DELIVERY_HARD_LIMIT_1D);
+    if (!Number.isInteger(limit15m) || limit15m < 1 || limit15m > DELIVERY_HARD_LIMIT_15M || !Number.isInteger(limitDaily) || limitDaily < 1 || limitDaily > DELIVERY_HARD_LIMIT_1D) throw new ServiceUnavailableException();
+    return this.transaction(async (client) => {
+      const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
+      if (!challenge.rowCount) return "stale";
+      await this.lockSubjects(client, [{ scope: "global", subject: "sendbyte-otp" }]);
+      const current = await client.query(
+        `select 1 from customer_auth_challenges c join email_outbox e on e.id=c.delivery_outbox_id
+          where c.id=$1 and c.consumed_at is null and c.superseded_at is null and c.expires_at > statement_timestamp()
+            and c.delivery_ciphertext is not null and e.id=$2 and e.status='processing' and e.attempt_count=$3
+            and e.claimed_until > statement_timestamp() and e.recipient=c.canonical_email and c.canonical_email=$4
+          for update of e`,
+        [challengeId, outboxId, attempt, recipient],
+      );
+      if (!current.rowCount) return "stale";
+      const fifteenCount = await this.countLimit(client, "delivery_15m", "global", 15 * 60);
+      const dayCount = await this.countLimit(client, "delivery_1d", "global", 24 * 60 * 60);
+      if (fifteenCount >= limit15m || dayCount >= limitDaily) return "full";
+      await this.incrementLimit(client, "delivery_15m", "global");
+      await this.incrementLimit(client, "delivery_1d", "global");
+      return "reserved";
     });
   }
 

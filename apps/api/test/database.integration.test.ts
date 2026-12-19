@@ -274,6 +274,24 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(deliveredChallenge.rows[0]?.delivery_ciphertext, null, "successful OTP delivery erases encrypted delivery material");
   const independentFlow = randomToken();
   const independentChallenge = await customerAuth.requestCode(customerEmail, independentFlow, customerRequest);
+  const independentRow = await pool.query<{ delivery_outbox_id: string }>("select delivery_outbox_id from customer_auth_challenges where id=$1", [independentChallenge.challengeId]);
+  const independentOutboxId = independentRow.rows[0]!.delivery_outbox_id;
+  await pool.query("update email_outbox set status='processing',attempt_count=1,claimed_until=clock_timestamp()+interval '60 seconds' where id=$1", [independentOutboxId]);
+  const capacityLock = await pool.connect();
+  await capacityLock.query("begin");
+  await capacityLock.query("select pg_advisory_xact_lock(hashtextextended($1,614229))", [JSON.stringify(["global", "sendbyte-otp"])]);
+  const beforeStaleReservation = await pool.query<{ scope: string; count: string }>("select scope,sum(request_count)::text as count from customer_auth_rate_limits where scope in ('delivery_15m','delivery_1d') group by scope order by scope");
+  const staleDelivery = customerAuth.createOtpMessage(independentChallenge.challengeId, independentOutboxId, 1, customerEmail, "orders@example.test", `customer-auth:${independentChallenge.challengeId}`);
+  try {
+    await waitForAdvisoryLockWaiters(pool, 1);
+    await pool.query("update email_outbox set status='cancelled',claimed_until=null where id=$1", [independentOutboxId]);
+  } finally {
+    await capacityLock.query("commit");
+    capacityLock.release();
+  }
+  assert.equal(await staleDelivery, undefined, "OTP delivery is revalidated after waiting for global capacity");
+  const afterStaleReservation = await pool.query<{ scope: string; count: string }>("select scope,sum(request_count)::text as count from customer_auth_rate_limits where scope in ('delivery_15m','delivery_1d') group by scope order by scope");
+  assert.deepEqual(afterStaleReservation.rows, beforeStaleReservation.rows, "a stale OTP does not consume delivery capacity");
   const concurrentVerify = await Promise.all([
     customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
     customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
