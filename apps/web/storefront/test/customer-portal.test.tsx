@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setupDom, settle, testing } from "./dom-setup";
 import { customerReceiptHtml } from "../src/lib/customer-receipt";
-import { customerStatusLabel, formatCustomerDate, formatNgnKobo, safeCustomerDestination, type CustomerOrder } from "../src/lib/customer-portal";
+import { customerDeliveryEstimateLabel, customerStatusLabel, formatCustomerDate, formatNgnKobo, isCustomerOrderReference, safeCustomerDestination, type CustomerOrder } from "../src/lib/customer-portal";
 import { createMockApi, MOCK_GUEST_TOKEN } from "./support/mock-api/api";
 
 setupDom("https://localhost:3000/orders");
@@ -10,7 +10,8 @@ setupDom("https://localhost:3000/orders");
 const order: CustomerOrder = {
   reference: "AUR-123", createdAt: "2026-12-18T23:30:00.000Z", orderStatus: "paid", fulfilmentStatus: "processing",
   productTotal: { amountKobo: "123456", currency: "NGN" }, productPayment: { status: "paid" },
-  deliveryEstimate: "Lagos: 4–5 working days", items: [{ name: "<img src=x onerror=alert(1)>", sku: "A&1", size: "M", color: "Navy", quantity: 2, unitPrice: { amountKobo: "61728", currency: "NGN" }, lineTotal: { amountKobo: "123456", currency: "NGN" } }],
+  itemCount: 1, productSummary: [{ name: "Snapshot blouse", quantity: 2 }], deliveryEstimate: "Lagos: 4–5 working days",
+  items: [{ name: "<img src=x onerror=alert(1)>", sku: "A&1", size: "M", color: "Navy", quantity: 2, unitPrice: { amountKobo: "61728", currency: "NGN" }, lineTotal: { amountKobo: "123456", currency: "NGN" } }],
 };
 
 test("customer order helpers preserve money precision, Lagos dates and safe destinations", () => {
@@ -19,6 +20,11 @@ test("customer order helpers preserve money precision, Lagos dates and safe dest
   assert.equal(formatNgnKobo("1.5"), "Amount unavailable");
   assert.equal(formatCustomerDate("2026-12-18T23:30:00.000Z"), "19 Dec 2026");
   assert.equal(customerStatusLabel("disputed"), "Under review");
+  assert.equal(customerDeliveryEstimateLabel("paid", "Lagos: 4–5 working days"), "Lagos: 4–5 working days");
+  assert.equal(customerDeliveryEstimateLabel("pending", "Lagos: 4–5 working days"), "An estimate is available after product payment is confirmed.");
+  assert.equal(customerDeliveryEstimateLabel("paid", null), "Delivery timing will be confirmed by support.");
+  assert.equal(isCustomerOrderReference("AUR-123"), true);
+  for (const malformed of ["", "AUR/123", "AUR%2F123", "AUR-123?", "x".repeat(41)]) assert.equal(isCustomerOrderReference(malformed), false, malformed);
   assert.equal(safeCustomerDestination("/orders/AUR-123"), "/orders/AUR-123");
   assert.equal(safeCustomerDestination("/receipt/AUR-123"), "/receipt/AUR-123");
   for (const unsafe of ["https://evil.example", "//evil.example", "/\\evil", "/orders/%2f%2fevil", "/orders/AUR-1?x=1", "/admin", "javascript:alert(1)"]) {
@@ -34,6 +40,9 @@ test("downloadable order receipt uses exact totals and escapes snapshots without
   assert.doesNotMatch(html, /<img src=x/);
   assert.doesNotMatch(html, /guestAccessToken|sessionBearer|providerReference/i);
   assert.match(html, /Delivery arrangements and payment are handled separately outside this website/);
+  const pendingHtml = customerReceiptHtml({ ...order, productPayment: { status: "pending" } });
+  assert.doesNotMatch(pendingHtml, /Lagos: 4–5 working days/);
+  assert.match(pendingHtml, /An estimate is available after product payment is confirmed/);
 });
 
 test("passwordless form requests a code, enforces six digits and verifies via fixed BFF routes", async () => {
@@ -45,8 +54,8 @@ test("passwordless form requests a code, enforces six digits and verifies via fi
     return Response.json({}, { status: 404 });
   };
   const { CustomerAuthFlow } = await import("../src/components/customer/customer-auth-flow");
-  let signedIn = false;
-  testing.render(<CustomerAuthFlow onAuthenticated={() => { signedIn = true; }} />);
+  let verification: unknown;
+  testing.render(<CustomerAuthFlow onAuthenticated={(result) => { verification = result; }} />);
   testing.fireEvent.change(testing.screen.getByLabelText(/^Email address/), { target: { value: "buyer@example.test" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Send a sign-in code" }));
   await settle();
@@ -58,7 +67,8 @@ test("passwordless form requests a code, enforces six digits and verifies via fi
   testing.fireEvent.change(code, { target: { value: "012345" } });
   testing.fireEvent.submit(code.closest("form")!);
   await settle();
-  assert.equal(signedIn, true);
+  assert.deepEqual(verification, { authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z" });
+  assert.equal("email" in (verification as Record<string, unknown>), false, "verification success does not pretend to be a session response");
   assert.deepEqual(requests.map((request) => request.url), ["/api/customer/auth/challenges", "/api/customer/auth/verify"]);
   assert.equal(JSON.parse(String(requests[0].init?.body)).email, "buyer@example.test");
   assert.deepEqual(JSON.parse(String(requests[1].init?.body)), { challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", code: "012345" });
@@ -125,7 +135,7 @@ test("order history reads one bounded page and requests the next opaque cursor o
   globalThis.fetch = async (input) => {
     const url = String(input); urls.push(url);
     if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
-    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [{ ...order, items: undefined, deliveryEstimate: undefined, itemCount: 1 }], nextCursor: "opaque.cursor" });
+    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [{ ...order, items: undefined, itemCount: 1 }], nextCursor: "opaque.cursor" });
     if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") return Response.json({ items: [{ ...order, reference: "AUR-456", itemCount: 2 }], nextCursor: null });
     return Response.json({}, { status: 404 });
   };
@@ -133,10 +143,31 @@ test("order history reads one bounded page and requests the next opaque cursor o
   testing.render(<CustomerOrderHistory />);
   await settle();
   assert.ok(testing.screen.getByRole("heading", { name: "Order AUR-123" }));
+  assert.ok(testing.screen.getByText(/Snapshot blouse × 2/));
+  assert.ok(testing.screen.getByText(/Delivery estimate · Lagos: 4–5 working days/));
   assert.ok(testing.screen.getByRole("button", { name: "Load more orders" }));
   assert.deepEqual(urls, ["/api/customer/auth/session", "/api/customer/orders?limit=20"]);
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Load more orders" }));
   await settle();
   assert.ok(testing.screen.getByRole("heading", { name: "Order AUR-456" }));
   assert.equal(urls[2], "/api/customer/orders?limit=20&cursor=opaque.cursor");
+});
+
+test("first-page network failures recover through the visible retry action", async () => {
+  let listAttempts = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
+    if (url === "/api/customer/orders?limit=20" && ++listAttempts === 1) throw new Error("offline");
+    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [{ ...order, items: undefined }], nextCursor: null });
+    return Response.json({}, { status: 404 });
+  };
+  const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
+  testing.render(<CustomerOrderHistory />);
+  await settle();
+  assert.ok(testing.screen.getByRole("alert").textContent?.includes("couldn't load your orders"));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Try again" }));
+  await settle();
+  assert.ok(testing.screen.getByRole("heading", { name: "Order AUR-123" }));
+  assert.equal(listAttempts, 2);
 });

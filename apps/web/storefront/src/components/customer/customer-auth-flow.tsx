@@ -4,10 +4,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../ui/button";
 import { TextField } from "../ui/field";
 import { Alert } from "../ui/alert";
-import { customerRequest, friendlyCustomerError, safeCustomerDestination, type CustomerSession } from "../../lib/customer-portal";
+import { customerRequest, friendlyCustomerError, safeCustomerDestination, type CustomerChallengeResponse, type CustomerVerificationResponse } from "../../lib/customer-portal";
 
-type Props = { destination?: string; onAuthenticated?: (session: CustomerSession) => Promise<void> | void; heading?: string; compact?: boolean };
-type Challenge = { challengeId: string; retryAfterSeconds: number };
+type Props = { destination?: string; onAuthenticated?: (verification: CustomerVerificationResponse) => Promise<void> | void; heading?: string; compact?: boolean };
+type Challenge = Pick<CustomerChallengeResponse, "challengeId" | "retryAfterSeconds">;
 
 export function CustomerAuthFlow({ destination, onAuthenticated, heading = "Sign in to My Orders", compact = false }: Props) {
   const emailId = useId();
@@ -25,7 +25,7 @@ export function CustomerAuthFlow({ destination, onAuthenticated, heading = "Sign
   const requestCode = async (resend = false) => {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await customerRequest<Challenge>("/api/customer/auth/challenges", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: email.trim() }) });
+      const result = await customerRequest<CustomerChallengeResponse>("/api/customer/auth/challenges", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: email.trim() }) });
       if (!result.ok) { setError(friendlyCustomerError(result.code, result.response)); return; }
       if (resend && codeRef.current) codeRef.current.value = "";
       setChallenge({ challengeId: result.data.challengeId, retryAfterSeconds: result.data.retryAfterSeconds });
@@ -39,7 +39,7 @@ export function CustomerAuthFlow({ destination, onAuthenticated, heading = "Sign
     const code = String(form.get("code") ?? "");
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await customerRequest<CustomerSession>("/api/customer/auth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId: challenge?.challengeId, code }) });
+      const result = await customerRequest<CustomerVerificationResponse>("/api/customer/auth/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challengeId: challenge?.challengeId, code }) });
       if (!result.ok) { setError(friendlyCustomerError(result.code, result.response)); return; }
       if (onAuthenticated) await onAuthenticated(result.data);
       else window.location.assign(safeCustomerDestination(destination));

@@ -1,5 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
+import type { CustomerOrderItem, CustomerOrderListResponse, CustomerOrderSummary, CustomerOrderSummaryBase, CustomerPaymentStatus } from "../lib/customer-portal";
+import type { FulfilmentStatus, OrderStatus } from "../components/ui/status";
 
 const SESSION_COOKIE = "__Host-customer-session";
 const FLOW_COOKIE = "__Secure-customer-auth-flow";
@@ -210,11 +212,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function safeCustomerOrderItem(value: unknown): Record<string, unknown> | undefined {
+function safeCustomerOrderItem(value: unknown): CustomerOrderItem | undefined {
   if (!isRecord(value)) return undefined;
   const unitPrice = value.unitPriceKobo ?? (isRecord(value.unitPrice) ? value.unitPrice.amountKobo : undefined);
   const lineTotal = value.lineTotalKobo ?? (isRecord(value.lineTotal) ? value.lineTotal.amountKobo : undefined);
-  if (typeof value.name !== "string" || typeof value.sku !== "string" || typeof value.size !== "string" || typeof value.color !== "string" || !Number.isInteger(value.quantity) || !/^[0-9]+$/.test(String(unitPrice)) || !/^[0-9]+$/.test(String(lineTotal))) return undefined;
+  if (typeof value.name !== "string" || typeof value.sku !== "string" || typeof value.size !== "string" || typeof value.color !== "string" || typeof value.quantity !== "number" || !Number.isInteger(value.quantity) || !/^[0-9]+$/.test(String(unitPrice)) || !/^[0-9]+$/.test(String(lineTotal))) return undefined;
   return {
     name: value.name, sku: value.sku, size: value.size, color: value.color, quantity: value.quantity,
     unitPrice: { amountKobo: String(unitPrice), currency: "NGN" },
@@ -222,17 +224,26 @@ function safeCustomerOrderItem(value: unknown): Record<string, unknown> | undefi
   };
 }
 
-function safeCustomerOrderSummary(value: unknown): Record<string, unknown> | undefined {
-  const orderStatuses = new Set(["pending_payment", "paid", "on_hold", "cancelled", "completed"]);
-  const fulfilmentStatuses = new Set(["unfulfilled", "processing", "dispatched", "delivered", "returned"]);
-  const paymentStatuses = new Set(["pending", "paid", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
-  if (!isRecord(value) || typeof value.reference !== "string" || !ORDER_REFERENCE_PATTERN.test(value.reference) || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.orderStatus !== "string" || !orderStatuses.has(value.orderStatus) || typeof value.fulfilmentStatus !== "string" || !fulfilmentStatuses.has(value.fulfilmentStatus) || !isRecord(value.productTotal) || !/^[0-9]+$/.test(String(value.productTotal.amountKobo)) || !isRecord(value.productPayment) || typeof value.productPayment.status !== "string" || !paymentStatuses.has(value.productPayment.status)) return undefined;
+function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | undefined {
+  if (!isRecord(value)) return undefined;
+  const orderStatuses = new Set<string>(["pending_payment", "paid", "on_hold", "cancelled", "completed"]);
+  const fulfilmentStatuses = new Set<string>(["unfulfilled", "processing", "dispatched", "delivered", "returned"]);
+  const paymentStatuses = new Set<string>(["pending", "paid", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
+  const productSummary = Array.isArray(value.productSummary) ? value.productSummary : undefined;
+  const deliveryEstimate = value.deliveryEstimate;
+  if (typeof value.reference !== "string" || !ORDER_REFERENCE_PATTERN.test(value.reference) || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.orderStatus !== "string" || !orderStatuses.has(value.orderStatus) || typeof value.fulfilmentStatus !== "string" || !fulfilmentStatuses.has(value.fulfilmentStatus) || !isRecord(value.productTotal) || !/^[0-9]+$/.test(String(value.productTotal.amountKobo)) || !isRecord(value.productPayment) || typeof value.productPayment.status !== "string" || !paymentStatuses.has(value.productPayment.status)) return undefined;
+  const itemCount = value.itemCount;
+  if (!productSummary || productSummary.length > 3 || !productSummary.every((item) => isRecord(item) && typeof item.name === "string" && item.name.length <= 240 && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1)
+    || itemCount !== undefined && (typeof itemCount !== "number" || !Number.isInteger(itemCount) || itemCount < 0)
+    || !(deliveryEstimate === null || typeof deliveryEstimate === "string" && deliveryEstimate.length <= 120)) return undefined;
   return {
-    reference: value.reference, createdAt: value.createdAt, orderStatus: value.orderStatus,
-    fulfilmentStatus: value.fulfilmentStatus,
-    ...(Number.isInteger(value.itemCount) ? { itemCount: value.itemCount } : {}),
+    reference: value.reference, createdAt: value.createdAt, orderStatus: value.orderStatus as OrderStatus,
+    fulfilmentStatus: value.fulfilmentStatus as FulfilmentStatus,
+    ...(itemCount !== undefined ? { itemCount } : {}),
     productTotal: { amountKobo: String(value.productTotal.amountKobo), currency: "NGN" },
-    productPayment: { status: value.productPayment.status },
+    productPayment: { status: value.productPayment.status as CustomerPaymentStatus },
+    productSummary: productSummary.map((item) => ({ name: (item as { name: string }).name, quantity: (item as { quantity: number }).quantity })),
+    deliveryEstimate: deliveryEstimate as string | null,
   };
 }
 
@@ -240,8 +251,8 @@ function safeCustomerOrderResponse(action: "list" | "detail", payload: unknown):
   if (action === "list") {
     if (!isRecord(payload) || !Array.isArray(payload.items) || !(payload.nextCursor === null || typeof payload.nextCursor === "string" && payload.nextCursor.length <= 1024)) return undefined;
     const items = payload.items.map(safeCustomerOrderSummary);
-    if (items.some((item) => item === undefined)) return undefined;
-    return { items, nextCursor: payload.nextCursor };
+    if (items.some((item) => item === undefined || item.itemCount === undefined)) return undefined;
+    return { items: items as CustomerOrderSummary[], nextCursor: payload.nextCursor } satisfies CustomerOrderListResponse;
   }
   if (!isRecord(payload) || !isRecord(payload.data)) return undefined;
   const summary = safeCustomerOrderSummary(payload.data);
@@ -249,9 +260,7 @@ function safeCustomerOrderResponse(action: "list" | "detail", payload: unknown):
   if (!summary || !Array.isArray(items)) return undefined;
   const safeItems = items.map(safeCustomerOrderItem);
   if (safeItems.some((item) => item === undefined)) return undefined;
-  const estimate = payload.data.deliveryEstimate;
-  if (!(estimate === null || typeof estimate === "string" && estimate.length <= 120)) return undefined;
-  return { data: { ...summary, deliveryEstimate: estimate, items: safeItems } };
+  return { data: { ...summary, items: safeItems as CustomerOrderItem[] } };
 }
 
 /** Fixed customer order BFF paths. Credentials stay server-side and responses are always private. */
@@ -302,7 +311,9 @@ export async function handleCustomerOrderRequest(
       method, headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
-  if (upstream.status === 204) return new Response(null, { status: 204, headers: privateHeadersResponseHeaders });
+  if (upstream.status === 204) return action === "claim"
+    ? new Response(null, { status: 204, headers: privateHeadersResponseHeaders })
+    : error(503, "CUSTOMER_AUTH_UNAVAILABLE");
   let payload: unknown;
   try { payload = await upstream.json(); } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
   if (!upstream.ok) {

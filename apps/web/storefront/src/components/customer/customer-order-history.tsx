@@ -7,9 +7,8 @@ import { Alert } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
-import { customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrderSummary, type CustomerSession } from "../../lib/customer-portal";
+import { customerDeliveryEstimateLabel, customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrderListResponse, type CustomerOrderSummary, type CustomerSession } from "../../lib/customer-portal";
 
-type Page = { items: CustomerOrderSummary[]; nextCursor: string | null };
 type View = { kind: "checking" } | { kind: "signed-out" } | { kind: "unavailable" } | { kind: "orders"; session: CustomerSession; items: CustomerOrderSummary[]; cursor: string | null };
 
 export function CustomerOrderHistory() {
@@ -20,12 +19,16 @@ export function CustomerOrderHistory() {
 
   const loadFirstPage = useCallback(async (session: CustomerSession) => {
     setView({ kind: "checking" }); setError("");
-    const page = await customerRequest<Page>("/api/customer/orders?limit=20", { headers: { accept: "application/json" } });
-    if (!page.ok) {
-      if (page.response.status === 401) { setView({ kind: "signed-out" }); return; }
+    try {
+      const page = await customerRequest<CustomerOrderListResponse>("/api/customer/orders?limit=20", { headers: { accept: "application/json" } });
+      if (!page.ok) {
+        if (page.response.status === 401) { setView({ kind: "signed-out" }); return; }
+        setError("We couldn't load your orders. Please try again."); setView({ kind: "orders", session, items: [], cursor: null }); return;
+      }
+      setView({ kind: "orders", session, items: page.data.items, cursor: page.data.nextCursor });
+    } catch {
       setError("We couldn't load your orders. Please try again."); setView({ kind: "orders", session, items: [], cursor: null }); return;
     }
-    setView({ kind: "orders", session, items: page.data.items, cursor: page.data.nextCursor });
   }, []);
 
   const checkSession = useCallback(async () => {
@@ -40,7 +43,7 @@ export function CustomerOrderHistory() {
     if (view.kind !== "orders" || !view.cursor || busy) return;
     setBusy(true); setError("");
     try {
-      const page = await customerRequest<Page>(`/api/customer/orders?limit=20&cursor=${encodeURIComponent(view.cursor)}`);
+      const page = await customerRequest<CustomerOrderListResponse>(`/api/customer/orders?limit=20&cursor=${encodeURIComponent(view.cursor)}`);
       if (!page.ok) {
         if (page.response.status === 401) { setView({ kind: "signed-out" }); return; }
         setError("We couldn't load the next page. Your current orders are still here."); return;
@@ -76,7 +79,7 @@ export function CustomerOrderHistory() {
       {logoutError ? <Alert tone="danger" title="You are still signed in">We couldn't complete sign out. Please try again.</Alert> : null}
       {error ? <Alert tone="danger" title="Orders couldn't be loaded" action={<Button size="sm" variant="secondary" onClick={() => void loadFirstPage(view.session)}>Try again</Button>}>{error}</Alert> : null}
       {view.items.length === 0 && !error ? (
-        <div className="border-y border-border py-12"><h2 className="font-display text-title text-text">No orders are linked yet</h2><p className="mt-2 max-w-xl text-small text-text-muted">Orders appear here after you sign in with the verified email used at checkout, or claim an eligible paid guest order from its private receipt.</p><Link href="/shop" className="link-draw mt-5 inline-flex min-h-11 items-center text-small">Continue shopping</Link></div>
+        <div className="border-y border-border py-12"><h2 className="font-display text-title text-text">No orders are linked yet</h2><p className="mt-2 max-w-xl text-small text-text-muted">Signing in alone does not associate historical guest orders, even when the email matches. To link an eligible paid order, open its valid private receipt and verify the checkout email. Expired unclaimed receipt proof cannot be restored using an email address or order reference.</p><Link href="/shop" className="link-draw mt-5 inline-flex min-h-11 items-center text-small">Continue shopping</Link></div>
       ) : (
         <div className="flex flex-col divide-y divide-border">{view.items.map((order) => <OrderCard key={order.reference} order={order} />)}</div>
       )}
@@ -87,13 +90,15 @@ export function CustomerOrderHistory() {
 }
 
 function OrderCard({ order }: { order: CustomerOrderSummary }) {
-  const badgeTone = order.productPayment.status === "paid" || order.productPayment.status === "refunded" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
+  const badgeTone = order.productPayment.status === "paid" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
   return (
     <article className="grid gap-4 py-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-3"><h2 className="font-display text-title text-text">Order {order.reference}</h2><Badge tone={badgeTone}>{customerStatusLabel(order.productPayment.status)}</Badge></div>
         <p className="mt-2 text-small text-text-muted"><time dateTime={order.createdAt}>{formatCustomerDate(order.createdAt)}</time> (Lagos time){typeof order.itemCount === "number" ? ` · ${order.itemCount} ${order.itemCount === 1 ? "item" : "items"}` : ""}</p>
         <p className="mt-3 text-caption text-text-muted">Fulfilment · {customerStatusLabel(order.fulfilmentStatus)}</p>
+        {order.productSummary.length > 0 ? <p className="mt-3 text-small text-text">{order.productSummary.map((item) => `${item.name} × ${item.quantity}`).join(" · ")}{order.itemCount !== undefined && order.itemCount > order.productSummary.length ? ` · and ${order.itemCount - order.productSummary.length} more` : ""}</p> : null}
+        <p className="mt-2 text-caption text-text-muted">Delivery estimate · {customerDeliveryEstimateLabel(order.productPayment.status, order.deliveryEstimate)}</p>
       </div>
       <div className="flex items-center justify-between gap-5 sm:flex-col sm:items-end"><span className="text-body-lg tabular-nums text-text">{formatNgnKobo(order.productTotal.amountKobo)}</span><Link href={`/orders/${encodeURIComponent(order.reference)}`} prefetch={false} className="link-draw inline-flex min-h-11 items-center text-small">View order</Link></div>
     </article>

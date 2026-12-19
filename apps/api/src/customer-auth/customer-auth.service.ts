@@ -513,7 +513,9 @@ export class CustomerAuthService {
              to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
              o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
              count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
-             payment_state.status as "paymentStatus"
+             payment_state.status as "paymentStatus",o.delivery_address->>'country' as country,o.delivery_address->>'state' as state,
+             coalesce((select jsonb_agg(jsonb_build_object('name',snapshot.product_name_snapshot,'quantity',snapshot.quantity) order by snapshot.id)
+                 from (select oi2.id,oi2.product_name_snapshot,oi2.quantity from order_items oi2 where oi2.order_id=o.id order by oi2.id limit 3) snapshot),'[]'::jsonb) as "productSummary"
            from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
            left join lateral (${customerOrderPaymentStateSql}) payment_state on true
           where a.id=any($1::uuid[]) and a.identity_id=$2 and a.revoked_at is null
@@ -527,6 +529,8 @@ export class CustomerAuthService {
         fulfilmentStatus: row.fulfilmentStatus, itemCount: row.itemCount,
         productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" },
         productPayment: { status: customerPaymentStatus(row.paymentStatus) },
+        productSummary: row.productSummary,
+        deliveryEstimate: customerDeliveryEstimate(row.country, row.state, customerPaymentStatus(row.paymentStatus)),
       }));
       const last = selected.at(-1);
       return { items, nextCursor: hasMore && last ? signCustomerOrderCursor({ v: 1, identityId: session.identityId, createdAt: String(last.createdAt), orderId: String(last.id) }, this.env) : null };

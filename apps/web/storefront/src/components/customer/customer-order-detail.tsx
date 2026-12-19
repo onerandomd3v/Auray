@@ -7,7 +7,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { CustomerAuthFlow } from "./customer-auth-flow";
-import { customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrder, type CustomerSession } from "../../lib/customer-portal";
+import { customerDeliveryEstimateLabel, customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrderDetailResponse, type CustomerOrder, type CustomerSession } from "../../lib/customer-portal";
 import { customerReceiptHtml } from "../../lib/customer-receipt";
 
 type State = { kind: "loading" } | { kind: "signed-out" } | { kind: "loaded"; session: CustomerSession; order: CustomerOrder } | { kind: "unavailable"; session: CustomerSession } | { kind: "error" };
@@ -18,33 +18,35 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
   const [busy, setBusy] = useState(false);
   const load = useCallback(async (session?: CustomerSession) => {
     setError("");
-    let activeSession = session;
-    if (!activeSession) {
-      const check = await customerRequest<CustomerSession>("/api/customer/auth/session");
-      if (!check.ok) { setState(check.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
-      activeSession = check.data;
-    }
-    const result = await customerRequest<{ data: CustomerOrder }>(`/api/customer/orders/${encodeURIComponent(reference)}`);
-    if (result.ok) { setState({ kind: "loaded", session: activeSession, order: result.data.data }); return; }
-    if (result.response.status === 401) { setState({ kind: "signed-out" }); return; }
-    if (result.response.status === 404) {
-      const sessionCheck = await customerRequest<CustomerSession>("/api/customer/auth/session");
-      if (!sessionCheck.ok) { setState(sessionCheck.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
-    } else if (result.response.status !== 404) {
-      setState({ kind: "error" }); return;
-    }
-    setState({ kind: "unavailable", session: activeSession });
+    try {
+      let activeSession = session;
+      if (!activeSession) {
+        const check = await customerRequest<CustomerSession>("/api/customer/auth/session");
+        if (!check.ok) { setState(check.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+        activeSession = check.data;
+      }
+      const result = await customerRequest<CustomerOrderDetailResponse>(`/api/customer/orders/${encodeURIComponent(reference)}`);
+      if (result.ok) { setState({ kind: "loaded", session: activeSession, order: result.data.data }); return; }
+      if (result.response.status === 401) { setState({ kind: "signed-out" }); return; }
+      if (result.response.status === 404) {
+        const sessionCheck = await customerRequest<CustomerSession>("/api/customer/auth/session");
+        if (!sessionCheck.ok) { setState(sessionCheck.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+      } else {
+        setState({ kind: "error" }); return;
+      }
+      setState({ kind: "unavailable", session: activeSession });
+    } catch { setState({ kind: "error" }); }
   }, [reference]);
 
   useEffect(() => { void load().catch(() => setState({ kind: "error" })); }, [load]);
 
   if (state.kind === "loading") return <div aria-busy="true" className="flex flex-col gap-5"><span className="sr-only">Loading order details</span><Skeleton className="h-12 w-64" /><Skeleton className="h-32" /><Skeleton className="h-56" /></div>;
-  if (state.kind === "signed-out") return <div className="max-w-xl"><CustomerAuthFlow heading="Sign in to view this order" destination={`/orders/${reference}`} onAuthenticated={async (session) => { await load(session); }} /></div>;
+  if (state.kind === "signed-out") return <div className="max-w-xl"><CustomerAuthFlow heading="Sign in to view this order" destination={`/orders/${reference}`} onAuthenticated={async () => { await load(); }} /></div>;
   if (state.kind === "error") return <div className="flex flex-col gap-5"><Alert tone="danger" title="Order details are temporarily unavailable" action={<Button size="sm" variant="secondary" onClick={() => { setState({ kind: "loading" }); void load().catch(() => setState({ kind: "error" })); }}>Try again</Button>}>We couldn't check your sign-in or load this order. Please try again in a moment.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
-  if (state.kind === "unavailable") return <div className="flex flex-col gap-6"><Alert tone="danger" title="This order isn't available to this account">We couldn't find an order you are authorized to view. If you believe this order should be linked to your verified email, contact Auray support.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
+  if (state.kind === "unavailable") return <div className="flex flex-col gap-6"><Alert tone="danger" title="This order isn't available to this account">A matching email or order reference alone does not grant access. An eligible historical guest order must be claimed from its valid private receipt using the verified checkout email. Expired unclaimed receipt proof cannot be restored here.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
 
   const order = state.order;
-  const paymentTone = order.productPayment.status === "paid" || order.productPayment.status === "refunded" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
+  const paymentTone = order.productPayment.status === "paid" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
   const download = () => {
     const blob = new Blob([customerReceiptHtml(order)], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -86,7 +88,7 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
       </section>
       <section aria-labelledby="delivery-estimate-title" className="border-t border-border pt-6">
         <h2 id="delivery-estimate-title" className="font-display text-title text-text">Delivery estimate</h2>
-        {order.productPayment.status === "paid" && order.deliveryEstimate ? <p className="mt-3 text-small text-text">{order.deliveryEstimate}</p> : <p className="mt-3 text-small text-text-muted">An estimate is not available yet. Auray will share delivery information when it is confirmed for your order.</p>}
+        <p className={`mt-3 text-small ${order.productPayment.status === "paid" && order.deliveryEstimate ? "text-text" : "text-text-muted"}`}>{customerDeliveryEstimateLabel(order.productPayment.status, order.deliveryEstimate)}</p>
         <p className="mt-2 text-caption text-text-muted">Delivery estimates are not guaranteed dates. Delivery is arranged and paid separately from your online product payment.</p>
       </section>
       <section aria-labelledby="support-title" className="border-t border-border pt-6">

@@ -112,6 +112,7 @@ test("customer order BFF forwards only allowed order fields", async () => {
     fetcher: async () => Response.json({ items: [{
       reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
       productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      productSummary: [{ name: "Snapshot blouse", quantity: 1 }], deliveryEstimate: "Lagos: 4–5 working days",
       customerEmail: "private@example.test", providerReference: "provider-secret", internalCustomerId: key(),
     }], nextCursor: null, internal: "discard" }),
   });
@@ -119,7 +120,19 @@ test("customer order BFF forwards only allowed order fields", async () => {
   assert.deepEqual(await result.json(), { items: [{
     reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
     productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+    productSummary: [{ name: "Snapshot blouse", quantity: 1 }], deliveryEstimate: "Lagos: 4–5 working days",
   }], nextCursor: null });
+});
+
+test("order BFF rejects unexpected empty list or detail successes and requires only claims to return 204", async () => {
+  const env = environment();
+  const sessionCookie = `__Host-customer-session=${key()}`;
+  for (const action of ["list", "detail"] as const) {
+    const url = action === "list" ? "http://localhost:3000/api/customer/orders" : "http://localhost:3000/api/customer/orders/AUR-ABCD1234";
+    const request = new Request(url, { headers: { cookie: sessionCookie } });
+    const result = await handleCustomerOrderRequest(request, action, action === "detail" ? "AUR-ABCD1234" : undefined, { env, fetcher: async () => new Response(null, { status: 204 }) });
+    assert.equal(result.status, 503);
+  }
 });
 
 test("verification keeps bearer and CSRF material in host-only cookies and logout checks CSRF", async () => {
@@ -144,6 +157,7 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
   });
   const verifyPayload = await verified.json();
   assert.deepEqual(verifyPayload, { authenticated: true, expiresAt });
+  assert.equal("email" in verifyPayload, false, "verification success is distinct from an authenticated session response");
   const cookies = verified.headers.getSetCookie();
   assert.ok(cookies.some((value) => value.startsWith("__Host-customer-session=") && value.includes("HttpOnly") && value.includes("SameSite=Lax")));
   const csrfCookie = cookies.find((value) => value.startsWith("__Host-customer-csrf="));

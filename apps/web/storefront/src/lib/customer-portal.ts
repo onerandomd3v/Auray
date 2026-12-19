@@ -1,14 +1,20 @@
+import type { FulfilmentStatus, OrderStatus, PaymentStatus } from "../components/ui/status";
+
 export const CUSTOMER_PAGE_SIZE = 20;
 
-export type CustomerPaymentStatus = "pending" | "paid" | "partially_refunded" | "refund_pending" | "refunded" | "failed" | "cancelled" | "disputed" | "underpaid" | "on_hold";
+export type CustomerPaymentStatus = Exclude<PaymentStatus, "created" | "succeeded"> | "paid";
+export type CustomerVerificationResponse = { authenticated: true; expiresAt: string };
+export type CustomerChallengeResponse = { accepted: true; challengeId: string; retryAfterSeconds: 60 };
 export type CustomerOrderSummary = {
   reference: string;
   createdAt: string;
-  orderStatus: "pending_payment" | "paid" | "on_hold" | "cancelled" | "completed";
-  fulfilmentStatus: "unfulfilled" | "processing" | "dispatched" | "delivered" | "returned";
-  itemCount?: number;
+  orderStatus: OrderStatus;
+  fulfilmentStatus: FulfilmentStatus;
+  itemCount: number;
   productTotal: { amountKobo: string; currency: "NGN" };
   productPayment: { status: CustomerPaymentStatus };
+  productSummary: Array<{ name: string; quantity: number }>;
+  deliveryEstimate: string | null;
 };
 export type CustomerOrderItem = {
   name: string;
@@ -19,8 +25,20 @@ export type CustomerOrderItem = {
   unitPrice: { amountKobo: string; currency: "NGN" };
   lineTotal: { amountKobo: string; currency: "NGN" };
 };
-export type CustomerOrder = CustomerOrderSummary & { deliveryEstimate: string | null; items: CustomerOrderItem[] };
+export type CustomerOrderSummaryBase = Omit<CustomerOrderSummary, "itemCount"> & { itemCount?: number };
+export type CustomerOrder = CustomerOrderSummaryBase & { items: CustomerOrderItem[] };
+export type CustomerOrderListResponse = { items: CustomerOrderSummary[]; nextCursor: string | null };
+export type CustomerOrderDetailResponse = { data: CustomerOrder };
 export type CustomerSession = { authenticated: true; email: string; expiresAt: string };
+
+export function isCustomerOrderReference(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9-]{1,40}$/.test(value);
+}
+
+export function customerDeliveryEstimateLabel(status: CustomerPaymentStatus, estimate: string | null): string {
+  if (status !== "paid") return "An estimate is available after product payment is confirmed.";
+  return estimate ?? "Delivery timing will be confirmed by support.";
+}
 
 export function formatNgnKobo(amountKobo: string): string {
   if (!/^(0|[1-9][0-9]*)$/.test(amountKobo)) return "Amount unavailable";
