@@ -1792,15 +1792,17 @@
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
-        "customer_order_access_source_guest_token_id_guest_order_tokens_id_fk": {
-          "name": "customer_order_access_source_guest_token_id_guest_order_tokens_id_fk",
+        "customer_order_access_source_guest_token_order_fk": {
+          "name": "customer_order_access_source_guest_token_order_fk",
           "tableFrom": "customer_order_access",
           "tableTo": "guest_order_tokens",
           "columnsFrom": [
-            "source_guest_token_id"
+            "source_guest_token_id",
+            "order_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "order_id"
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
@@ -2786,6 +2788,27 @@
           ],
           "isUnique": false,
           "where": "\"guest_order_tokens\".\"revoked_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "guest_order_tokens_id_order_id_uq": {
+          "name": "guest_order_tokens_id_order_id_uq",
+          "columns": [
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "order_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}

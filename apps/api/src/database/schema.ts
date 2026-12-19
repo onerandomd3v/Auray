@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   index,
+  foreignKey,
   integer,
   jsonb,
   pgTable,
@@ -407,6 +408,7 @@ export const guestOrderTokens = pgTable(
       sql`${table.expiresAt} = (${table.issuedAt} at time zone 'UTC' + interval '2160 hours') at time zone 'UTC'`,
     ),
     uniqueIndex("guest_order_tokens_one_active_per_order_uq").on(table.orderId).where(sql`${table.revokedAt} is null`),
+    uniqueIndex("guest_order_tokens_id_order_id_uq").on(table.id, table.orderId),
     index("guest_order_tokens_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
   ],
 );
@@ -851,10 +853,15 @@ export const customerOrderAccess = pgTable(
     grantSource: varchar("grant_source", { length: 24 }).notNull(),
     grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
-    sourceGuestTokenId: uuid("source_guest_token_id").references(() => guestOrderTokens.id, { onDelete: "restrict" }),
+    sourceGuestTokenId: uuid("source_guest_token_id"),
   },
   (table) => [
     check("customer_order_access_source_provenance_check", sql`(${table.grantSource} = 'verified_checkout' and ${table.sourceGuestTokenId} is null) or (${table.grantSource} = 'guest_claim' and ${table.sourceGuestTokenId} is not null)`),
+    foreignKey({
+      name: "customer_order_access_source_guest_token_order_fk",
+      columns: [table.sourceGuestTokenId, table.orderId],
+      foreignColumns: [guestOrderTokens.id, guestOrderTokens.orderId],
+    }).onDelete("restrict"),
     uniqueIndex("customer_order_access_active_order_uq").on(table.orderId).where(sql`${table.revokedAt} is null`),
     index("customer_order_access_identity_active_idx").on(table.identityId, table.revokedAt, table.orderId),
     index("customer_order_access_order_idx").on(table.orderId),

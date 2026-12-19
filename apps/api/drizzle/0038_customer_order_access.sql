@@ -11,7 +11,8 @@ CREATE TABLE "customer_order_access" (
 --> statement-breakpoint
 ALTER TABLE "customer_order_access" ADD CONSTRAINT "customer_order_access_identity_id_customer_identities_id_fk" FOREIGN KEY ("identity_id") REFERENCES "public"."customer_identities"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "customer_order_access" ADD CONSTRAINT "customer_order_access_order_id_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."orders"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "customer_order_access" ADD CONSTRAINT "customer_order_access_source_guest_token_id_guest_order_tokens_id_fk" FOREIGN KEY ("source_guest_token_id") REFERENCES "public"."guest_order_tokens"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "guest_order_tokens_id_order_id_uq" ON "guest_order_tokens" USING btree ("id","order_id");--> statement-breakpoint
+ALTER TABLE "customer_order_access" ADD CONSTRAINT "customer_order_access_source_guest_token_order_fk" FOREIGN KEY ("source_guest_token_id","order_id") REFERENCES "public"."guest_order_tokens"("id","order_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "customer_order_access_active_order_uq" ON "customer_order_access" USING btree ("order_id") WHERE "customer_order_access"."revoked_at" is null;--> statement-breakpoint
 CREATE INDEX "customer_order_access_identity_active_idx" ON "customer_order_access" USING btree ("identity_id","revoked_at","order_id");--> statement-breakpoint
 CREATE INDEX "customer_order_access_order_idx" ON "customer_order_access" USING btree ("order_id");
@@ -19,7 +20,8 @@ CREATE INDEX "customer_order_access_order_idx" ON "customer_order_access" USING 
 CREATE FUNCTION auray_customer_order_access_lifecycle() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
-    IF NEW.identity_id IS DISTINCT FROM OLD.identity_id
+    IF NEW.id IS DISTINCT FROM OLD.id
+       OR NEW.identity_id IS DISTINCT FROM OLD.identity_id
        OR NEW.order_id IS DISTINCT FROM OLD.order_id
        OR NEW.grant_source IS DISTINCT FROM OLD.grant_source
        OR NEW.granted_at IS DISTINCT FROM OLD.granted_at

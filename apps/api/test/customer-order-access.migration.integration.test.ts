@@ -21,6 +21,7 @@ test("customer order access migrations are repeatable and preserve restrictive a
 
   const result = await pool.query<{
     sourceCheck: string | null;
+    provenanceForeignKey: string | null;
     foreignKeyCount: number;
     restrictiveForeignKeyCount: number;
     activeIndexPredicate: string | null;
@@ -31,6 +32,7 @@ test("customer order access migrations are repeatable and preserve restrictive a
     claimScope: string | null;
   }>(`select
       (select pg_get_constraintdef(oid) from pg_constraint where conrelid='customer_order_access'::regclass and conname='customer_order_access_source_provenance_check') as "sourceCheck",
+      (select pg_get_constraintdef(oid) from pg_constraint where conrelid='customer_order_access'::regclass and conname='customer_order_access_source_guest_token_order_fk') as "provenanceForeignKey",
       (select count(*)::int from pg_constraint where conrelid='customer_order_access'::regclass and contype='f') as "foreignKeyCount",
       (select count(*)::int from pg_constraint where conrelid='customer_order_access'::regclass and contype='f' and confdeltype='r') as "restrictiveForeignKeyCount",
       (select indexdef from pg_indexes where tablename='customer_order_access' and indexname='customer_order_access_active_order_uq') as "activeIndexPredicate",
@@ -42,6 +44,7 @@ test("customer order access migrations are repeatable and preserve restrictive a
   const row = result.rows[0]!;
   assert.match(row.sourceCheck ?? "", /verified_checkout/);
   assert.match(row.sourceCheck ?? "", /guest_claim/);
+  assert.match(row.provenanceForeignKey ?? "", /FOREIGN KEY \(source_guest_token_id, order_id\) REFERENCES guest_order_tokens\(id, order_id\)/i);
   assert.equal(row.foreignKeyCount, 3);
   assert.equal(row.restrictiveForeignKeyCount, 3);
   assert.match(row.activeIndexPredicate ?? "", /revoked_at IS NULL/i);

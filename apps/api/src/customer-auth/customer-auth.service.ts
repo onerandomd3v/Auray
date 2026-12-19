@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { ProviderError } from "../providers/contracts.js";
+import { customerOrderPaymentStateSql } from "../commerce/order-payment-state.sql.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSecret, parseCustomerBffKeyring, parseCustomerKeyring, randomToken, safeEqualHex, verifyClientIpSignature } from "./customer-auth-crypto.js";
 
 const RESEND_SECONDS = 60;
@@ -22,7 +23,7 @@ export interface CustomerAuthSessionResult { sessionBearer: string; csrfToken: s
 function customerPaymentStatus(value: unknown): string {
   switch (value) {
     case "created": case "pending": return "pending";
-    case "succeeded": return "paid";
+    case "succeeded": case "paid": return "paid";
     case "failed": case "cancelled": case "disputed": case "underpaid": case "on_hold": return value;
     default: return "pending";
   }
@@ -48,18 +49,33 @@ export function signCustomerOrderCursor(payload: CustomerOrderCursorPayload, env
 }
 export function readCustomerOrderCursor(value: string | undefined, identityId: string, env: Environment): CustomerOrderCursorPayload | undefined {
   if (!value) return undefined;
-  if (value.length > 1024) throw new CustomerAuthSessionError();
+  if (value.length > 1024 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) throw new CustomerAuthSessionError();
   const [encoded, signature, extra] = value.split(".");
   if (!encoded || !signature || extra !== undefined) throw new CustomerAuthSessionError();
   const expected = createHmac("sha256", cursorKey(env)).update(encoded).digest("hex");
   let supplied: string;
-  try { supplied = Buffer.from(signature, "base64url").toString("hex"); } catch { throw new CustomerAuthSessionError(); }
+  try {
+    const decoded = Buffer.from(signature, "base64url");
+    if (decoded.length !== 32 || decoded.toString("base64url") !== signature) throw new Error("invalid cursor signature");
+    supplied = decoded.toString("hex");
+  } catch { throw new CustomerAuthSessionError(); }
   if (!safeEqualHex(expected, supplied)) throw new CustomerAuthSessionError();
   let payload: unknown;
-  try { payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")); } catch { throw new CustomerAuthSessionError(); }
+  try {
+    const decoded = Buffer.from(encoded, "base64url");
+    if (decoded.toString("base64url") !== encoded) throw new Error("invalid cursor encoding");
+    payload = JSON.parse(decoded.toString("utf8"));
+  } catch { throw new CustomerAuthSessionError(); }
   if (typeof payload !== "object" || payload === null) throw new CustomerAuthSessionError();
   const candidate = payload as Record<string, unknown>;
-  if (candidate.v !== 1 || candidate.identityId !== identityId || typeof candidate.createdAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(candidate.createdAt) || typeof candidate.orderId !== "string" || !/^[0-9a-f-]{36}$/i.test(candidate.orderId)) throw new CustomerAuthSessionError();
+  const createdAt = typeof candidate.createdAt === "string" ? candidate.createdAt : "";
+  const timestamp = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)\.(\d{6})Z$/.exec(createdAt);
+  const validTimestamp = !!timestamp && Number(timestamp[1]) >= 1 && Number(timestamp[2]) >= 1 && Number(timestamp[2]) <= 12
+    && Number(timestamp[3]) >= 1 && Number(timestamp[3]) <= new Date(Date.UTC(Number(timestamp[1]), Number(timestamp[2]), 0)).getUTCDate()
+    && Number(timestamp[4]) <= 23 && Number(timestamp[5]) <= 59 && Number(timestamp[6]) <= 59;
+  if (candidate.v !== 1 || candidate.identityId !== identityId || !validTimestamp || typeof candidate.orderId !== "string"
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate.orderId)) throw new CustomerAuthSessionError();
+  if (Buffer.from(JSON.stringify(candidate)).toString("base64url") !== encoded) throw new CustomerAuthSessionError();
   return candidate as CustomerOrderCursorPayload;
 }
 
@@ -120,7 +136,7 @@ export async function lockAndRefreshCustomerSession(
             s.idle_expires_at,s.absolute_expires_at,i.normalizer_version
        from customer_sessions s join customer_identities i on i.id=s.identity_id
       where s.token_hash=$1 and s.revoked_at is null and i.disabled_at is null
-      for update of s,i`, [hashSecret(token)]);
+      for update of s for share of i`, [hashSecret(token)]);
   const row = locked.rows[0];
   if (!row || row.normalizer_version !== 1 || (csrf !== undefined && row.csrf_token_hash !== hashSecret(csrf))) return undefined;
   const nowResult = await client.query<{ now: Date }>("select clock_timestamp() as now");
@@ -414,7 +430,8 @@ export class CustomerAuthService {
       "select normalizer_version,disabled_at from customer_identities where id=$1",
       [session.identityId],
     );
-    if (identity.rows[0]?.normalizer_version !== 1 || identity.rows[0].disabled_at) return false;
+    // Checkout authorization linearizes at this live-session check immediately before grant persistence.
+    if (identity.rows[0]?.normalizer_version !== 1 || identity.rows[0].disabled_at || !await customerSessionRemainsLive(client, session.sessionId)) return false;
     const granted = await client.query<{ id: string }>(
       `insert into customer_order_access(identity_id,order_id,grant_source)
        values($1,$2,'verified_checkout') on conflict do nothing returning id`,
@@ -484,21 +501,24 @@ export class CustomerAuthService {
              to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
              o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
              count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
-             coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus"
+             payment_state.status as "paymentStatus"
            from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
+           left join lateral (${customerOrderPaymentStateSql}) payment_state on true
           where a.identity_id=$1 and a.revoked_at is null and (o.created_at,o.id)<($2::timestamptz,$3::uuid)
-          group by a.id,o.id order by o.created_at desc,o.id desc limit $4`,
+          group by a.id,o.id,payment_state.status order by o.created_at desc,o.id desc limit $4`,
           [session.identityId,cursor.createdAt,cursor.orderId,limit+1])
         : await client.query<Record<string, unknown>>(
           `select o.id,o.order_reference as reference,
              to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
              o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
              count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
-             coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus"
+             payment_state.status as "paymentStatus"
            from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
-          where a.identity_id=$1 and a.revoked_at is null group by a.id,o.id
+           left join lateral (${customerOrderPaymentStateSql}) payment_state on true
+          where a.identity_id=$1 and a.revoked_at is null group by a.id,o.id,payment_state.status
           order by o.created_at desc,o.id desc limit $2`, [session.identityId,limit+1]);
       const hasMore = rows.rows.length > limit;
+      if (!await customerSessionRemainsLive(client, session.sessionId)) throw new CustomerAuthSessionError();
       const selected = rows.rows.slice(0,limit);
       const items = selected.map((row) => ({
         reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus,
@@ -523,12 +543,13 @@ export class CustomerAuthService {
            to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
            o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
            o.product_total_kobo::text as "productTotalKobo",o.delivery_address->>'country' as country,o.delivery_address->>'state' as state,
-           coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus",
+           payment_state.status as "paymentStatus",
            coalesce((select jsonb_agg(jsonb_build_object('name',oi.product_name_snapshot,'sku',oi.sku_snapshot,'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,'unitPriceKobo',oi.unit_price_kobo::text,'lineTotalKobo',oi.line_total_kobo::text) order by oi.id) from order_items oi where oi.order_id=o.id),'[]'::jsonb) as items
          from customer_order_access a join orders o on o.id=a.order_id
+         left join lateral (${customerOrderPaymentStateSql}) payment_state on true
         where a.identity_id=$1 and a.revoked_at is null and o.order_reference=$2 limit 1`, [session.identityId,reference]);
       const row = result.rows[0];
-      if (!row) throw new CustomerAuthSessionError();
+      if (!row || !await customerSessionRemainsLive(client, session.sessionId)) throw new CustomerAuthSessionError();
       return { reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
         productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" }, productPayment: { status: customerPaymentStatus(row.paymentStatus) },
         deliveryEstimate: customerDeliveryEstimate(row.country, row.state, customerPaymentStatus(row.paymentStatus)), items: row.items };

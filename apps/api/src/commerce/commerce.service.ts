@@ -263,16 +263,6 @@ export class CommerceService {
         matchReason: customerMatch.customerId ? "exact_single_match" : customerMatch.reason,
       });
 
-      if (customerTransport) {
-        await this.customerAuth.grantVerifiedCheckout(
-          { query: async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) => ({ rows: await this.query<T>(tx, text, values) }) },
-          customerSessionToken,
-          order.id,
-          input.customer.email,
-          customerTransport,
-        );
-      }
-
       for (const line of itemSnapshots) {
         await this.query(tx,
           `insert into order_items (order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,
@@ -313,6 +303,18 @@ export class CommerceService {
         productTotalKobo: total.toString(),
       });
       await this.writeAudit(tx, null, "guest_order_token.issued", "order", order.id, { tokenRecordId: tokenRow.id });
+
+      // The customer association is the final checkout operation. Session validity is checked
+      // immediately before grant persistence and its locks remain held through transaction commit.
+      if (customerTransport) {
+        await this.customerAuth.grantVerifiedCheckout(
+          { query: async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) => ({ rows: await this.query<T>(tx, text, values) }) },
+          customerSessionToken,
+          order.id,
+          input.customer.email,
+          customerTransport,
+        );
+      }
 
       return {
         replay: false as const,

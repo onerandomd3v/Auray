@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import type { ArgumentsHost } from "@nestjs/common";
 import { ApiExceptionFilter } from "../src/http/api-exception.filter.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, parseCustomerBffKeyring, parseCustomerKeyring } from "../src/customer-auth/customer-auth-crypto.js";
-import { canonicalCustomerEmail, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
 import { validateEnvironment } from "../src/runtime-config.js";
 import { createApiApplication } from "../src/main.js";
 import { AppModule } from "../src/app.module.js";
@@ -42,6 +42,25 @@ test("customer order cursors are signed, identity-bound, and retain timestamp pr
   assert.throws(() => readCustomerOrderCursor(cursor, "other-identity", env));
   assert.throws(() => readCustomerOrderCursor(`${cursor}x`, id, env));
   assert.throws(() => readCustomerOrderCursor("x".repeat(1025), id, env));
+
+  const key = Buffer.from(env.CUSTOMER_ORDER_CURSOR_HMAC_KEY!, "base64url");
+  const signedPayload = (overrides: Record<string, unknown>) => {
+    const encoded = Buffer.from(JSON.stringify({ ...payload, ...overrides })).toString("base64url");
+    const signature = createHmac("sha256", key).update(encoded).digest("base64url");
+    return `${encoded}.${signature}`;
+  };
+  for (const invalid of [
+    signedPayload({ createdAt: "2026-02-30T10:11:12.123456Z" }),
+    signedPayload({ createdAt: "0000-01-01T00:00:00.000000Z" }),
+    signedPayload({ createdAt: "2026-12-19T24:11:12.123456Z" }),
+    signedPayload({ orderId: "ac8804e6-58ab-4f57-a618-9bf1eab4a9a" }),
+    signedPayload({ orderId: "ac8804e6-58ab-4f57-a618-9bf1eab4a9af-" }),
+  ]) assert.throws(() => readCustomerOrderCursor(invalid, id, env), CustomerAuthSessionError);
+
+  const validEncoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const validSignature = createHmac("sha256", key).update(validEncoded).digest("base64url");
+  assert.throws(() => readCustomerOrderCursor(`${validEncoded}.${validSignature}=`, id, env), CustomerAuthSessionError);
+  assert.throws(() => readCustomerOrderCursor(`${validEncoded}=${validSignature}`, id, env), CustomerAuthSessionError);
 });
 
 test("customer authentication throttles include their computed Retry-After value", () => {
