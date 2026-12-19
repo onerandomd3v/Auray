@@ -1022,7 +1022,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
-        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
+        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
@@ -2345,7 +2345,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 47, "expected all commerce, customer, customer-auth, admin-auth, media-recovery, MCP foundation and action tables in public schema");
+  assert.equal(Number(tables[0]?.count), 48, "expected all commerce, customer-order-access, customer-auth, admin-auth, media-recovery, MCP foundation and action tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.customer_identities') as identity_table,to_regclass('public.customer_auth_challenges') as challenge_table,to_regclass('public.customer_sessions') as session_table,to_regclass('public.customer_auth_rate_limits') as limits_table")).rows[0]?.identity_table,
     "customer auth has separate identity, challenge, session and shared rate-limit tables");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
