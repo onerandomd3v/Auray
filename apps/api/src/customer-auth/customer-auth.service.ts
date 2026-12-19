@@ -29,14 +29,21 @@ function customerPaymentStatus(value: unknown): string {
   }
 }
 
-function customerDeliveryEstimate(country: unknown, state: unknown, paymentStatus: string): string | null {
+export function customerDeliveryEstimate(country: unknown, state: unknown, paymentStatus: string): string | null {
   if (paymentStatus !== "paid") return null;
   if (country === "NG" && typeof state === "string") {
-    return state.trim().toLocaleLowerCase("en-US") === "lagos"
-      ? "Lagos: 4–5 working days"
-      : "elsewhere in Nigeria: 5–7 working days";
+    const normalized = state.trim().toLocaleLowerCase("en-US").replace(/[.\s_-]+/g, " ").replace(/\s+state$/, "");
+    if (["lagos", "lagos state", "state of lagos"].includes(normalized)) return "Lagos: 4–5 working days";
+    const supportedStates = new Set([
+      "abia", "adamawa", "akwa ibom", "anambra", "bauchi", "bayelsa", "benue", "borno", "cross river",
+      "delta", "ebonyi", "edo", "ekiti", "enugu", "gombe", "imo", "jigawa", "kaduna", "kano", "katsina",
+      "kebbi", "kogi", "kwara", "nasarawa", "niger", "ogun", "ondo", "osun", "oyo", "plateau", "rivers",
+      "sokoto", "taraba", "yobe", "zamfara", "fct", "abuja", "federal capital territory",
+    ]);
+    if (supportedStates.has(normalized)) return "elsewhere in Nigeria: 5–7 working days";
   }
-  if (typeof country === "string" && /^[A-Z]{2}$/.test(country) && country !== "NG") return "international: 7–10 working days";
+  const internationalCountries = new Set("GH KE ZA CM CI SN BJ TG NE BF ML LR SL GM GN EG MA TN DZ ET UG TZ RW ZM ZW BW NA AO MZ MW CD CG GA GQ GB IE FR DE NL BE LU ES PT IT CH AT SE NO DK FI PL CZ GR US CA MX BR AR CL CO PE AE SA QA KW BH OM TR IL IN PK BD LK CN HK JP KR SG MY ID PH TH AU NZ".split(" "));
+  if (typeof country === "string" && internationalCountries.has(country)) return "international: 7–10 working days";
   return "Delivery timing will be confirmed by support.";
 }
 
@@ -452,26 +459,26 @@ export class CustomerAuthService {
     const denied = await this.transaction(async (client) => {
       await this.lockSubjects(client, [{ scope: "ip", subject: ip }]);
       const claimLimit = await this.consumeLimit(client, "claim_ip_15m", ip, 15 * 60, 10);
-      if (!claimLimit.allowed) return true;
+      if (!claimLimit.allowed) return { denied: false, retryAfterSeconds: claimLimit.retryAfterSeconds };
       const session = await lockAndRefreshCustomerSession(client, token, csrf);
-      if (!session) return true;
+      if (!session) return { denied: true, retryAfterSeconds: 0 };
       const order = await client.query<{ id: string; customer_email: string }>(
         `select id,customer_email from orders where order_reference=$1 for update`, [reference]);
       const target = order.rows[0];
-      if (!target || canonicalCustomerEmail(target.customer_email) !== session.email) return true;
+      if (!target || canonicalCustomerEmail(target.customer_email) !== session.email) return { denied: true, retryAfterSeconds: 0 };
       const proof = await client.query<{ id: string }>(
         `select id from guest_order_tokens where order_id=$1 and token_hash=$2 and revoked_at is null and expires_at>clock_timestamp() for update`,
         [target.id, hashSecret(guestToken)]);
-      if (!proof.rows[0]) return true;
-      if (!await customerSessionRemainsLive(client, session.sessionId)) return true;
+      if (!proof.rows[0]) return { denied: true, retryAfterSeconds: 0 };
+      if (!await customerSessionRemainsLive(client, session.sessionId)) return { denied: true, retryAfterSeconds: 0 };
       const existing = await client.query<{ identity_id: string }>(
         `select identity_id from customer_order_access where order_id=$1 and revoked_at is null for update`, [target.id]);
       const stillValid = await client.query<{ valid: boolean }>(
         `select exists(select 1 from guest_order_tokens where id=$1 and order_id=$2 and token_hash=$3
           and revoked_at is null and expires_at>clock_timestamp()) as valid`,
         [proof.rows[0].id, target.id, hashSecret(guestToken)]);
-      if (!stillValid.rows[0]?.valid || !await customerSessionRemainsLive(client, session.sessionId)) return true;
-      if (existing.rows[0]) return existing.rows[0].identity_id !== session.identityId;
+      if (!stillValid.rows[0]?.valid || !await customerSessionRemainsLive(client, session.sessionId)) return { denied: true, retryAfterSeconds: 0 };
+      if (existing.rows[0]) return { denied: existing.rows[0].identity_id !== session.identityId, retryAfterSeconds: 0 };
       const inserted = await client.query<{ id: string }>(
         `insert into customer_order_access(identity_id,order_id,grant_source,source_guest_token_id)
          values($1,$2,'guest_claim',$3) on conflict do nothing returning id`, [session.identityId, target.id, proof.rows[0].id]);
@@ -480,9 +487,10 @@ export class CustomerAuthService {
          values('customer_order_access.granted','customer_order_access',$1,jsonb_build_object('grantSource','guest_claim'))`,
         [inserted.rows[0].id],
       );
-      return inserted.rows.length !== 1;
+      return { denied: inserted.rows.length !== 1, retryAfterSeconds: 0 };
     });
-    if (denied) throw new CustomerAuthSessionError();
+    if (denied.retryAfterSeconds > 0) throw new CustomerAuthRateLimitError(denied.retryAfterSeconds);
+    if (denied.denied) throw new CustomerAuthSessionError();
   }
 
   async listCustomerOrders(token: string | undefined, cursorValue: string | undefined, limitValue: string | undefined, request: CustomerAuthRequest) {
@@ -495,7 +503,16 @@ export class CustomerAuthService {
       const session = await lockAndRefreshCustomerSession(client, token);
       if (!session) throw new CustomerAuthSessionError();
       const cursor = readCustomerOrderCursor(cursorValue, session.identityId, this.env);
-      const rows = cursor
+      const grants = await client.query<{ id: string; order_id: string }>(
+        `select a.id,o.id as order_id
+           from customer_order_access a join orders o on o.id=a.order_id
+          where a.identity_id=$1 and a.revoked_at is null ${cursor ? "and (o.created_at,o.id)<($2::timestamptz,$3::uuid)" : ""}
+          order by o.created_at desc,o.id desc limit ${limit + 1} for share of a`,
+        cursor ? [session.identityId,cursor.createdAt,cursor.orderId] : [session.identityId]);
+      const authorizedGrantIds = grants.rows.map((grant) => grant.id);
+      const hasMore = authorizedGrantIds.length > limit;
+      const selectedGrants = grants.rows.slice(0,limit);
+      const rows = selectedGrants.length
         ? await client.query<Record<string, unknown>>(
           `select o.id,o.order_reference as reference,
              to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
@@ -504,22 +521,12 @@ export class CustomerAuthService {
              payment_state.status as "paymentStatus"
            from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
            left join lateral (${customerOrderPaymentStateSql}) payment_state on true
-          where a.identity_id=$1 and a.revoked_at is null and (o.created_at,o.id)<($2::timestamptz,$3::uuid)
-          group by a.id,o.id,payment_state.status order by o.created_at desc,o.id desc limit $4`,
-          [session.identityId,cursor.createdAt,cursor.orderId,limit+1])
-        : await client.query<Record<string, unknown>>(
-          `select o.id,o.order_reference as reference,
-             to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
-             o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
-             count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
-             payment_state.status as "paymentStatus"
-           from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
-           left join lateral (${customerOrderPaymentStateSql}) payment_state on true
-          where a.identity_id=$1 and a.revoked_at is null group by a.id,o.id,payment_state.status
-          order by o.created_at desc,o.id desc limit $2`, [session.identityId,limit+1]);
-      const hasMore = rows.rows.length > limit;
+          where a.id=any($1::uuid[]) and a.identity_id=$2 and a.revoked_at is null
+          group by a.id,o.id,payment_state.status order by o.created_at desc,o.id desc`,
+          [selectedGrants.map((grant) => grant.id),session.identityId])
+        : { rows: [] as Record<string, unknown>[] };
       if (!await customerSessionRemainsLive(client, session.sessionId)) throw new CustomerAuthSessionError();
-      const selected = rows.rows.slice(0,limit);
+      const selected = rows.rows;
       const items = selected.map((row) => ({
         reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus,
         fulfilmentStatus: row.fulfilmentStatus, itemCount: row.itemCount,
@@ -538,6 +545,11 @@ export class CustomerAuthService {
     return this.transaction(async (client) => {
       const session = await lockAndRefreshCustomerSession(client, token);
       if (!session) throw new CustomerAuthSessionError();
+      const grant = await client.query<{ id: string }>(
+        `select a.id from customer_order_access a join orders o on o.id=a.order_id
+          where a.identity_id=$1 and a.revoked_at is null and o.order_reference=$2
+          for share of a`, [session.identityId,reference]);
+      if (!grant.rows[0]) throw new CustomerAuthSessionError();
       const result = await client.query<Record<string, unknown>>(
         `select o.id,o.order_reference as reference,
            to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
@@ -547,7 +559,7 @@ export class CustomerAuthService {
            coalesce((select jsonb_agg(jsonb_build_object('name',oi.product_name_snapshot,'sku',oi.sku_snapshot,'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,'unitPriceKobo',oi.unit_price_kobo::text,'lineTotalKobo',oi.line_total_kobo::text) order by oi.id) from order_items oi where oi.order_id=o.id),'[]'::jsonb) as items
          from customer_order_access a join orders o on o.id=a.order_id
          left join lateral (${customerOrderPaymentStateSql}) payment_state on true
-        where a.identity_id=$1 and a.revoked_at is null and o.order_reference=$2 limit 1`, [session.identityId,reference]);
+        where a.id=$1 and a.identity_id=$2 and a.revoked_at is null`, [grant.rows[0].id,session.identityId]);
       const row = result.rows[0];
       if (!row || !await customerSessionRemainsLive(client, session.sessionId)) throw new CustomerAuthSessionError();
       return { reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,

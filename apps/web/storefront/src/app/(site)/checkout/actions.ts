@@ -3,8 +3,10 @@
 import { isIP } from "node:net";
 import { cookies, headers } from "next/headers";
 import { api } from "../../../lib/api";
+import { createLiveApi } from "../../../lib/api/http";
 import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
+import { customerCheckoutApiOrigin } from "../../../server/customer-auth-bff";
 
 const CUSTOMER_SESSION_COOKIE = "__Host-customer-session";
 
@@ -26,12 +28,24 @@ async function readSession() {
 /** Places the order and starts payment. Tokens go into the HttpOnly cookie and are never returned. */
 export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrderResult> {
   const jar = await cookies();
+  const env = process.env;
+  const customerApi = customerCheckoutApiOrigin(env);
+  const customerSession = jar.get(CUSTOMER_SESSION_COOKIE)?.value;
+  const customerBffKey = env.CUSTOMER_AUTH_BFF_KEY;
+  const customerBffKeyId = env.CUSTOMER_AUTH_BFF_KEY_ID;
+  const canAssociateCustomer = !!customerApi
+    && !!customerSession && /^[A-Za-z0-9_-]{43}$/.test(customerSession)
+    && !!customerBffKey && /^[A-Za-z0-9_-]{43}$/.test(customerBffKey)
+    && !!customerBffKeyId && /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(customerBffKeyId);
+  // When customer credentials are attached, send checkout to the verified HTTPS destination.
+  // A missing or invalid customer transport simply leaves checkout as a guest order.
+  const checkoutApi = canAssociateCustomer ? createLiveApi(customerApi) : api();
   // Cloudflare sets CF-Connecting-IP to the shopper's address at the edge; forward it so the API can
   // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
   const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
   const issuedAt = Date.now();
   return placeOrder(
-    api(),
+    checkoutApi,
     input,
     (session) => {
       const secure = process.env.NODE_ENV === "production";
@@ -41,9 +55,9 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
     {
-      session: jar.get(CUSTOMER_SESSION_COOKIE)?.value,
-      bffKey: process.env.CUSTOMER_AUTH_BFF_KEY,
-      bffKeyId: process.env.CUSTOMER_AUTH_BFF_KEY_ID,
+      session: canAssociateCustomer ? customerSession : undefined,
+      bffKey: canAssociateCustomer ? customerBffKey : undefined,
+      bffKeyId: canAssociateCustomer ? customerBffKeyId : undefined,
     },
   );
 }

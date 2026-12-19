@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
-import { handleCustomerAuth, handleCustomerOrderRequest } from "../src/server/customer-auth-bff.js";
+import { customerCheckoutApiOrigin, handleCustomerAuth, handleCustomerOrderRequest, verifiedCustomerApiOrigin } from "../src/server/customer-auth-bff.js";
 
 const key = () => randomBytes(32).toString("base64url");
 const environment = () => ({
@@ -14,6 +14,28 @@ const environment = () => ({
   CUSTOMER_AUTH_BFF_KEY: key(),
   CUSTOMER_CLIENT_IP_HMAC_KEY: key(),
 }) as NodeJS.ProcessEnv;
+
+test("credentialed checkout requires both gates and the verified HTTPS customer destination", () => {
+  const env = { ...environment(), NODE_ENV: "production" } as NodeJS.ProcessEnv;
+  env.AURAY_API_URL = "http://api:4000";
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test";
+  env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "true";
+  assert.equal(verifiedCustomerApiOrigin(env), "https://customer-api.example.test");
+  assert.equal(customerCheckoutApiOrigin(env), "https://customer-api.example.test");
+  env.CUSTOMER_AUTH_ENABLED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_AUTH_ENABLED = "true";
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "true";
+  env.CUSTOMER_API_ORIGIN = "http://api:4000";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test/path";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test";
+  env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+});
 
 test("customer challenge BFF pins its route, binds one flow token and returns no browser credential", async () => {
   const env = environment();
@@ -267,4 +289,21 @@ test("customer auth BFF preserves a bounded API Retry-After header", async () =>
   });
   assert.equal(result.status, 429);
   assert.equal(result.headers.get("retry-after"), "900");
+});
+
+test("customer order claim BFF propagates API rate limiting and Retry-After", async () => {
+  const env = environment();
+  const session = key();
+  const csrf = key();
+  const guest = key();
+  const request = new Request("http://localhost:3000/api/receipt/AUR-ABCD1234/claim", {
+    method: "POST",
+    headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}; auray_receipt_AUR-ABCD1234=${guest}`, "x-csrf-token": csrf },
+  });
+  const result = await handleCustomerOrderRequest(request, "claim", "AUR-ABCD1234", {
+    env,
+    fetcher: async () => Response.json({ code: "RATE_LIMITED" }, { status: 429, headers: { "Retry-After": "600" } }),
+  });
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get("retry-after"), "600");
 });

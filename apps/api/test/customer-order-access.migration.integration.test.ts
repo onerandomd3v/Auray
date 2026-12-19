@@ -49,7 +49,7 @@ test("customer order access migrations are repeatable and preserve restrictive a
   assert.equal(row.restrictiveForeignKeyCount, 3);
   assert.match(row.activeIndexPredicate ?? "", /revoked_at IS NULL/i);
   assert.equal(row.identityIndex, true);
-  assert.match(row.timestampDefault ?? "", /now\(\)/i);
+  assert.match(row.timestampDefault ?? "", /clock_timestamp\(\)/i);
   assert.equal(row.lifecycleTrigger, true);
   assert.equal(row.lifecycleFunction, true);
   assert.match(row.claimScope ?? "", /claim_ip_15m/);

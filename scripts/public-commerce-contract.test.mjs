@@ -99,6 +99,23 @@ test("OpenAPI is 3.1, all local references resolve, and operation IDs are unique
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test("customer order operations document the complete BFF transport and claim throttling contract", () => {
+  const readOperations = [operation("/customer/orders", "get"), operation("/customer/orders/{orderReference}", "get")];
+  const claimOperation = operation("/customer/orders/{orderReference}/claim", "post");
+  for (const customerOperation of [...readOperations, claimOperation]) {
+    assert.ok(customerOperation.security.some((entry) => entry.CustomerBffTransport && entry.CustomerSession),
+      "customer order access requires the BFF transport credential and customer session");
+    const parameters = customerOperation.parameters.map((parameter) => parameter.$ref ? resolvePointer(parameter.$ref) : parameter);
+    for (const name of ["X-Customer-BFF-Key-Id", "X-Auray-Client-IP", "X-Auray-Client-IP-Signature"]) {
+      assert.ok(parameters.some((parameter) => parameter.name === name && parameter.in === "header" && parameter.required), `${name} must be documented as required`);
+    }
+  }
+  const claimParameters = claimOperation.parameters.map((parameter) => parameter.$ref ? resolvePointer(parameter.$ref) : parameter);
+  assert.ok(claimParameters.some((parameter) => parameter.name === "Origin" && parameter.in === "header" && parameter.required),
+    "claim requires the configured Storefront Origin");
+  assert.ok(claimOperation.responses["429"].headers["Retry-After"], "claim throttling returns Retry-After");
+});
+
 test("path operations declare valid Response Objects and supported status keys", () => {
   const responseFields = new Set(["description", "headers", "content", "links", "$ref", "summary"]);
   for (const [path, pathItem] of Object.entries(spec.paths)) {

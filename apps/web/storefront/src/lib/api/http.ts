@@ -50,6 +50,7 @@ export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetc
         method: options.method ?? "GET",
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        redirect: "error",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(API_TIMEOUT_MS),
         ...cacheOptions,

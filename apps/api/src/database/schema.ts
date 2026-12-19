@@ -851,7 +851,7 @@ export const customerOrderAccess = pgTable(
     identityId: uuid("identity_id").notNull().references(() => customerIdentities.id, { onDelete: "restrict" }),
     orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "restrict" }),
     grantSource: varchar("grant_source", { length: 24 }).notNull(),
-    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     sourceGuestTokenId: uuid("source_guest_token_id"),
   },

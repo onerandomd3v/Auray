@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ArgumentsHost } from "@nestjs/common";
 import { ApiExceptionFilter } from "../src/http/api-exception.filter.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, parseCustomerBffKeyring, parseCustomerKeyring } from "../src/customer-auth/customer-auth-crypto.js";
-import { canonicalCustomerEmail, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, customerDeliveryEstimate, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
 import { validateEnvironment } from "../src/runtime-config.js";
 import { createApiApplication } from "../src/main.js";
 import { AppModule } from "../src/app.module.js";
@@ -26,6 +26,16 @@ test("customer OTP delivery ciphertext is bound to challenge, flow and normalize
 test("customer email canonicalization preserves local-part case and normalizes the domain", () => {
   assert.equal(canonicalCustomerEmail("  Buyer.Name@EXAMPLE.COM  "), "Buyer.Name@example.com");
   assert.equal(canonicalCustomerEmail("ｂｕｙｅｒ＠ＥＸＡＭＰＬＥ．ＣＯＭ"), "buyer@example.com");
+});
+
+test("delivery estimates normalize recognized aliases and use support fallback for unknown destinations", () => {
+  assert.equal(customerDeliveryEstimate("NG", "Lagos State", "paid"), "Lagos: 4–5 working days");
+  assert.equal(customerDeliveryEstimate("NG", "State of Lagos", "paid"), "Lagos: 4–5 working days");
+  assert.equal(customerDeliveryEstimate("NG", "Akwa-Ibom State", "paid"), "elsewhere in Nigeria: 5–7 working days");
+  assert.equal(customerDeliveryEstimate("NG", "Somewhere", "paid"), "Delivery timing will be confirmed by support.");
+  assert.equal(customerDeliveryEstimate("ZZ", "Lagos", "paid"), "Delivery timing will be confirmed by support.");
+  assert.equal(customerDeliveryEstimate("US", "Any", "paid"), "international: 7–10 working days");
+  assert.equal(customerDeliveryEstimate("NG", "Lagos", "pending"), null);
 });
 
 test("customer challenge identifiers must have canonical UUID structure", () => {

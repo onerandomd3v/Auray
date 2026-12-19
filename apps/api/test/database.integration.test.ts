@@ -46,7 +46,7 @@ import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-a
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 import type { ObjectStorage } from "../src/providers/contracts.js";
-import { CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError } from "../src/customer-auth/customer-auth.service.js";
 import { decryptDeliveryMaterial, randomToken, signClientIp } from "../src/customer-auth/customer-auth-crypto.js";
 
 async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
@@ -688,6 +688,26 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='customer_order_access' and action='customer_order_access.granted' and entity_id=(select id::text from customer_order_access where order_id=$1)", [claimedOrder.id])).rows[0]!.count), 1,
     "guest claim grant creation is audited exactly once");
 
+  const mixedCaseEmail = `Ada.Customer${randomUUID()}@EXAMPLE.TEST`;
+  const mixedCaseIdentity = (await pool.query<{ id: string }>(
+    "insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id",
+    [canonicalCustomerEmail(mixedCaseEmail)],
+  )).rows[0]!.id;
+  const mixedCaseBearer = randomToken();
+  const mixedCaseCsrf = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [mixedCaseIdentity, createHash("sha256").update(mixedCaseBearer).digest("hex"), createHash("sha256").update(mixedCaseCsrf).digest("hex")],
+  );
+  const mixedCaseOrder = await createAccessOrder(mixedCaseEmail, "mixed-case-claim");
+  const mixedCaseProof = await addGuestProof(mixedCaseOrder.id);
+  await customerAuth.claimOrder(mixedCaseOrder.reference, mixedCaseBearer, mixedCaseCsrf, mixedCaseProof.raw, customerRequestForIp("127.0.0.13"));
+  assert.equal((await customerAuth.getCustomerOrder(mixedCaseOrder.reference, mixedCaseBearer, customerRequest)).reference, mixedCaseOrder.reference,
+    "checkout snapshot and verified identity compare with preserved local-part casing and normalized domain");
+  assert.equal((await pool.query("select customer_email from orders where id=$1", [mixedCaseOrder.id])).rows[0]?.customer_email, mixedCaseEmail,
+    "claiming an order leaves the immutable checkout email snapshot unchanged");
+
   const checkoutOrder = await createAccessOrder(customerEmail, "verified-checkout");
   const checkoutAssociation = await Promise.all([
     grantCheckout(checkoutOrder.id, `${customerEmail.split("@")[0]}@EXAMPLE.TEST`),
@@ -711,6 +731,42 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const listPageTwo = await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, listPageOne.nextCursor, "1", customerRequest);
   assert.equal(listPageTwo.items.length, 1);
   assert.notEqual(listPageOne.items[0]?.reference, listPageTwo.items[0]?.reference, "keyset pagination advances deterministically");
+
+  const listRevocationOrder = await createAccessOrder(customerEmail, "list-revocation-race");
+  await grantCheckout(listRevocationOrder.id, customerEmail);
+  const listRevoker = await pool.connect();
+  let pendingRevocationRead: Promise<{ items: Array<{ reference: string }> }> | undefined;
+  try {
+    await listRevoker.query("begin");
+    await listRevoker.query("update customer_order_access set revoked_at=clock_timestamp() where order_id=$1 and revoked_at is null", [listRevocationOrder.id]);
+    pendingRevocationRead = customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "50", customerRequest);
+    await waitForLockWaiters(pool, 1, "from customer_order_access a join orders o");
+    await listRevoker.query("commit");
+    const authorizedPage = await pendingRevocationRead;
+    assert.equal(authorizedPage.items.some((item) => item.reference === listRevocationOrder.reference), false,
+      "a revocation that commits first removes the order from the in-flight authorized page");
+  } finally {
+    await listRevoker.query("rollback").catch(() => undefined);
+    listRevoker.release();
+  }
+
+  const detailRevocationOrder = await createAccessOrder(customerEmail, "detail-revocation-race");
+  await grantCheckout(detailRevocationOrder.id, customerEmail);
+  const detailRevoker = await pool.connect();
+  let pendingRevocationDetail: Promise<unknown> | undefined;
+  try {
+    await detailRevoker.query("begin");
+    await detailRevoker.query("update customer_order_access set revoked_at=clock_timestamp() where order_id=$1 and revoked_at is null", [detailRevocationOrder.id]);
+    pendingRevocationDetail = customerAuth.getCustomerOrder(detailRevocationOrder.reference, verifiedSession.sessionBearer, customerRequest);
+    await waitForLockWaiters(pool, 1, "for share of a");
+    await detailRevoker.query("commit");
+    await assert.rejects(pendingRevocationDetail, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "detail lookup rechecks the exact active grant after waiting for a concurrent revocation");
+  } finally {
+    await detailRevoker.query("rollback").catch(() => undefined);
+    detailRevoker.release();
+  }
+
   const customerDetail = await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest);
   assert.equal(customerDetail.reference, claimedOrder.reference);
   assert.equal(customerDetail.productTotal.amountKobo, "2500");
@@ -820,6 +876,19 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "revoked guest receipt credentials cannot create grants");
   assert.ok(Number((await pool.query("select count(*)::int as count from customer_auth_rate_limits where scope='claim_ip_15m'")).rows[0]!.count) > 0,
     "denied claim attempts still consume the committed shared claim abuse limit");
+
+  const limitedIp = "127.0.0.99";
+  const limitedRequest = customerRequestForIp(limitedIp);
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    await assert.rejects(customerAuth.claimOrder("AUR-MISSING-RATE", verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, limitedRequest),
+      (error: unknown) => error instanceof CustomerAuthSessionError);
+  }
+  await assert.rejects(customerAuth.claimOrder("AUR-MISSING-RATE", verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, limitedRequest),
+    (error: unknown) => error instanceof CustomerAuthRateLimitError && error.getStatus() === 429,
+    "the claim abuse limit returns its distinct 429 after the transaction commits");
+  const limitedSubject = createHmac("sha256", Buffer.from(customerKeys.rate, "base64url")).update(`auray-customer-rate-v1\0claim_ip_15m\0${limitedIp}`).digest("hex");
+  assert.equal(Number((await pool.query("select request_count from customer_auth_rate_limits where scope='claim_ip_15m' and subject_key_hash=$1", [limitedSubject])).rows[0]?.request_count), 11,
+    "the exhausted claim counter remains committed when the API raises 429");
 
   const conflictEmail = `ownership-${randomUUID()}@example.test`;
   const conflictOrder = await createAccessOrder(conflictEmail, "existing-owner-conflict");
@@ -1329,6 +1398,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const customerAuthCleanupMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0037_customer_auth_cleanup.sql", import.meta.url))).digest("hex");
   const customerOrderAccessMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url))).digest("hex");
   const customerClaimRateLimitMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0039_customer_claim_rate_limit_scope.sql", import.meta.url))).digest("hex");
+  const customerOrderAccessMigration = await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url), "utf8");
+  assert.ok(customerOrderAccessMigration.indexOf('ALTER TABLE "customer_auth_rate_limits"') < customerOrderAccessMigration.indexOf('CREATE TABLE "customer_order_access"'),
+    "the one-transaction Drizzle migration acquires the OTP rate-limit lock before customer identity/FK locks");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
@@ -1347,6 +1419,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     businessSettingsMigrationClient.release();
   }
   await migrate(db, { migrationsFolder });
+  await migrate(db, { migrationsFolder });
   const orderAccessDefinition = await pool.query<{ checkNames: string[]; foreignKeys: string[]; indexNames: string[]; timestampDefault: string | null; triggerCount: number }>(
     `select
        (select to_json(array_agg(conname order by conname)) from pg_constraint where conrelid='customer_order_access'::regclass and contype='c') as "checkNames",
@@ -1357,11 +1430,16 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.match(orderAccessDefinition.rows[0]!.checkNames.join(" "), /source_provenance/);
   assert.equal(orderAccessDefinition.rows[0]!.foreignKeys.length, 3, "identity, order and token provenance use restrictive foreign keys");
   assert.match(orderAccessDefinition.rows[0]!.indexNames.join(" "), /active_order_uq/);
-  assert.match(orderAccessDefinition.rows[0]!.timestampDefault ?? "", /now\(\)/);
+  assert.match(orderAccessDefinition.rows[0]!.timestampDefault ?? "", /clock_timestamp\(\)/);
   assert.equal(orderAccessDefinition.rows[0]!.triggerCount, 1, "grant rows permit only audited one-way revocation and cannot be deleted");
   const claimScopeConstraint = await pool.query<{ definition: string }>(
     "select pg_get_constraintdef(oid) as definition from pg_constraint where conrelid='customer_auth_rate_limits'::regclass and conname='customer_auth_rate_limits_scope_check'");
   assert.match(claimScopeConstraint.rows[0]!.definition, /claim_ip_15m/);
+  const accessLedger = await pool.query<{ count: string }>(
+    "select count(*)::text as count from drizzle.__drizzle_migrations where hash=any($1::text[])",
+    [[customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]],
+  );
+  assert.equal(Number(accessLedger.rows[0]?.count), 2, "fresh/upgrade migration and rerun leave both customer migrations committed exactly once");
   assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 1,
     "forward migrations preserve pre-existing owner settings");
   assert.equal(Number((await pool.query("select low_stock_threshold from store_settings where id=1")).rows[0]!.low_stock_threshold), 5,

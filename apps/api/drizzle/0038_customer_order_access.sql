@@ -1,9 +1,13 @@
+-- Keep the OTP verifier's lock order (rate limits before identities) when Drizzle
+-- applies all pending migrations in one transaction.
+ALTER TABLE "customer_auth_rate_limits" DROP CONSTRAINT "customer_auth_rate_limits_scope_check";--> statement-breakpoint
+ALTER TABLE "customer_auth_rate_limits" ADD CONSTRAINT "customer_auth_rate_limits_scope_check" CHECK ("customer_auth_rate_limits"."scope" in ('challenge_email_15m', 'challenge_email_1d', 'challenge_ip_15m', 'verify_email_15m', 'verify_ip_15m', 'delivery_15m', 'delivery_1d', 'claim_ip_15m'));--> statement-breakpoint
 CREATE TABLE "customer_order_access" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"identity_id" uuid NOT NULL,
 	"order_id" uuid NOT NULL,
 	"grant_source" varchar(24) NOT NULL,
-	"granted_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"granted_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
 	"revoked_at" timestamp with time zone,
 	"source_guest_token_id" uuid,
 	CONSTRAINT "customer_order_access_source_provenance_check" CHECK (("customer_order_access"."grant_source" = 'verified_checkout' and "customer_order_access"."source_guest_token_id" is null) or ("customer_order_access"."grant_source" = 'guest_claim' and "customer_order_access"."source_guest_token_id" is not null))

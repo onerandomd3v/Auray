@@ -9,6 +9,28 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const FLOW_COOKIE_PATH = "/api/customer/auth";
 const CHALLENGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function validatedCustomerApiOrigin(env: NodeJS.ProcessEnv): string | undefined {
+  const value = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL;
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.origin !== value || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/"
+      || env.NODE_ENV === "production" && parsed.protocol !== "https:") return undefined;
+    return parsed.origin;
+  } catch { return undefined; }
+}
+
+export function verifiedCustomerApiOrigin(env: NodeJS.ProcessEnv): string | undefined {
+  const origin = validatedCustomerApiOrigin(env);
+  if (!origin || new URL(origin).protocol !== "https:" || env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED !== "true") return undefined;
+  return origin;
+}
+
+export function customerCheckoutApiOrigin(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.CUSTOMER_AUTH_ENABLED !== "true" || env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true") return undefined;
+  return verifiedCustomerApiOrigin(env);
+}
+
 export type CustomerAuthBffDependencies = Readonly<{ env?: NodeJS.ProcessEnv; fetcher?: typeof fetch }>;
 
 function decodeKey(value: string | undefined): Buffer | undefined {
@@ -34,17 +56,12 @@ function canonicalClientAddress(address: string): string {
 
 function privateHeaders(request: Request, env: NodeJS.ProcessEnv, method: string): Headers | Response {
   const publicOrigin = env.CUSTOMER_PUBLIC_ORIGIN ?? env.NEXT_PUBLIC_SITE_URL;
-  const apiOrigin = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL;
   const production = env.NODE_ENV === "production";
   try {
     const parsedPublic = new URL(publicOrigin ?? "");
     if (parsedPublic.origin !== publicOrigin || parsedPublic.username || parsedPublic.password || parsedPublic.search || parsedPublic.hash || parsedPublic.pathname !== "/" || production && parsedPublic.protocol !== "https:") throw new Error();
   } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
-  let parsedApi: URL;
-  try {
-    parsedApi = new URL(apiOrigin ?? "");
-    if (parsedApi.origin !== apiOrigin || parsedApi.username || parsedApi.password || parsedApi.search || parsedApi.hash || parsedApi.pathname !== "/" || production && parsedApi.protocol !== "https:") throw new Error();
-  } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
+  if (!validatedCustomerApiOrigin(env)) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
   if (env.CUSTOMER_AUTH_ENABLED !== "true" || !publicOrigin || !decodeKey(env.CUSTOMER_AUTH_BFF_KEY) || !decodeKey(env.CUSTOMER_CLIENT_IP_HMAC_KEY)) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
   if (production && env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED !== "true") return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
   if (method !== "GET" && request.headers.get("origin") !== publicOrigin) return error(403, "CSRF_INVALID");

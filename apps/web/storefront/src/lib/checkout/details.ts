@@ -41,7 +41,10 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   draft.phoneRegion = typeof raw.phoneRegion === "string" ? raw.phoneRegion : "NG";
   draft.sameWhatsappAsPhone = sameWhatsappAsPhone;
   if (sameWhatsappAsPhone) draft.whatsapp = draft.phone;
-  draft.email = draft.email.toLowerCase();
+  const emailSeparator = draft.email.lastIndexOf("@");
+  if (emailSeparator > 0 && emailSeparator < draft.email.length - 1) {
+    draft.email = `${draft.email.slice(0, emailSeparator)}@${draft.email.slice(emailSeparator + 1).toLowerCase()}`;
+  }
   draft.country = draft.country.toUpperCase();
 
   if (!draft.name) errors.name = "Enter your full name.";
