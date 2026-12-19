@@ -892,7 +892,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const buckets = await pool.query<{ bucketCount: number; totalRequests: number }>(
     `select count(*)::int as "bucketCount",coalesce(sum(request_count),0)::int as "totalRequests"
        from customer_auth_rate_limits where scope='claim_ip_15m' and subject_key_hash=$1`, [limitedSubject]);
-  assert.equal(buckets.rows[0]?.bucketCount, 2, "the fixture spans distinct minute buckets without sleeping");
+  assert.ok((buckets.rows[0]?.bucketCount ?? 0) >= 2,
+    "the fixture spans distinct minute buckets; a claim just after the next boundary may add a third bucket");
   assert.equal(buckets.rows[0]?.totalRequests, 11,
     "the exhausted claim counter remains committed across minute buckets when the API raises 429");
 
