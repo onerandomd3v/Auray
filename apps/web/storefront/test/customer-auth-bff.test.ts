@@ -124,6 +124,27 @@ test("customer order BFF forwards only allowed order fields", async () => {
   }], nextCursor: null });
 });
 
+test("customer order detail BFF accepts the actual API projection without list-only fields", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/orders/AUR-ABCD1234", { headers: { cookie: `__Host-customer-session=${key()}` } });
+  const result = await handleCustomerOrderRequest(request, "detail", "AUR-ABCD1234", {
+    env,
+    fetcher: async () => Response.json({ data: {
+      reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing",
+      productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      deliveryEstimate: "Lagos: 4–5 working days",
+      items: [{ name: "Snapshot blouse", sku: "BL-01", size: "M", color: "Blue", quantity: 1, unitPriceKobo: "12345", lineTotalKobo: "12345" }],
+    } }),
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { data: {
+    reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing",
+    productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+    deliveryEstimate: "Lagos: 4–5 working days",
+    items: [{ name: "Snapshot blouse", sku: "BL-01", size: "M", color: "Blue", quantity: 1, unitPrice: { amountKobo: "12345", currency: "NGN" }, lineTotal: { amountKobo: "12345", currency: "NGN" } }],
+  } });
+});
+
 test("order BFF rejects unexpected empty list or detail successes and requires only claims to return 204", async () => {
   const env = environment();
   const sessionCookie = `__Host-customer-session=${key()}`;

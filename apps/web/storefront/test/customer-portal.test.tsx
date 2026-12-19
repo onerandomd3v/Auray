@@ -10,8 +10,13 @@ setupDom("https://localhost:3000/orders");
 const order: CustomerOrder = {
   reference: "AUR-123", createdAt: "2026-12-18T23:30:00.000Z", orderStatus: "paid", fulfilmentStatus: "processing",
   productTotal: { amountKobo: "123456", currency: "NGN" }, productPayment: { status: "paid" },
-  itemCount: 1, productSummary: [{ name: "Snapshot blouse", quantity: 2 }], deliveryEstimate: "Lagos: 4–5 working days",
+  deliveryEstimate: "Lagos: 4–5 working days",
   items: [{ name: "<img src=x onerror=alert(1)>", sku: "A&1", size: "M", color: "Navy", quantity: 2, unitPrice: { amountKobo: "61728", currency: "NGN" }, lineTotal: { amountKobo: "123456", currency: "NGN" } }],
+};
+const orderSummary = {
+  reference: order.reference, createdAt: order.createdAt, orderStatus: order.orderStatus, fulfilmentStatus: order.fulfilmentStatus,
+  itemCount: 1, productTotal: order.productTotal, productPayment: order.productPayment,
+  productSummary: [{ name: "Snapshot blouse", quantity: 2 }], deliveryEstimate: order.deliveryEstimate,
 };
 
 test("customer order helpers preserve money precision, Lagos dates and safe destinations", () => {
@@ -135,8 +140,8 @@ test("order history reads one bounded page and requests the next opaque cursor o
   globalThis.fetch = async (input) => {
     const url = String(input); urls.push(url);
     if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
-    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [{ ...order, items: undefined, itemCount: 1 }], nextCursor: "opaque.cursor" });
-    if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") return Response.json({ items: [{ ...order, reference: "AUR-456", itemCount: 2 }], nextCursor: null });
+    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: "opaque.cursor" });
+    if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") return Response.json({ items: [{ ...orderSummary, reference: "AUR-456", itemCount: 2 }], nextCursor: null });
     return Response.json({}, { status: 404 });
   };
   const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
@@ -159,7 +164,7 @@ test("first-page network failures recover through the visible retry action", asy
     const url = String(input);
     if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
     if (url === "/api/customer/orders?limit=20" && ++listAttempts === 1) throw new Error("offline");
-    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [{ ...order, items: undefined }], nextCursor: null });
+    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: null });
     return Response.json({}, { status: 404 });
   };
   const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");

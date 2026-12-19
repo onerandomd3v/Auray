@@ -25,8 +25,11 @@ export type CustomerOrderItem = {
   unitPrice: { amountKobo: string; currency: "NGN" };
   lineTotal: { amountKobo: string; currency: "NGN" };
 };
-export type CustomerOrderSummaryBase = Omit<CustomerOrderSummary, "itemCount"> & { itemCount?: number };
-export type CustomerOrder = CustomerOrderSummaryBase & { items: CustomerOrderItem[] };
+export type CustomerOrderSummaryBase = Omit<CustomerOrderSummary, "itemCount" | "productSummary"> & {
+  itemCount?: number;
+  productSummary?: CustomerOrderSummary["productSummary"];
+};
+export type CustomerOrder = Omit<CustomerOrderSummaryBase, "productSummary"> & { items: CustomerOrderItem[] };
 export type CustomerOrderListResponse = { items: CustomerOrderSummary[]; nextCursor: string | null };
 export type CustomerOrderDetailResponse = { data: CustomerOrder };
 export type CustomerSession = { authenticated: true; email: string; expiresAt: string };

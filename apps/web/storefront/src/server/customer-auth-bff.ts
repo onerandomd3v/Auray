@@ -229,11 +229,11 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
   const orderStatuses = new Set<string>(["pending_payment", "paid", "on_hold", "cancelled", "completed"]);
   const fulfilmentStatuses = new Set<string>(["unfulfilled", "processing", "dispatched", "delivered", "returned"]);
   const paymentStatuses = new Set<string>(["pending", "paid", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
-  const productSummary = Array.isArray(value.productSummary) ? value.productSummary : undefined;
+  const productSummary = value.productSummary;
   const deliveryEstimate = value.deliveryEstimate;
   if (typeof value.reference !== "string" || !ORDER_REFERENCE_PATTERN.test(value.reference) || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.orderStatus !== "string" || !orderStatuses.has(value.orderStatus) || typeof value.fulfilmentStatus !== "string" || !fulfilmentStatuses.has(value.fulfilmentStatus) || !isRecord(value.productTotal) || !/^[0-9]+$/.test(String(value.productTotal.amountKobo)) || !isRecord(value.productPayment) || typeof value.productPayment.status !== "string" || !paymentStatuses.has(value.productPayment.status)) return undefined;
   const itemCount = value.itemCount;
-  if (!productSummary || productSummary.length > 3 || !productSummary.every((item) => isRecord(item) && typeof item.name === "string" && item.name.length <= 240 && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1)
+  if (productSummary !== undefined && (!Array.isArray(productSummary) || productSummary.length > 3 || !productSummary.every((item) => isRecord(item) && typeof item.name === "string" && item.name.length <= 240 && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1))
     || itemCount !== undefined && (typeof itemCount !== "number" || !Number.isInteger(itemCount) || itemCount < 0)
     || !(deliveryEstimate === null || typeof deliveryEstimate === "string" && deliveryEstimate.length <= 120)) return undefined;
   return {
@@ -242,7 +242,7 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
     ...(itemCount !== undefined ? { itemCount } : {}),
     productTotal: { amountKobo: String(value.productTotal.amountKobo), currency: "NGN" },
     productPayment: { status: value.productPayment.status as CustomerPaymentStatus },
-    productSummary: productSummary.map((item) => ({ name: (item as { name: string }).name, quantity: (item as { quantity: number }).quantity })),
+    ...(Array.isArray(productSummary) ? { productSummary: productSummary.map((item) => ({ name: (item as { name: string }).name, quantity: (item as { quantity: number }).quantity })) } : {}),
     deliveryEstimate: deliveryEstimate as string | null,
   };
 }
@@ -251,7 +251,7 @@ function safeCustomerOrderResponse(action: "list" | "detail", payload: unknown):
   if (action === "list") {
     if (!isRecord(payload) || !Array.isArray(payload.items) || !(payload.nextCursor === null || typeof payload.nextCursor === "string" && payload.nextCursor.length <= 1024)) return undefined;
     const items = payload.items.map(safeCustomerOrderSummary);
-    if (items.some((item) => item === undefined || item.itemCount === undefined)) return undefined;
+    if (items.some((item) => item === undefined || item.itemCount === undefined || item.productSummary === undefined)) return undefined;
     return { items: items as CustomerOrderSummary[], nextCursor: payload.nextCursor } satisfies CustomerOrderListResponse;
   }
   if (!isRecord(payload) || !isRecord(payload.data)) return undefined;
@@ -260,7 +260,10 @@ function safeCustomerOrderResponse(action: "list" | "detail", payload: unknown):
   if (!summary || !Array.isArray(items)) return undefined;
   const safeItems = items.map(safeCustomerOrderItem);
   if (safeItems.some((item) => item === undefined)) return undefined;
-  return { data: { ...summary, items: safeItems as CustomerOrderItem[] } };
+  const detailSummary = { ...summary };
+  delete detailSummary.itemCount;
+  delete detailSummary.productSummary;
+  return { data: { ...detailSummary, items: safeItems as CustomerOrderItem[] } };
 }
 
 /** Fixed customer order BFF paths. Credentials stay server-side and responses are always private. */
