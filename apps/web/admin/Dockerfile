@@ -12,6 +12,9 @@ COPY apps/web/storefront/package.json apps/web/storefront/package.json
 COPY apps/web/admin/package.json apps/web/admin/package.json
 COPY apps/api/package.json apps/api/package.json
 COPY packages/brand/package.json packages/brand/package.json
+COPY packages/checkout-client-ip/package.json packages/checkout-client-ip/package.json
+COPY packages/geography/package.json packages/geography/package.json
+COPY packages/phone-number/package.json packages/phone-number/package.json
 RUN pnpm install --frozen-lockfile
 
 FROM dependencies AS build

@@ -5,6 +5,7 @@ import { ConflictException, Module, NotFoundException } from "@nestjs/common";
 import { CheckoutController } from "../src/commerce/checkout.controller.js";
 import { CommerceService } from "../src/commerce/commerce.service.js";
 import { createApiApplication } from "../src/main.js";
+import { signCheckoutClientIp } from "@auray/checkout-client-ip";
 
 let checkoutResult: Record<string, unknown>;
 const calls = { preview: 0, checkout: 0, guestOrder: 0, rateLimit: 0 };
@@ -46,7 +47,15 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   checkoutRateLimited = false;
   const app = await createApiApplication(CheckoutHttpTestModule);
   await app.listen(0, "127.0.0.1");
-  context.after(async () => app.close());
+  const previousProofKeys = process.env.CHECKOUT_CLIENT_IP_HMAC_KEYS;
+  const previousProofActiveId = process.env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID;
+  process.env.CHECKOUT_CLIENT_IP_HMAC_KEYS = JSON.stringify({ current: Buffer.alloc(32, 3).toString("base64url") });
+  process.env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID = "current";
+  context.after(async () => {
+    await app.close();
+    if (previousProofKeys === undefined) delete process.env.CHECKOUT_CLIENT_IP_HMAC_KEYS; else process.env.CHECKOUT_CLIENT_IP_HMAC_KEYS = previousProofKeys;
+    if (previousProofActiveId === undefined) delete process.env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID; else process.env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID = previousProofActiveId;
+  });
   const address = app.getHttpServer().address() as AddressInfo;
   const base = `http://127.0.0.1:${address.port}`;
   const capturedLogs: string[] = [];
@@ -102,7 +111,7 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal((await created.json() as { data: { paymentInitiationToken: string } }).data.paymentInitiationToken,
     "separate-payment-initiation-token-returned-only-once");
   assert.equal(calls.checkout, 1);
-  assert.equal(rateLimitAddresses[0], "203.0.113.10", "checkout throttling uses Cloudflare's client IP header");
+  assert.equal(rateLimitAddresses[0], "127.0.0.1", "unsigned caller forwarding headers do not choose the rate-limit bucket");
 
   const invalidPhoneRegion = await fetch(`${base}/checkouts`, {
     method: "POST",
@@ -168,6 +177,21 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   assert.equal(untrustedPrice.headers.get("referrer-policy"), "no-referrer");
   assert.equal(calls.checkout, 4, "DTO validation rejects client prices before checkout service access");
 
+  const subdivisionless = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "subdivisionless-country" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, deliveryAddress: { ...valid.customer.deliveryAddress, state: "", country: "AQ" } } }),
+  });
+  assert.equal(subdivisionless.status, 200, "an assigned country without subdivisions does not require an empty state field");
+  assert.equal(calls.checkout, 5);
+  const unknownSubdivisionless = await fetch(`${base}/checkouts`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "unknown-subdivisionless-country" },
+    body: JSON.stringify({ ...valid, customer: { ...valid.customer, deliveryAddress: { ...valid.customer.deliveryAddress, state: "", country: "ZZ" } } }),
+  });
+  assert.equal(unknownSubdivisionless.status, 422, "an unknown country cannot use the subdivisionless-state exception");
+  assert.equal(calls.checkout, 5);
+
   checkoutRateLimited = true;
   const throttled = await fetch(`${base}/checkouts`, {
     method: "POST",
@@ -181,8 +205,35 @@ test("checkout and guest-order HTTP paths protect private responses and reject u
   const throttledProblem = await throttled.json() as { status: number; code: string };
   assert.equal(throttledProblem.status, 429);
   assert.equal(throttledProblem.code, "RATE_LIMITED");
-  assert.equal(calls.checkout, 4, "rate-limited requests never invoke the order transaction");
-  assert.equal(rateLimitAddresses.at(-1), "203.0.113.11");
+  assert.equal(calls.checkout, 5, "rate-limited requests never invoke the order transaction");
+  assert.equal(rateLimitAddresses.at(-1), "127.0.0.1");
+
+  async function signedGuestCheckout(address: string, idempotencyKey: string) {
+    checkoutRateLimited = false;
+    const proof = signCheckoutClientIp(address, idempotencyKey, {}, process.env)!;
+    return fetch(`${base}/checkouts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": idempotencyKey, "cf-connecting-ip": "198.51.100.99", ...proof },
+      body: JSON.stringify(valid),
+    });
+  }
+  assert.equal([200, 201].includes((await signedGuestCheckout("203.0.113.21", "signed-shopper-21")).status), true);
+  assert.equal([200, 201].includes((await signedGuestCheckout("203.0.113.22", "signed-shopper-22")).status), true);
+  assert.equal([200, 201].includes((await signedGuestCheckout("203.0.113.21", "signed-shopper-21-repeat")).status), true);
+  assert.deepEqual(rateLimitAddresses.slice(-3), ["203.0.113.21", "203.0.113.22", "203.0.113.21"],
+    "different shoppers behind the same Storefront receive distinct buckets and repeat requests retain the same bucket");
+
+  const invalidProof = signCheckoutClientIp("203.0.113.23", "invalid-proof", {}, process.env)!;
+  const deniedProof = await fetch(`${base}/checkouts`, { method: "POST", headers: {
+    "content-type": "application/json", "idempotency-key": "invalid-proof", ...invalidProof,
+    "x-auray-checkout-signature": `${invalidProof["X-Auray-Checkout-Signature"].slice(0, -1)}x`,
+  }, body: JSON.stringify(valid) });
+  assert.equal(deniedProof.status, 400);
+  assert.equal(rateLimitAddresses.at(-1), "127.0.0.1", "invalid proof consumes only the socket peer bucket");
+  const missingCustomerProof = await fetch(`${base}/checkouts`, { method: "POST", headers: {
+    "content-type": "application/json", "idempotency-key": "missing-customer-proof", "x-customer-session": "session",
+  }, body: JSON.stringify(valid) });
+  assert.equal(missingCustomerProof.status, 400, "customer credentials without their bound shopper proof are rejected");
   checkoutRateLimited = false;
 
   const invalidJson = await fetch(`${base}/checkouts`, {

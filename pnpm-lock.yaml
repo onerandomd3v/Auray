@@ -36,6 +36,12 @@ importers:
 
   apps/api:
     dependencies:
+      '@auray/checkout-client-ip':
+        specifier: workspace:*
+        version: link:../../packages/checkout-client-ip
+      '@auray/geography':
+        specifier: workspace:*
+        version: link:../../packages/geography
       '@auray/phone-number':
         specifier: workspace:*
         version: link:../../packages/phone-number
@@ -155,6 +161,12 @@ importers:
       '@auray/brand':
         specifier: workspace:*
         version: link:../../../packages/brand
+      '@auray/checkout-client-ip':
+        specifier: workspace:*
+        version: link:../../../packages/checkout-client-ip
+      '@auray/geography':
+        specifier: workspace:*
+        version: link:../../../packages/geography
       '@auray/phone-number':
         specifier: workspace:*
         version: link:../../../packages/phone-number
@@ -194,6 +206,14 @@ importers:
         version: 4.3.4
 
   packages/brand: {}
+
+  packages/checkout-client-ip: {}
+
+  packages/geography:
+    dependencies:
+      iso-3166:
+        specifier: 4.4.0
+        version: 4.4.0
 
   packages/phone-number:
     dependencies:
@@ -1910,6 +1930,9 @@ packages:
 
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
+
+  iso-3166@4.4.0:
+    resolution: {integrity: sha512-I6ylkNQgxVh7cYADMUJpqBUdremGvyGZkDRSk9Cdic/ITBUemsllQnUeRpz7yDKyfgAXI9oPa5A9dia+7IXLqw==}
 
   iterare@1.2.1:
     resolution: {integrity: sha512-RKYVTCjAnRthyJes037NX/IiqeidgN1xc3j1RjFfECFp28A1GVwK9nA+i0rJPaHqSZwygLzRnFlzUuHFoWWy+Q==}
@@ -4266,6 +4289,8 @@ snapshots:
   is-promise@4.0.0: {}
 
   isexe@2.0.0: {}
+
+  iso-3166@4.4.0: {}
 
   iterare@1.2.1: {}
 

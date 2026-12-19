@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import test from "node:test";
 import { apiOrigin, assertApiConfigured } from "../src/lib/api/config";
 import { ApiError, errorMessage, parseRetryAfter } from "../src/lib/api/errors";
@@ -164,6 +166,7 @@ test("live client unwraps envelopes and builds contract requests", async () => {
   const headers = calls[0].init.headers as Record<string, string>;
   assert.match(headers["X-Correlation-ID"], UUID);
   assert.equal(calls[0].init.referrerPolicy, "no-referrer");
+  assert.equal(calls[0].init.redirect, "error", "API requests must not forward credentials through redirects");
 
   const categories = fakeFetch(200, { data: [], meta: { nextCursor: "next-category" } });
   const categoryPage = await createLiveApi("https://api.example.invalid", categories.impl).listCategories({ limit: 100, cursor: "cursor one" });
@@ -183,6 +186,49 @@ test("live client unwraps envelopes and builds contract requests", async () => {
   await createLiveApi("https://api.example.invalid", create.impl).createCheckout(checkout(), "idem-1");
   assert.equal((create.calls[0].init.headers as Record<string, string>)["Idempotency-Key"], "idem-1");
   assert.equal(create.calls[0].init.method, "POST");
+});
+
+test("checkout serialization preserves the local part and normalizes only the domain", async () => {
+  const seen: Array<{ url: string; body: unknown }> = [];
+  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+    return Response.json({ data: { orderReference: "AUR-MIXED" } }, { status: 201 });
+  }) as typeof fetch;
+  const live = createLiveApi("https://api.example.invalid", fetcher);
+  await live.createCheckout(checkout({ email: "Ada.Customer@EXAMPLE.TEST" }), "mixed-case-email");
+  assert.equal(seen[0]?.url, "https://api.example.invalid/v1/checkouts");
+  assert.equal((seen[0]?.body as { customer: { email: string } }).customer.email, "Ada.Customer@EXAMPLE.TEST");
+});
+
+test("credentialed checkout fails closed on redirects without forwarding credentials", async () => {
+  let redirectedRequests = 0;
+  const target = createServer((request, response) => {
+    redirectedRequests += 1;
+    request.resume();
+    response.writeHead(204).end();
+  });
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  const address = target.address();
+  assert.ok(address && typeof address !== "string");
+  const targetUrl = `http://127.0.0.1:${address.port}/collect`;
+  const source = createServer((_request, response) => {
+    response.writeHead(302, { Location: targetUrl }).end();
+  });
+  source.listen(0, "127.0.0.1");
+  await once(source, "listening");
+  const sourceAddress = source.address();
+  assert.ok(sourceAddress && typeof sourceAddress !== "string");
+  try {
+    await rejects(createLiveApi(`http://127.0.0.1:${sourceAddress.port}`).createCheckout(
+      checkout(), "idem-redirect", { customerSession: "session-secret", customerBffKey: "shared-secret", customerBffKeyId: "current" },
+    ), "NETWORK_ERROR", 0);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(redirectedRequests, 0, "the redirect destination must never receive the credentialed request");
+  } finally {
+    source.close();
+    target.close();
+  }
 });
 
 test("live client reads all categories and maps owner-managed public store information", async () => {

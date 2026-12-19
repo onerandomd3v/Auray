@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   index,
+  foreignKey,
   integer,
   jsonb,
   pgTable,
@@ -407,6 +408,7 @@ export const guestOrderTokens = pgTable(
       sql`${table.expiresAt} = (${table.issuedAt} at time zone 'UTC' + interval '2160 hours') at time zone 'UTC'`,
     ),
     uniqueIndex("guest_order_tokens_one_active_per_order_uq").on(table.orderId).where(sql`${table.revokedAt} is null`),
+    uniqueIndex("guest_order_tokens_id_order_id_uq").on(table.id, table.orderId),
     index("guest_order_tokens_expiry_idx").on(table.expiresAt).where(sql`${table.revokedAt} is null`),
   ],
 );
@@ -842,6 +844,30 @@ export const customerSessions = pgTable(
   ],
 );
 
+export const customerOrderAccess = pgTable(
+  "customer_order_access",
+  {
+    id: id(),
+    identityId: uuid("identity_id").notNull().references(() => customerIdentities.id, { onDelete: "restrict" }),
+    orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "restrict" }),
+    grantSource: varchar("grant_source", { length: 24 }).notNull(),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    sourceGuestTokenId: uuid("source_guest_token_id"),
+  },
+  (table) => [
+    check("customer_order_access_source_provenance_check", sql`(${table.grantSource} = 'verified_checkout' and ${table.sourceGuestTokenId} is null) or (${table.grantSource} = 'guest_claim' and ${table.sourceGuestTokenId} is not null)`),
+    foreignKey({
+      name: "customer_order_access_source_guest_token_order_fk",
+      columns: [table.sourceGuestTokenId, table.orderId],
+      foreignColumns: [guestOrderTokens.id, guestOrderTokens.orderId],
+    }).onDelete("restrict"),
+    uniqueIndex("customer_order_access_active_order_uq").on(table.orderId).where(sql`${table.revokedAt} is null`),
+    index("customer_order_access_identity_active_idx").on(table.identityId, table.revokedAt, table.orderId),
+    index("customer_order_access_order_idx").on(table.orderId),
+  ],
+);
+
 export const customerAuthRateLimits = pgTable(
   "customer_auth_rate_limits",
   {
@@ -852,7 +878,7 @@ export const customerAuthRateLimits = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.scope, table.subjectKeyHash, table.windowStartedAt], name: "customer_auth_rate_limits_pk" }),
-    check("customer_auth_rate_limits_scope_check", sql`${table.scope} in ('challenge_email_15m', 'challenge_email_1d', 'challenge_ip_15m', 'verify_email_15m', 'verify_ip_15m', 'delivery_15m', 'delivery_1d')`),
+    check("customer_auth_rate_limits_scope_check", sql`${table.scope} in ('challenge_email_15m', 'challenge_email_1d', 'challenge_ip_15m', 'verify_email_15m', 'verify_ip_15m', 'delivery_15m', 'delivery_1d', 'claim_ip_15m')`),
     check("customer_auth_rate_limits_hash_format", sql`${table.subjectKeyHash} ~ '^[0-9a-f]{64}$'`),
     check("customer_auth_rate_limits_count_positive", sql`${table.requestCount} > 0`),
     index("customer_auth_rate_limits_window_idx").on(table.windowStartedAt),
@@ -1083,6 +1109,7 @@ export const schema = {
   customerAuthChallenges,
   customerAuthRateLimits,
   customerIdentities,
+  customerOrderAccess,
   customerSessions,
   adminSessions,
   adminUsers,

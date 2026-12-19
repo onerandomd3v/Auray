@@ -3,8 +3,14 @@
 import { isIP } from "node:net";
 import { cookies, headers } from "next/headers";
 import { api } from "../../../lib/api";
+import { createLiveApi } from "../../../lib/api/http";
 import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
+import { customerCheckoutApiOrigin } from "../../../server/customer-auth-bff";
+import { signCheckoutClientIp } from "@auray/checkout-client-ip";
+import { customerCredentialsForCheckout, type CustomerCheckoutCredentials } from "../../../lib/checkout/customer-association";
+
+const CUSTOMER_SESSION_COOKIE = "__Host-customer-session";
 
 export type { PaymentCheck } from "../../../lib/checkout/place-order";
 
@@ -24,12 +30,33 @@ async function readSession() {
 /** Places the order and starts payment. Tokens go into the HttpOnly cookie and are never returned. */
 export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrderResult> {
   const jar = await cookies();
+  const env = process.env;
+  const customerApi = customerCheckoutApiOrigin(env);
+  const customerSession = jar.get(CUSTOMER_SESSION_COOKIE)?.value;
+  const customerBffKey = env.CUSTOMER_AUTH_BFF_KEY;
+  const customerBffKeyId = env.CUSTOMER_AUTH_BFF_KEY_ID;
+  const canAttemptCustomerAssociation = !!customerApi
+    && !!customerSession && /^[A-Za-z0-9_-]{43}$/.test(customerSession)
+    && !!customerBffKey && /^[A-Za-z0-9_-]{43}$/.test(customerBffKey)
+    && !!customerBffKeyId && /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(customerBffKeyId);
+  const proposedCustomerCredentials: CustomerCheckoutCredentials | undefined = canAttemptCustomerAssociation
+    ? { session: customerSession!, bffKey: customerBffKey!, bffKeyId: customerBffKeyId! }
+    : undefined;
   // Cloudflare sets CF-Connecting-IP to the shopper's address at the edge; forward it so the API can
   // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
   const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
   const issuedAt = Date.now();
+  const checkoutClientIpProof = signCheckoutClientIp(edgeIp, typeof input.idempotencyKey === "string" ? input.idempotencyKey : "", {
+    session: proposedCustomerCredentials?.session,
+    bffKey: proposedCustomerCredentials?.bffKey,
+    bffKeyId: proposedCustomerCredentials?.bffKeyId,
+  });
+  const customerCredentials = customerCredentialsForCheckout(proposedCustomerCredentials, checkoutClientIpProof);
+  // Customer credentials are only attached when their request-bound IP proof was generated.
+  // If signing is unavailable, the normal guest checkout path remains available.
+  const checkoutApi = customerApi && customerCredentials ? createLiveApi(customerApi) : api();
   return placeOrder(
-    api(),
+    checkoutApi,
     input,
     (session) => {
       const secure = process.env.NODE_ENV === "production";
@@ -38,6 +65,8 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
     },
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
+    customerCredentials,
+    checkoutClientIpProof,
   );
 }
 

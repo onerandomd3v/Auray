@@ -46,7 +46,7 @@ import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-a
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 import type { ObjectStorage } from "../src/providers/contracts.js";
-import { CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError } from "../src/customer-auth/customer-auth.service.js";
 import { decryptDeliveryMaterial, randomToken, signClientIp } from "../src/customer-auth/customer-auth-crypto.js";
 
 async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
@@ -187,7 +187,11 @@ async function rewindCustomerAuthMigration(client: PoolClient, hashes: string[])
   await client.query("delete from email_delivery_events using email_outbox where email_delivery_events.outbox_id=email_outbox.id and email_outbox.event_type='customer.auth.otp'");
   await client.query("delete from email_outbox where event_type='customer.auth.otp'");
   await client.query("drop function if exists auray_customer_auth_delivery_event_retention()");
+  await client.query("drop trigger if exists customer_order_access_lifecycle on customer_order_access");
+  await client.query("drop function if exists auray_customer_order_access_lifecycle()");
   await client.query("create trigger email_delivery_events_append_only before update or delete on email_delivery_events for each row execute function auray_reject_immutable_mutation()");
+  await client.query("drop table if exists customer_order_access");
+  await client.query("drop index if exists guest_order_tokens_id_order_id_uq");
   await client.query("drop table if exists customer_sessions, customer_auth_challenges, customer_auth_rate_limits, customer_identities");
   await client.query("drop index if exists email_outbox_customer_auth_cleanup_idx");
   await client.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [hashes]);
@@ -214,9 +218,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     delivery: randomBytes(32).toString("base64url"),
     rate: randomBytes(32).toString("base64url"),
     ip: randomBytes(32),
+    bff: randomBytes(32).toString("base64url"),
+    cursor: randomBytes(32).toString("base64url"),
   };
   const customerEnv = {
     CUSTOMER_AUTH_ENABLED: "true",
+    CUSTOMER_ORDER_ACCESS_ENABLED: "false",
     AURAY_STOREFRONT_ORIGIN: "http://localhost:3000",
     CUSTOMER_OTP_HMAC_KEYS: JSON.stringify({ current: customerKeys.otp }),
     CUSTOMER_OTP_HMAC_ACTIVE_KEY_ID: "current",
@@ -225,6 +232,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     CUSTOMER_RATE_LIMIT_HMAC_KEYS: JSON.stringify({ current: customerKeys.rate }),
     CUSTOMER_RATE_LIMIT_HMAC_ACTIVE_KEY_ID: "current",
     CUSTOMER_CLIENT_IP_HMAC_KEY: customerKeys.ip.toString("base64url"),
+    CUSTOMER_AUTH_BFF_KEYS: JSON.stringify({ current: customerKeys.bff }),
+    CUSTOMER_ORDER_CURSOR_HMAC_KEY: customerKeys.cursor,
   } as NodeJS.ProcessEnv;
   const customerIp = "127.0.0.1";
   const customerRequest = {
@@ -606,6 +615,470 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await assertExpiryAfterSessionLockWait("idle_expires_at");
   await assertExpiryAfterSessionLockWait("absolute_expires_at");
   await pool.query("update customer_sessions set idle_expires_at=clock_timestamp()+interval '30 minutes',absolute_expires_at=clock_timestamp()+interval '24 hours' where token_hash=$1", [sessionTokenHash]);
+  customerEnv.CUSTOMER_ORDER_ACCESS_ENABLED = "true";
+  const accessPolicy = (await pool.query<{ id: string }>(
+    "insert into policy_versions(version_number,content,content_sha256) values($1,'COD-499 access test policy',$2) returning id",
+    [1_900_000_000 + Number.parseInt(randomUUID().slice(0, 6), 16), createHash("sha256").update(randomUUID()).digest("hex")],
+  )).rows[0]!.id;
+  const createAccessOrder = async (email: string, label: string) => {
+    const checkout = (await pool.query<{ id: string }>(
+      "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'ordered',$2,2500) returning id",
+      [`cod499:${label}:${randomUUID()}`, accessPolicy],
+    )).rows[0]!.id;
+    const reference = `A-${randomUUID()}`;
+    const order = (await pool.query<{ id: string }>(
+      `insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,
+          product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+       values($1,$2,'Access test buyer',$3,'+2348000000000','{"city":"Lagos","state":"Lagos","country":"NG"}'::jsonb,
+          2500,$4,'COD-499 access test policy',clock_timestamp()) returning id`,
+      [checkout, reference, email, accessPolicy],
+    )).rows[0]!.id;
+    return { id: order, reference };
+  };
+  const addGuestProof = async (orderId: string) => {
+    const raw = randomToken();
+    const proof = (await pool.query<{ id: string }>(
+      "insert into guest_order_tokens(order_id,token_hash) values($1,$2) returning id",
+      [orderId, createHash("sha256").update(raw).digest("hex")],
+    )).rows[0]!.id;
+    return { raw, id: proof };
+  };
+  const grantCheckout = async (orderId: string, email: string, session = verifiedSession) => {
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      const granted = await customerAuth.grantVerifiedCheckout(client, session.sessionBearer, orderId, email, {
+        headers: { "x-customer-bff-key-id": "current", "x-customer-bff-key": customerKeys.bff },
+      });
+      await client.query("commit");
+      return granted;
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    } finally {
+      client.release();
+    }
+  };
+  const claimedOrder = await createAccessOrder(customerEmail, "claimed");
+  const claimedProof = await addGuestProof(claimedOrder.id);
+  const duplicateBearer = randomToken();
+  const duplicateCsrf = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values((select id from customer_identities where canonical_email=$1),$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [customerEmail, createHash("sha256").update(duplicateBearer).digest("hex"), createHash("sha256").update(duplicateCsrf).digest("hex")],
+  );
+  const duplicateClaimLocker = await pool.connect();
+  try {
+    await duplicateClaimLocker.query("begin");
+    await duplicateClaimLocker.query("select id from orders where id=$1 for update", [claimedOrder.id]);
+    const duplicateClaims = Promise.all([
+      customerAuth.claimOrder(claimedOrder.reference, verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, customerRequest),
+      customerAuth.claimOrder(claimedOrder.reference, duplicateBearer, duplicateCsrf, claimedProof.raw, customerRequestForIp("127.0.0.12")),
+    ]);
+    await waitForLockWaiters(pool, 2, "from orders where order_reference=$1 for update");
+    await duplicateClaimLocker.query("commit");
+    await duplicateClaims;
+  } finally {
+    await duplicateClaimLocker.query("rollback").catch(() => undefined);
+    duplicateClaimLocker.release();
+  }
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_order_access where order_id=$1 and revoked_at is null", [claimedOrder.id])).rows[0]!.count), 1,
+    "a repeated valid guest claim retains one active grant");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='customer_order_access' and action='customer_order_access.granted' and entity_id=(select id::text from customer_order_access where order_id=$1)", [claimedOrder.id])).rows[0]!.count), 1,
+    "guest claim grant creation is audited exactly once");
+
+  const mixedCaseEmail = `Ada.Customer${randomUUID()}@EXAMPLE.TEST`;
+  const mixedCaseIdentity = (await pool.query<{ id: string }>(
+    "insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id",
+    [canonicalCustomerEmail(mixedCaseEmail)],
+  )).rows[0]!.id;
+  const mixedCaseBearer = randomToken();
+  const mixedCaseCsrf = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [mixedCaseIdentity, createHash("sha256").update(mixedCaseBearer).digest("hex"), createHash("sha256").update(mixedCaseCsrf).digest("hex")],
+  );
+  const mixedCaseOrder = await createAccessOrder(mixedCaseEmail, "mixed-case-claim");
+  const mixedCaseProof = await addGuestProof(mixedCaseOrder.id);
+  await customerAuth.claimOrder(mixedCaseOrder.reference, mixedCaseBearer, mixedCaseCsrf, mixedCaseProof.raw, customerRequestForIp("127.0.0.13"));
+  assert.equal((await customerAuth.getCustomerOrder(mixedCaseOrder.reference, mixedCaseBearer, customerRequest)).reference, mixedCaseOrder.reference,
+    "checkout snapshot and verified identity compare with preserved local-part casing and normalized domain");
+  assert.equal((await pool.query("select customer_email from orders where id=$1", [mixedCaseOrder.id])).rows[0]?.customer_email, mixedCaseEmail,
+    "claiming an order leaves the immutable checkout email snapshot unchanged");
+
+  const checkoutOrder = await createAccessOrder(customerEmail, "verified-checkout");
+  const checkoutAssociation = await Promise.all([
+    grantCheckout(checkoutOrder.id, `${customerEmail.split("@")[0]}@EXAMPLE.TEST`),
+    grantCheckout(checkoutOrder.id, customerEmail),
+  ]);
+  assert.deepEqual(checkoutAssociation, [true, true], "concurrent authenticated checkouts associate safely when canonical emails match");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_order_access where order_id=$1 and revoked_at is null and grant_source='verified_checkout'", [checkoutOrder.id])).rows[0]!.count), 1,
+    "verified checkout retries cannot create duplicate active grants");
+  const mismatchOrder = await createAccessOrder(customerEmail, "email-mismatch");
+  assert.equal(await grantCheckout(mismatchOrder.id, `different-${randomUUID()}@example.test`), false,
+    "a verified session cannot attach an order whose immutable checkout email differs");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_order_access where order_id=$1", [mismatchOrder.id])).rows[0]!.count), 0);
+
+  const inaccessibleOrder = await createAccessOrder(customerEmail, "historical-email-only");
+  await assert.rejects(customerAuth.getCustomerOrder(inaccessibleOrder.reference, verifiedSession.sessionBearer, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "historical email equality alone does not authorize an order read");
+  const listPageOne = await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "1", customerRequest);
+  assert.equal(listPageOne.items.length, 1);
+  assert.ok(listPageOne.nextCursor, "bounded customer pagination emits a continuation cursor when more grants exist");
+  const listPageTwo = await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, listPageOne.nextCursor, "1", customerRequest);
+  assert.equal(listPageTwo.items.length, 1);
+  assert.notEqual(listPageOne.items[0]?.reference, listPageTwo.items[0]?.reference, "keyset pagination advances deterministically");
+
+  const listRevocationOrder = await createAccessOrder(customerEmail, "list-revocation-race");
+  await grantCheckout(listRevocationOrder.id, customerEmail);
+  const listRevoker = await pool.connect();
+  let pendingRevocationRead: Promise<{ items: Array<{ reference: string }> }> | undefined;
+  try {
+    await listRevoker.query("begin");
+    await listRevoker.query("update customer_order_access set revoked_at=clock_timestamp() where order_id=$1 and revoked_at is null", [listRevocationOrder.id]);
+    pendingRevocationRead = customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "50", customerRequest);
+    await waitForLockWaiters(pool, 1, "from customer_order_access a join orders o");
+    await listRevoker.query("commit");
+    const authorizedPage = await pendingRevocationRead;
+    assert.equal(authorizedPage.items.some((item) => item.reference === listRevocationOrder.reference), false,
+      "a revocation that commits first removes the order from the in-flight authorized page");
+  } finally {
+    await listRevoker.query("rollback").catch(() => undefined);
+    listRevoker.release();
+  }
+
+  const detailRevocationOrder = await createAccessOrder(customerEmail, "detail-revocation-race");
+  await grantCheckout(detailRevocationOrder.id, customerEmail);
+  const detailRevoker = await pool.connect();
+  let pendingRevocationDetail: Promise<unknown> | undefined;
+  try {
+    await detailRevoker.query("begin");
+    await detailRevoker.query("update customer_order_access set revoked_at=clock_timestamp() where order_id=$1 and revoked_at is null", [detailRevocationOrder.id]);
+    pendingRevocationDetail = customerAuth.getCustomerOrder(detailRevocationOrder.reference, verifiedSession.sessionBearer, customerRequest);
+    await waitForLockWaiters(pool, 1, "for share of a");
+    await detailRevoker.query("commit");
+    await assert.rejects(pendingRevocationDetail, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "detail lookup rechecks the exact active grant after waiting for a concurrent revocation");
+  } finally {
+    await detailRevoker.query("rollback").catch(() => undefined);
+    detailRevoker.release();
+  }
+
+  const customerDetail = await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest);
+  assert.equal(customerDetail.reference, claimedOrder.reference);
+  assert.equal(customerDetail.productTotal.amountKobo, "2500");
+  assert.equal(customerDetail.productPayment.status, "pending");
+  assert.equal("customerId" in customerDetail, false, "customer detail omits internal profile identifiers");
+
+  const confirmedPayment = (await pool.query<{ id: string }>(
+    "insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,order_currency) values($1,$2,'bachs','created',2500,'NGN') returning id",
+    [claimedOrder.id, `customer-confirmed-${randomUUID()}`],
+  )).rows[0]!.id;
+  const confirmedCharge = `customer-paid-${randomUUID()}`;
+  const confirmedSession = `customer-session-${randomUUID()}`;
+  await pool.query(
+    `update payment_attempts set provider='bachs',status='succeeded',amount_kobo=2500,order_currency='NGN',provider_amount='25.00',
+       provider_amount_paid='25.00',provider_currency='NGN',provider_amount_unit='decimal_major',provider_fee_amount='0.00',
+       provider_fee_currency='NGN',provider_fee_paid_by='merchant',provider_merchant_bears_cost=true,provider_reference=$2,
+       provider_session_id=$3,confirmed_at=clock_timestamp() where id=$1`, [confirmedPayment, confirmedCharge, confirmedSession]);
+  await pool.query(
+    `insert into payment_events(payment_attempt_id,event_type,previous_status,next_status,details)
+     values($1,'provider_reconciled_success','created','succeeded',$2::jsonb)`,
+    [confirmedPayment, JSON.stringify({ checkoutId: confirmedSession, chargeId: confirmedCharge, baseAmount: "25.00", amountPaid: "25.00", feeAmount: "0.00", feeCurrency: "NGN" })],
+  );
+  await pool.query(
+    `insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,order_currency,provider_amount,provider_currency,provider_amount_unit)
+     values($1,$2,'bachs','failed',2500,'NGN','25.00','NGN','decimal_major')`, [claimedOrder.id, `later-failed-${randomUUID()}`]);
+  assert.equal((await pool.query(`select 1 from (${financialFactsSql}) fact where fact."orderId"=$1 and fact."factType"='capture'`, [claimedOrder.id])).rowCount, 1,
+    "the reconciled fixture must satisfy shared canonical capture eligibility");
+  assert.equal((await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "paid",
+    "a later unsuccessful payment attempt cannot mask a reconciled capture");
+  assert.equal((await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "50", customerRequest)).items.find((item) => item.reference === claimedOrder.reference)?.productPayment.status, "paid",
+    "customer order list uses the same authoritative capture projection as detail");
+
+  const unsupportedSuccessOrder = await createAccessOrder(customerEmail, "unreconciled-success");
+  await grantCheckout(unsupportedSuccessOrder.id, customerEmail);
+  const unsupportedPayment = (await pool.query<{ id: string }>(
+    "insert into payment_attempts(order_id,idempotency_key,provider,status,amount_kobo,order_currency) values($1,$2,'bachs','created',2500,'NGN') returning id",
+    [unsupportedSuccessOrder.id, `customer-unreconciled-${randomUUID()}`],
+  )).rows[0]!.id;
+  await pool.query(
+    `update payment_attempts set provider='bachs',status='succeeded',amount_kobo=2500,order_currency='NGN',provider_amount='25.00',
+       provider_amount_paid='25.00',provider_currency='NGN',provider_amount_unit='decimal_major',provider_fee_amount='0.00',
+       provider_fee_currency='NGN',provider_fee_paid_by='merchant',provider_merchant_bears_cost=true,provider_reference=$2,
+       provider_session_id=$3,confirmed_at=clock_timestamp() where id=$1`,
+    [unsupportedPayment, `customer-unreconciled-${randomUUID()}`, `customer-session-${randomUUID()}`]);
+  assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "on_hold",
+    "a succeeded status without canonical reconciliation evidence remains under review");
+  await pool.query("update payment_attempts set status='underpaid',provider_amount_paid='10.00' where id=$1", [unsupportedPayment]);
+  assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "underpaid",
+    "underpayment review state takes precedence over an unsupported success");
+  await pool.query("update payment_attempts set status='on_hold' where id=$1", [unsupportedPayment]);
+  assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "on_hold",
+    "reconciliation hold state remains visible in the customer projection");
+  const laterFailedAttempt = (await pool.query<{ id: string }>(
+    "select id from payment_attempts where order_id=$1 and idempotency_key like 'later-failed-%'", [claimedOrder.id],
+  )).rows[0]!.id;
+  await pool.query("update payment_attempts set status='disputed' where id=$1", [laterFailedAttempt]);
+  assert.equal((await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "disputed",
+    "an unresolved dispute suppresses a capture in the shared financial facts");
+
+  const otherEmail = `other-${randomUUID()}@example.test`;
+  const otherIdentity = (await pool.query<{ id: string }>("insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id", [otherEmail])).rows[0]!.id;
+  const otherBearer = randomToken();
+  const otherCsrf = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [otherIdentity, createHash("sha256").update(otherBearer).digest("hex"), createHash("sha256").update(otherCsrf).digest("hex")],
+  );
+  assert.deepEqual((await customerAuth.listCustomerOrders(otherBearer, undefined, "20", customerRequest)).items, [],
+    "a separately authenticated identity sees only its explicitly granted orders");
+  await assert.rejects(customerAuth.listCustomerOrders(otherBearer, listPageOne.nextCursor, "20", customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "a cursor signed for one identity cannot be reused by another identity");
+  await assert.rejects(customerAuth.getCustomerOrder(claimedOrder.reference, otherBearer, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "a guessed order reference is not enough to read another identity's order");
+  await assert.rejects(customerAuth.claimOrder(claimedOrder.reference, otherBearer, otherCsrf, claimedProof.raw, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "email mismatch and conflicting ownership return the same generic claim failure");
+  await assert.rejects(customerAuth.getCustomerOrder("NOT-AN-ORDER", otherBearer, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "malformed and nonexistent references use the same service failure");
+
+  const cursorTamper = `${listPageOne.nextCursor!.slice(0, -1)}${listPageOne.nextCursor!.endsWith("a") ? "b" : "a"}`;
+  await assert.rejects(customerAuth.listCustomerOrders(verifiedSession.sessionBearer, cursorTamper, "1", customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "tampered pagination cursors fail closed");
+  await assert.rejects(customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "51", customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "customer order queries enforce the maximum page size");
+
+  const crossOrder = await createAccessOrder(customerEmail, "cross-order-proof");
+  const crossOrderProof = await addGuestProof(crossOrder.id);
+  await assert.rejects(customerAuth.claimOrder(crossOrder.reference, verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "a guest receipt credential for one order cannot claim another order");
+  const expiredOrder = await createAccessOrder(customerEmail, "expired-proof");
+  const expiredProof = await addGuestProof(expiredOrder.id);
+  const expiredAt = new Date(Date.now() - 1_000);
+  await pool.query("update guest_order_tokens set issued_at=$2,expires_at=$3 where id=$1", [expiredProof.id, new Date(expiredAt.getTime() - 90 * 24 * 60 * 60 * 1000), expiredAt]);
+  await assert.rejects(customerAuth.claimOrder(expiredOrder.reference, verifiedSession.sessionBearer, verifiedSession.csrfToken, expiredProof.raw, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "expired guest receipt credentials cannot create grants");
+  await pool.query("update guest_order_tokens set revoked_at=clock_timestamp() where id=$1", [crossOrderProof.id]);
+  await assert.rejects(customerAuth.claimOrder(crossOrder.reference, verifiedSession.sessionBearer, verifiedSession.csrfToken, crossOrderProof.raw, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "revoked guest receipt credentials cannot create grants");
+  assert.ok(Number((await pool.query("select count(*)::int as count from customer_auth_rate_limits where scope='claim_ip_15m'")).rows[0]!.count) > 0,
+    "denied claim attempts still consume the committed shared claim abuse limit");
+
+  const limitedIp = "127.0.0.99";
+  const limitedRequest = customerRequestForIp(limitedIp);
+  const limitedSubject = createHmac("sha256", Buffer.from(customerKeys.rate, "base64url")).update(`auray-customer-rate-v1\0claim_ip_15m\0${limitedIp}`).digest("hex");
+  await pool.query(
+    `insert into customer_auth_rate_limits(scope,subject_key_hash,window_started_at,request_count)
+     values ('claim_ip_15m',$1,date_trunc('minute',statement_timestamp())-interval '1 minute',5),
+            ('claim_ip_15m',$1,date_trunc('minute',statement_timestamp()),5)`,
+    [limitedSubject],
+  );
+  await assert.rejects(customerAuth.claimOrder("AUR-MISSING-RATE", verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, limitedRequest),
+    (error: unknown) => error instanceof CustomerAuthRateLimitError && error.getStatus() === 429,
+    "the eleventh claim across two minute buckets returns its distinct 429 after the transaction commits");
+  const buckets = await pool.query<{ bucketCount: number; totalRequests: number }>(
+    `select count(*)::int as "bucketCount",coalesce(sum(request_count),0)::int as "totalRequests"
+       from customer_auth_rate_limits where scope='claim_ip_15m' and subject_key_hash=$1`, [limitedSubject]);
+  assert.ok((buckets.rows[0]?.bucketCount ?? 0) >= 2,
+    "the fixture spans distinct minute buckets; a claim just after the next boundary may add a third bucket");
+  assert.equal(buckets.rows[0]?.totalRequests, 11,
+    "the exhausted claim counter remains committed across minute buckets when the API raises 429");
+
+  const conflictEmail = `ownership-${randomUUID()}@example.test`;
+  const conflictOrder = await createAccessOrder(conflictEmail, "existing-owner-conflict");
+  const conflictProof = await addGuestProof(conflictOrder.id);
+  const formerIdentityEmail = `former-${randomUUID()}@example.test`;
+  const formerIdentity = (await pool.query<{ id: string }>("insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id", [conflictEmail])).rows[0]!.id;
+  await pool.query("update customer_identities set canonical_email=$2 where id=$1", [formerIdentity, formerIdentityEmail]);
+  const reacquiredIdentity = (await pool.query<{ id: string }>("insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id", [conflictEmail])).rows[0]!.id;
+  const reacquiredBearer = randomToken();
+  const reacquiredCsrf = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [reacquiredIdentity, createHash("sha256").update(reacquiredBearer).digest("hex"), createHash("sha256").update(reacquiredCsrf).digest("hex")],
+  );
+  const competingGrant = await pool.connect();
+  try {
+    await competingGrant.query("begin");
+    await competingGrant.query(
+      `insert into customer_order_access(identity_id,order_id,grant_source,source_guest_token_id) values($1,$2,'guest_claim',$3)`,
+      [formerIdentity, conflictOrder.id, conflictProof.id],
+    );
+    const pendingConflict = customerAuth.claimOrder(conflictOrder.reference, reacquiredBearer, reacquiredCsrf, conflictProof.raw, customerRequest);
+    await waitForLockWaiters(pool, 1, "from orders where order_reference=$1 for update");
+    await competingGrant.query(
+      `insert into audit_events(action,entity_type,entity_id,details) values('customer_order_access.granted','customer_order_access',
+        (select id::text from customer_order_access where order_id=$1),jsonb_build_object('grantSource','guest_claim'))`, [conflictOrder.id],
+    );
+    await competingGrant.query("commit");
+    await assert.rejects(pendingConflict, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "a claim waiting behind an uncommitted competing grant observes the committed owner and is denied");
+  } finally {
+    await competingGrant.query("rollback").catch(() => undefined);
+    competingGrant.release();
+  }
+  assert.equal((await pool.query("select identity_id from customer_order_access where order_id=$1 and revoked_at is null", [conflictOrder.id])).rows[0]!.identity_id, formerIdentity,
+    "a conflicting claim never transfers or replaces ownership");
+
+  const expiryWaitOrder = await createAccessOrder(customerEmail, "claim-session-expiry-wait");
+  const expiryWaitProof = await addGuestProof(expiryWaitOrder.id);
+  const shortBearer = randomToken();
+  const shortCsrf = randomToken();
+  const shortExpires = new Date(Date.now() + 700);
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values((select id from customer_identities where canonical_email=$1),$2,$3,$4::timestamptz,$4::timestamptz,$4::timestamptz+interval '30 days')`,
+    [customerEmail, createHash("sha256").update(shortBearer).digest("hex"), createHash("sha256").update(shortCsrf).digest("hex"), shortExpires],
+  );
+  const orderLocker = await pool.connect();
+  try {
+    await orderLocker.query("begin");
+    await orderLocker.query("select id from orders where id=$1 for update", [expiryWaitOrder.id]);
+    const pendingClaim = customerAuth.claimOrder(expiryWaitOrder.reference, shortBearer, shortCsrf, expiryWaitProof.raw, customerRequest);
+    await waitForLockWaiters(pool, 1, "from orders where order_reference=$1 for update");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 850));
+    await orderLocker.query("commit");
+    await assert.rejects(pendingClaim, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "claim rechecks absolute session expiry after waiting on the order lock");
+  } finally {
+    await orderLocker.query("rollback").catch(() => undefined);
+    orderLocker.release();
+  }
+
+  const readExpiryBearer = randomToken();
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values((select id from customer_identities where canonical_email=$1),$2,$3,clock_timestamp()+interval '700 milliseconds',clock_timestamp()+interval '700 milliseconds',clock_timestamp()+interval '30 days')`,
+    [customerEmail, createHash("sha256").update(readExpiryBearer).digest("hex"), createHash("sha256").update(randomToken()).digest("hex")],
+  );
+  const readExpiryLocker = await pool.connect();
+  try {
+    await readExpiryLocker.query("begin");
+    await readExpiryLocker.query("select id from customer_sessions where token_hash=$1 for update", [createHash("sha256").update(readExpiryBearer).digest("hex")]);
+    const pendingRead = customerAuth.listCustomerOrders(readExpiryBearer, undefined, "20", customerRequest);
+    await waitForLockWaiters(pool, 1, "from customer_sessions s join customer_identities i");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 850));
+    await readExpiryLocker.query("commit");
+    await assert.rejects(pendingRead, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "customer order reads reject a session that expires while waiting for its authorization lock");
+  } finally {
+    await readExpiryLocker.query("rollback").catch(() => undefined);
+    readExpiryLocker.release();
+  }
+
+  const revokedReadBearer = randomToken();
+  const revokedReadHash = createHash("sha256").update(revokedReadBearer).digest("hex");
+  await pool.query(
+    `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+     values((select id from customer_identities where canonical_email=$1),$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+    [customerEmail, revokedReadHash, createHash("sha256").update(randomToken()).digest("hex")],
+  );
+  const revocationLocker = await pool.connect();
+  try {
+    await revocationLocker.query("begin");
+    await revocationLocker.query("update customer_sessions set revoked_at=clock_timestamp() where token_hash=$1", [revokedReadHash]);
+    const pendingRead = customerAuth.getCustomerOrder(checkoutOrder.reference, revokedReadBearer, customerRequest);
+    await waitForLockWaiters(pool, 1, "from customer_sessions s join customer_identities i");
+    await revocationLocker.query("commit");
+    await assert.rejects(pendingRead, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "a revocation committed before the read authorization boundary denies the read");
+  } finally {
+    await revocationLocker.query("rollback").catch(() => undefined);
+    revocationLocker.release();
+  }
+
+  const proofExpiryOrder = await createAccessOrder(customerEmail, "claim-proof-expiry-wait");
+  const proofExpiry = await addGuestProof(proofExpiryOrder.id);
+  const proofLocker = await pool.connect();
+  try {
+    const tokenExpires = new Date(Date.now() + 700);
+    const tokenIssued = new Date(tokenExpires.getTime() - 90 * 24 * 60 * 60 * 1000);
+    await proofLocker.query("begin");
+    await proofLocker.query("update guest_order_tokens set issued_at=$2,expires_at=$3 where id=$1", [proofExpiry.id, tokenIssued, tokenExpires]);
+    const pendingClaim = customerAuth.claimOrder(proofExpiryOrder.reference, verifiedSession.sessionBearer, verifiedSession.csrfToken, proofExpiry.raw, customerRequest);
+    await waitForLockWaiters(pool, 1, "from guest_order_tokens where order_id=$1 and token_hash=$2");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 850));
+    await proofLocker.query("commit");
+    await assert.rejects(pendingClaim, (error: unknown) => error instanceof CustomerAuthSessionError,
+      "claim rechecks receipt expiry after waiting on its token lock");
+  } finally {
+    await proofLocker.query("rollback").catch(() => undefined);
+    proofLocker.release();
+  }
+
+  await pool.query("drop trigger if exists auray_test_reject_access_grant_audit on audit_events");
+  await pool.query("drop function if exists auray_test_reject_access_grant_audit()");
+  await pool.query(`create function auray_test_reject_access_grant_audit() returns trigger language plpgsql as $$
+    begin if new.action='customer_order_access.granted' then raise exception 'injected grant audit failure'; end if; return new; end $$`);
+  await pool.query("create trigger auray_test_reject_access_grant_audit before insert on audit_events for each row execute function auray_test_reject_access_grant_audit()");
+  const rollbackReference = `A-${randomUUID()}`;
+  const rollbackCheckoutKey = `cod499:rollback:${randomUUID()}`;
+  const rollbackClient = await pool.connect();
+  try {
+    await rollbackClient.query("begin");
+    const rollbackCheckout = (await rollbackClient.query<{ id: string }>(
+      "insert into checkout_attempts(idempotency_key,status,policy_version_id,product_total_kobo) values($1,'ordered',$2,2500) returning id",
+      [rollbackCheckoutKey, accessPolicy],
+    )).rows[0]!.id;
+    const rollbackOrder = (await rollbackClient.query<{ id: string }>(
+      `insert into orders(checkout_attempt_id,order_reference,customer_name,customer_email,customer_phone,delivery_address,
+          product_total_kobo,accepted_policy_version_id,accepted_policy_content,policy_accepted_at)
+       values($1,$2,'Rollback buyer',$3,'+2348000000000','{}'::jsonb,2500,$4,'COD-499 access test policy',clock_timestamp()) returning id`,
+      [rollbackCheckout, rollbackReference, customerEmail, accessPolicy],
+    )).rows[0]!.id;
+    await assert.rejects(customerAuth.grantVerifiedCheckout(rollbackClient, verifiedSession.sessionBearer, rollbackOrder, customerEmail, {
+      headers: { "x-customer-bff-key-id": "current", "x-customer-bff-key": customerKeys.bff },
+    }), /injected grant audit failure/);
+    await rollbackClient.query("rollback");
+  } finally {
+    await rollbackClient.query("rollback").catch(() => undefined);
+    rollbackClient.release();
+    await pool.query("drop trigger if exists auray_test_reject_access_grant_audit on audit_events");
+    await pool.query("drop function if exists auray_test_reject_access_grant_audit()");
+  }
+  assert.equal(Number((await pool.query("select count(*)::int as count from orders where order_reference=$1", [rollbackReference])).rows[0]!.count), 0,
+    "checkout order insertion rolls back if the verified-access audit insert fails");
+  await pool.query("update customer_order_access set revoked_at=clock_timestamp() where order_id=$1 and revoked_at is null", [claimedOrder.id]);
+  const accessGrantId = (await pool.query<{ id: string }>("select id from customer_order_access where order_id=$1", [claimedOrder.id])).rows[0]!.id;
+  await assert.rejects(pool.query(
+    "update customer_order_access set id=$2,revoked_at=clock_timestamp() where id=$1",
+    [accessGrantId, randomUUID()],
+  ), (error: unknown) => (error as { code?: string })?.code === "P0001",
+  "grant primary keys remain immutable even when an update also revokes the grant");
+  await assert.rejects(pool.query("update customer_order_access set revoked_at=null where id=$1", [accessGrantId]),
+    (error: unknown) => (error as { code?: string })?.code === "P0001",
+    "grant revocation cannot be reversed");
+  await assert.rejects(pool.query("delete from customer_order_access where id=$1", [accessGrantId]),
+    (error: unknown) => (error as { code?: string })?.code === "P0001",
+    "revoked grant rows remain retained");
+  await assert.rejects(pool.query(
+    `insert into customer_order_access(identity_id,order_id,grant_source,source_guest_token_id)
+     values((select id from customer_identities where canonical_email=$1),$2,'guest_claim',$3)`,
+    [customerEmail, inaccessibleOrder.id, claimedProof.id],
+  ), (error: unknown) => (error as { code?: string; constraint?: string })?.code === "23503"
+    && (error as { constraint?: string }).constraint === "customer_order_access_source_guest_token_order_fk",
+  "PostgreSQL rejects guest-token provenance from a different order");
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_type='customer_order_access' and entity_id=$1 and action='customer_order_access.revoked'", [accessGrantId])).rows[0]!.count), 1,
+    "one-way revocation retains its audit event");
+  await assert.rejects(customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest),
+    (error: unknown) => error instanceof CustomerAuthSessionError,
+    "revoked access grants no longer authorize customer reads");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_order_access where order_id=$1 and revoked_at is not null", [claimedOrder.id])).rows[0]!.count), 1);
+
   assert.equal((await customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest)).authenticated, true);
   await customerAuth.logout(verifiedSession.sessionBearer, verifiedSession.csrfToken, customerRequest);
   await assert.rejects(customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest));
@@ -676,7 +1149,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null");
   await pool.query(`insert into customer_auth_challenges(id,canonical_email,flow_id_hash,code_mac,mac_key_id,delivery_ciphertext,delivery_key_id,created_at,expires_at,resend_after,metadata_delete_after)
     select gen_random_uuid(),'cleanup-'||n||'@example.test',md5('flow-'||n)||md5('flow-right-'||n),md5('mac-'||n)||md5('mac-right-'||n),
-      'current',repeat('A',48),'current',clock_timestamp()-interval '10 minutes',clock_timestamp()-(n*interval '1 second'),
+      'current',repeat('A',48),'current',clock_timestamp()-interval '10 minutes',
+      case when n=1 then clock_timestamp()+interval '5 minutes' else clock_timestamp()-(n*interval '1 second') end,
       clock_timestamp()-interval '9 minutes',clock_timestamp()+interval '30 days'
     from generate_series(1,501) n`);
   await pool.query("update customer_auth_challenges set created_at=clock_timestamp()-interval '31 days',expires_at=clock_timestamp()-interval '6 minutes',metadata_delete_after=clock_timestamp()-interval '31 days' where canonical_email not like 'cleanup-%'");
@@ -694,7 +1168,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
        (select count(*)::text from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days' and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id)) as outbox,
        (select count(*)::text from customer_auth_challenges where metadata_delete_after <= statement_timestamp()) as challenges,
        (select count(*)::text from customer_sessions where metadata_delete_after <= statement_timestamp()) as sessions,
-       (select count(*)::text from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id and s.metadata_delete_after > statement_timestamp())) as identities,
+       (select count(*)::text from customer_identities i
+          where not exists(select 1 from customer_sessions s where s.identity_id=i.id and s.metadata_delete_after > statement_timestamp())
+            and not exists(select 1 from customer_order_access g where g.identity_id=i.id)) as identities,
        (select count(*)::text from customer_auth_rate_limits where window_started_at < statement_timestamp()-interval '48 hours') as rates`);
   customerEnv.CUSTOMER_AUTH_ENABLED = "false";
   const cleanupCounts = await customerAuth.cleanupExpiredMetadata();
@@ -715,8 +1191,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(cleanupCounts.identitiesDeleted, Number(expectedCleanup.rows[0]!.identities));
   assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities where canonical_email=$1", [noOrderIdentityEmail])).rows[0]!.count), 0,
     "an identity with no associated permitted orders is removed once no retained session references it");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities i where i.canonical_email=any($1::text[]) and exists(select 1 from customer_order_access g where g.identity_id=i.id)", [[customerEmail, formerIdentityEmail]])).rows[0]!.count), 2,
+    "identities referenced by verified-checkout or guest-claim grant history are retained by auth cleanup");
   assert.equal(cleanupCounts.rateBucketsDeleted, Math.min(1000, Number(expectedCleanup.rows[0]!.rates)));
   assert.ok(cleanupCounts.retentionLagSeconds > 0, "remaining eligible rows beyond the deletion batch report positive retention lag");
+  await pool.query("update customer_auth_challenges set expires_at=clock_timestamp()-interval '1 second' where canonical_email='cleanup-1@example.test'");
   const finalCleanup = await customerAuth.cleanupExpiredMetadata();
   assert.equal(finalCleanup.ciphertextsErased, 1, "the next bounded pass immediately erases recently expired ciphertext");
   assert.equal(finalCleanup.rateBucketsDeleted, Math.max(0, Number(expectedCleanup.rows[0]!.rates) - cleanupCounts.rateBucketsDeleted),
@@ -924,10 +1403,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const mcpAuthorizationBasisMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0035_aberrant_zombie.sql", import.meta.url))).digest("hex");
   const customerAuthMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0036_customer_auth.sql", import.meta.url))).digest("hex");
   const customerAuthCleanupMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0037_customer_auth_cleanup.sql", import.meta.url))).digest("hex");
+  const customerOrderAccessMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url))).digest("hex");
+  const customerClaimRateLimitMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0039_customer_claim_rate_limit_scope.sql", import.meta.url))).digest("hex");
+  const customerOrderAccessMigration = await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url), "utf8");
+  assert.ok(customerOrderAccessMigration.indexOf('ALTER TABLE "customer_auth_rate_limits"') < customerOrderAccessMigration.indexOf('CREATE TABLE "customer_order_access"'),
+    "the one-transaction Drizzle migration acquires the OTP rate-limit lock before customer identity/FK locks");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
-    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
+    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
     // Rewind the following MCP migrations too, so Drizzle can replay 0029 onward
@@ -942,6 +1426,27 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     businessSettingsMigrationClient.release();
   }
   await migrate(db, { migrationsFolder });
+  await migrate(db, { migrationsFolder });
+  const orderAccessDefinition = await pool.query<{ checkNames: string[]; foreignKeys: string[]; indexNames: string[]; timestampDefault: string | null; triggerCount: number }>(
+    `select
+       (select to_json(array_agg(conname order by conname)) from pg_constraint where conrelid='customer_order_access'::regclass and contype='c') as "checkNames",
+       (select to_json(array_agg(conname order by conname)) from pg_constraint where conrelid='customer_order_access'::regclass and contype='f') as "foreignKeys",
+       (select to_json(array_agg(indexname order by indexname)) from pg_indexes where tablename='customer_order_access') as "indexNames",
+       (select column_default from information_schema.columns where table_name='customer_order_access' and column_name='granted_at') as "timestampDefault",
+       (select count(*)::int from pg_trigger where tgrelid='customer_order_access'::regclass and not tgisinternal) as "triggerCount"`);
+  assert.match(orderAccessDefinition.rows[0]!.checkNames.join(" "), /source_provenance/);
+  assert.equal(orderAccessDefinition.rows[0]!.foreignKeys.length, 3, "identity, order and token provenance use restrictive foreign keys");
+  assert.match(orderAccessDefinition.rows[0]!.indexNames.join(" "), /active_order_uq/);
+  assert.match(orderAccessDefinition.rows[0]!.timestampDefault ?? "", /clock_timestamp\(\)/);
+  assert.equal(orderAccessDefinition.rows[0]!.triggerCount, 1, "grant rows permit only audited one-way revocation and cannot be deleted");
+  const claimScopeConstraint = await pool.query<{ definition: string }>(
+    "select pg_get_constraintdef(oid) as definition from pg_constraint where conrelid='customer_auth_rate_limits'::regclass and conname='customer_auth_rate_limits_scope_check'");
+  assert.match(claimScopeConstraint.rows[0]!.definition, /claim_ip_15m/);
+  const accessLedger = await pool.query<{ count: string }>(
+    "select count(*)::text as count from drizzle.__drizzle_migrations where hash=any($1::text[])",
+    [[customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]],
+  );
+  assert.equal(Number(accessLedger.rows[0]?.count), 2, "fresh/upgrade migration and rerun leave both customer migrations committed exactly once");
   assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 1,
     "forward migrations preserve pre-existing owner settings");
   assert.equal(Number((await pool.query("select low_stock_threshold from store_settings where id=1")).rows[0]!.low_stock_threshold), 5,
@@ -1002,7 +1507,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
-        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
+        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
@@ -2325,7 +2830,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 47, "expected all commerce, customer, customer-auth, admin-auth, media-recovery, MCP foundation and action tables in public schema");
+  assert.equal(Number(tables[0]?.count), 48, "expected all commerce, customer-order-access, customer-auth, admin-auth, media-recovery, MCP foundation and action tables in public schema");
   assert.ok((await pool.query("select to_regclass('public.customer_identities') as identity_table,to_regclass('public.customer_auth_challenges') as challenge_table,to_regclass('public.customer_sessions') as session_table,to_regclass('public.customer_auth_rate_limits') as limits_table")).rows[0]?.identity_table,
     "customer auth has separate identity, challenge, session and shared rate-limit tables");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
@@ -4969,7 +5474,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const auth = {
         authorize: async () => ({ actorAdminId: adminId, verificationId: randomUUID() }),
       };
-      const commerce = new CommerceService(database, inventory, policyService, auth);
+      const commerce = new CommerceService(database, inventory, policyService, auth, customerAuth);
       await t.test("checkout rate limits share hashed client counters in PostgreSQL", async () => {
         const address = "203.0.113.195";
         for (let count = 1; count <= 10; count += 1) {
@@ -4989,13 +5494,61 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         name: "Guest Checkout Test",
         email: `guest-${randomUUID()}@example.invalid`,
         phone: "+2348000000000",
-        deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
+        deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "NG-LA", country: "NG" },
       };
       const items = [
         { variantId: fixture.variantIds[0]!, quantity: 1 },
         { variantId: fixture.variantIds[1]!, quantity: 2 },
       ];
       const payload = { items, customer, acceptedPolicyVersionId: currentPolicy.versionId, policyAccepted: true };
+
+      const checkoutBearer = randomToken();
+      const checkoutCsrf = randomToken();
+      const checkoutIdentity = (await pool.query<{ id: string }>(
+        "insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp()) returning id", [customer.email],
+      )).rows[0]!.id;
+      await pool.query(
+        `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
+         values($1,$2,$3,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days')`,
+        [checkoutIdentity, createHash("sha256").update(checkoutBearer).digest("hex"), createHash("sha256").update(checkoutCsrf).digest("hex")],
+      );
+      const checkoutTransport = { headers: { origin: "http://localhost:3000", "x-customer-bff-key-id": "current", "x-customer-bff-key": customerKeys.bff } };
+      const rollbackStockBefore = (await pool.query<{ variant_id: string; reserved: number; on_hand: number }>(
+        "select variant_id,reserved,on_hand from variant_stock where variant_id=any($1::uuid[]) order by variant_id", [items.map((line) => line.variantId)],
+      )).rows;
+      for (const failure of ["grant-insert", "grant-audit"] as const) {
+        const suffix = `${failure}-${randomUUID()}`;
+        const key = `cod499:${suffix}`;
+        const triggerName = `auray_test_reject_cod499_${failure.replaceAll("-", "_")}`;
+        const functionName = `${triggerName}_fn`;
+        if (failure === "grant-insert") {
+          await pool.query(`create function ${functionName}() returns trigger language plpgsql as $$
+            begin if new.grant_source='verified_checkout' then raise exception 'injected checkout grant persistence failure'; end if; return new; end $$`);
+          await pool.query(`create trigger ${triggerName} before insert on customer_order_access for each row execute function ${functionName}()`);
+        } else {
+          await pool.query(`create function ${functionName}() returns trigger language plpgsql as $$
+            begin if new.action='customer_order_access.granted' then raise exception 'injected checkout grant audit failure'; end if; return new; end $$`);
+          await pool.query(`create trigger ${triggerName} before insert on audit_events for each row execute function ${functionName}()`);
+        }
+        try {
+          const injectedFailure = `injected checkout ${failure === "grant-insert" ? "grant persistence" : "grant audit"} failure`;
+          await assert.rejects(commerce.checkout(key, payload, checkoutBearer, checkoutTransport), (error: unknown) => {
+            const cause = (error as { cause?: { message?: string } })?.cause;
+            return typeof cause?.message === "string" && cause.message.includes(injectedFailure);
+          });
+        } finally {
+          if (failure === "grant-insert") await pool.query(`drop trigger ${triggerName} on customer_order_access`);
+          else await pool.query(`drop trigger ${triggerName} on audit_events`);
+          await pool.query(`drop function ${functionName}()`);
+        }
+        assert.equal(Number((await pool.query("select count(*)::int as count from checkout_attempts where idempotency_key=$1", [key])).rows[0]!.count), 0,
+          `${failure} failure rolls back the checkout attempt`);
+        assert.equal(Number((await pool.query("select count(*)::int as count from orders o join checkout_attempts c on c.id=o.checkout_attempt_id where c.idempotency_key=$1", [key])).rows[0]!.count), 0,
+          `${failure} failure rolls back the order and dependent records`);
+        assert.deepEqual((await pool.query<{ variant_id: string; reserved: number; on_hand: number }>(
+          "select variant_id,reserved,on_hand from variant_stock where variant_id=any($1::uuid[]) order by variant_id", [items.map((line) => line.variantId)],
+        )).rows, rollbackStockBefore, `${failure} failure leaves checkout stock unchanged`);
+      }
 
       const preview = await commerce.preview(items);
       assert.deepEqual((preview as { productTotal: unknown }).productTotal, { amountKobo: 7500, currency: "NGN" });
@@ -5044,7 +5597,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "unavailable variants and products roll back their idempotency claims");
 
       const idempotencyKey = `guest-success-${randomUUID()}`;
-      const contactPayload = { ...payload, customer: { ...customer, whatsapp: "00 234 (803) 123-4567", orderNote: "  Please call first  " } };
+      const contactPayload = { ...payload, customer: { ...customer, deliveryAddress: { ...customer.deliveryAddress, state: "NG-LA" }, whatsapp: "00 234 (803) 123-4567", orderNote: "  Please call first  " } };
       const created = await commerce.checkout(idempotencyKey, contactPayload);
       assert.equal(created.replay, false);
       if (created.replay) assert.fail("first successful checkout must return its token once");
@@ -5058,10 +5611,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.match(rawPaymentToken, /^[A-Za-z0-9_-]{43}$/);
 
       const persisted = (await pool.query<{
-        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date; whatsapp: string | null; orderNote: string | null;
+        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date; whatsapp: string | null; orderNote: string | null; deliveryAddress: { state: string; country: string };
       }>(`select o.id,o.checkout_attempt_id as "checkoutAttemptId",o.product_total_kobo::text as total,
                  o.accepted_policy_content as "acceptedPolicyContent",o.policy_accepted_at as "acceptedPolicyAt",
-                 o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote"
+                 o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote",o.delivery_address as "deliveryAddress"
           from orders o where o.order_reference=$1`, [orderReference])).rows[0]!;
       assert.equal(persisted.total, "7500");
       const checkoutCustomer = (await pool.query<{ id:string; customerId:string; sourceOrderId:string }>(
@@ -5072,6 +5625,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
       assert.ok(persisted.acceptedPolicyAt instanceof Date);
       assert.equal(persisted.whatsapp, "+2348031234567", "checkout normalizes WhatsApp into E.164 inside the transaction");
+      assert.equal(persisted.deliveryAddress.state, "Lagos", "checkout snapshots store canonical subdivision names");
+      assert.equal(persisted.deliveryAddress.country, "NG", "checkout snapshots preserve country codes");
       await pool.query("update orders set customer_whatsapp=$2 where id=$1", [persisted.id, "+6903101"]);
       assert.equal((await pool.query("select customer_whatsapp from orders where id=$1", [persisted.id])).rows[0]?.customer_whatsapp, "+6903101",
         "the migrated PostgreSQL constraint permits the shared parser's valid seven-digit E.164 result");

@@ -79,6 +79,7 @@ jobs:
           ADMIN_BFF_KEYS: '{"current":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'
           ADMIN_AUTH_ENCRYPTION_KEYS: '{"current":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'
           ADMIN_TRUSTED_PROXY_HMAC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          CHECKOUT_CLIENT_IP_HMAC_KEYS: '{"current":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'
         run: |
           docker compose --env-file infra/.env.example -f infra/compose.production.yml config --format json \
             | node infra/admin-proxy/verify-compose.mjs

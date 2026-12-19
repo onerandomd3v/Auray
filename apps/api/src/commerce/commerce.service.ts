@@ -11,10 +11,13 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { sql, type SQL } from "drizzle-orm";
 import { normalizePhoneNumber } from "@auray/phone-number";
+import { isAssignedCountryCode } from "@auray/geography/countries";
+import { hasSubdivisions, normalizeSubdivisionName } from "@auray/geography/subdivisions";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
 import { createCustomerForOrder, lockAndMatchCustomer } from "../customers/customer-identity.js";
+import { CustomerAuthService, type CustomerAuthRequest } from "../customer-auth/customer-auth.service.js";
 
 const MAX_CART_LINES = 50;
 const MONEY_MAX = BigInt(Number.MAX_SAFE_INTEGER);
@@ -108,6 +111,7 @@ export class CommerceService {
     @Inject(InventoryReservationService) private readonly inventory: InventoryReservationService,
     @Inject(PolicyService) private readonly policies: PolicyService,
     @Inject(DENY_ORDER_OPERATOR_AUTHORIZER) private readonly operatorAuthorizer: OrderOperatorAuthorizer,
+    @Inject(CustomerAuthService) private readonly customerAuth: CustomerAuthService,
   ) {}
 
   /** Cross-process fixed-window abuse limit; identity is hashed and rows expire after two minutes. */
@@ -182,7 +186,7 @@ export class CommerceService {
   }
 
   /** Create one unpaid order, snapshots, and a one-time guest token atomically. */
-  async checkout(idempotencyKey: string, input: CheckoutInput): Promise<
+  async checkout(idempotencyKey: string, input: CheckoutInput, customerSessionToken?: string, customerTransport?: CustomerAuthRequest): Promise<
     | { replay: true; orderReference: string }
     | { replay: false; data: Record<string, unknown> }
   > {
@@ -301,6 +305,18 @@ export class CommerceService {
         productTotalKobo: total.toString(),
       });
       await this.writeAudit(tx, null, "guest_order_token.issued", "order", order.id, { tokenRecordId: tokenRow.id });
+
+      // The customer association is the final checkout operation. Session validity is checked
+      // immediately before grant persistence and its locks remain held through transaction commit.
+      if (customerTransport) {
+        await this.customerAuth.grantVerifiedCheckout(
+          { query: async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) => ({ rows: await this.query<T>(tx, text, values) }) },
+          customerSessionToken,
+          order.id,
+          input.customer.email,
+          customerTransport,
+        );
+      }
 
       return {
         replay: false as const,
@@ -582,7 +598,7 @@ function validateGuest(customer: GuestDetailsInput | undefined): void {
     (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.includes("\u0000") || Array.from(customer.orderNote).length > 500))) throw new BadRequestException();
   if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
   if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion)!;
-  normalizeAddress(customer.deliveryAddress);
+  customer.deliveryAddress = normalizeAddress(customer.deliveryAddress);
 }
 
 export function normalizeWhatsappE164(value: string, explicitRegion?: string): string | null {
@@ -593,15 +609,16 @@ export function normalizeWhatsappE164(value: string, explicitRegion?: string): s
 function normalizeAddress(input: DeliveryAddressInput | undefined): DeliveryAddressInput {
   if (!input || typeof input !== "object" || Array.isArray(input) ||
     Object.keys(input).some((key) => !["line1", "line2", "city", "state", "postalCode", "country"].includes(key)) ||
-    !validText(input.line1, 1, 240) || !validText(input.city, 1, 120) || !validText(input.state, 1, 120) ||
+    !validText(input.line1, 1, 240) || !validText(input.city, 1, 120) ||
     typeof input.country !== "string" || !/^[A-Z]{2}$/.test(input.country) ||
+    !(validText(input.state, 1, 120) || input.state === "" && isAssignedCountryCode(input.country) && !hasSubdivisions(input.country)) ||
     (input.line2 !== undefined && input.line2 !== null && !validText(input.line2, 0, 240)) ||
     (input.postalCode !== undefined && input.postalCode !== null && !validText(input.postalCode, 0, 24))) throw new BadRequestException();
   return {
     line1: input.line1,
     ...(input.line2 !== undefined ? { line2: input.line2 } : {}),
     city: input.city,
-    state: input.state,
+    state: normalizeSubdivisionName(input.country, input.state) ?? input.state,
     ...(input.postalCode !== undefined ? { postalCode: input.postalCode } : {}),
     country: input.country,
   };

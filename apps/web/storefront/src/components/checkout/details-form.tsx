@@ -2,14 +2,12 @@
 
 import { useRef, type FormEvent } from "react";
 import { getPhoneRegions } from "@auray/phone-number";
-import { deliveryCountries } from "../../lib/checkout/countries";
 import { DETAILS_LIMITS, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
 import { Alert } from "../ui/alert";
 import { ArrowDisc, Button } from "../ui/button";
 import { SelectField, TextField } from "../ui/field";
+import { CountrySelector, SubdivisionSelector } from "./geographic-selectors";
 
-const NIGERIAN_STATES =
-  "Abia,Adamawa,Akwa Ibom,Anambra,Bauchi,Bayelsa,Benue,Borno,Cross River,Delta,Ebonyi,Edo,Ekiti,Enugu,Federal Capital Territory,Gombe,Imo,Jigawa,Kaduna,Kano,Katsina,Kebbi,Kogi,Kwara,Lagos,Nasarawa,Niger,Ogun,Ondo,Osun,Oyo,Plateau,Rivers,Sokoto,Taraba,Yobe,Zamfara".split(",");
 const PHONE_REGIONS = getPhoneRegions()
   .map(({ country, callingCode }) => ({
     country,
@@ -40,6 +38,7 @@ type Props = {
   onChange: (field: DetailsField, value: string) => void;
   onSameWhatsappChange: (same: boolean) => void;
   onPhoneRegionChange: (region: string) => void;
+  onSubdivisionRequirementChange?: (required: boolean) => void;
   /** Returns false when the details are invalid; focus then moves to the error summary. */
   onSubmit: () => boolean;
 };
@@ -48,7 +47,7 @@ type Props = {
  * Contact and delivery details. Labels are always visible, autocomplete hints let browsers fill the form,
  * and a linked error summary appears above the form after a failed submit.
  */
-export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSameWhatsappChange, onPhoneRegionChange, onSubmit }: Props) {
+export function DetailsForm({ draft, errors, showSummary, disabled, onChange, onSameWhatsappChange, onPhoneRegionChange, onSubdivisionRequirementChange, onSubmit }: Props) {
   const errorFields = (Object.keys(errors) as Array<DetailsField | "policy">).filter((f): f is DetailsField => f !== "policy" && Boolean(errors[f]?.trim()));
   const visibleErrorFields = [...new Set(errorFields.map((f) => f === "whatsapp" && draft.sameWhatsappAsPhone ? "phone" : f))];
   const orderNoteLength = Array.from(draft.orderNote).length;
@@ -129,22 +128,13 @@ export function DetailsForm({ draft, errors, showSummary, disabled, onChange, on
         <TextField {...field("line2", { autoComplete: "address-line2", optional: true })} />
         <div className="grid gap-6 sm:grid-cols-2">
           <TextField {...field("city", { autoComplete: "address-level2", required: true })} />
-          <TextField {...field("state", { autoComplete: "address-level1", required: true, list: draft.country === "NG" ? "ng-states" : undefined })} />
+          <SubdivisionSelector country={draft.country} value={draft.state} disabled={disabled} error={errors.state} onChange={(value) => onChange("state", value)} onRequiredChange={onSubdivisionRequirementChange} />
         </div>
-        <datalist id="ng-states">
-          {NIGERIAN_STATES.map((s) => (
-            <option key={s} value={s} />
-          ))}
-        </datalist>
         <div className="grid gap-6 sm:grid-cols-2">
           <TextField {...field("postalCode", { autoComplete: "postal-code", optional: true })} />
-          <SelectField {...field("country", { autoComplete: "country", required: true, maxLength: undefined })}>
-            {deliveryCountries().map((c) => (
-              <option key={c.code} value={c.code}>
-                {c.name}
-              </option>
-            ))}
-          </SelectField>
+          <CountrySelector code={draft.country} disabled={disabled} error={errors.country} onChange={(code) => {
+            if (code !== draft.country) { onChange("country", code); onChange("state", ""); }
+          }} />
         </div>
       </fieldset>
 

@@ -1,3 +1,5 @@
+import { financialFactsSql } from "../reporting/financial-facts.js";
+
 /** Shared order-level payment projection for owner order and customer history APIs. */
 export const adminOrderPaymentStateSql = `
 select pa.order_id,
@@ -17,3 +19,17 @@ select pa.order_id,
     else 'failed'
   end as status
 from payment_attempts pa group by pa.order_id`;
+
+/** Customer-safe payment projection based on canonical reconciled capture facts. */
+export const customerOrderPaymentStateSql = `
+select case
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='disputed') then 'disputed'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='underpaid') then 'underpaid'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='on_hold') then 'on_hold'
+    when exists(select 1 from (${financialFactsSql}) fact where fact."orderId"=o.id and fact."factType"='capture') then 'paid'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='succeeded') then 'on_hold'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status in ('pending','created')) then 'pending'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='cancelled') then 'cancelled'
+    when exists(select 1 from payment_attempts pa where pa.order_id=o.id and pa.status='failed') then 'failed'
+    else 'pending'
+  end as status`;

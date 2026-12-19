@@ -1,4 +1,6 @@
 {
+	http_port {$AURAY_CADDY_HTTP_PORT:80}
+	https_port {$AURAY_CADDY_HTTPS_PORT:443}
 	servers {
 		trusted_proxies static {$CADDY_TRUSTED_PROXY_CIDRS}
 		client_ip_headers CF-Connecting-IP
@@ -11,7 +13,9 @@ https://{$STOREFRONT_HOST} {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 	}
-	reverse_proxy storefront:3000
+	reverse_proxy storefront:3000 {
+		header_up CF-Connecting-IP {client_ip}
+	}
 }
 
 https://{$ADMIN_HOST} {

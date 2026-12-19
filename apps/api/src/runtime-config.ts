@@ -1,4 +1,5 @@
 import { parseTotpEncryptionKeyring } from "./admin-auth/totp-keyring.js";
+import { parseCheckoutClientIpKeyRing } from "@auray/checkout-client-ip";
 
 export interface RuntimeConfig {
   port: number;
@@ -175,6 +176,8 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
       throw new Error(
         "ADMIN_AUTH_ORIGIN must be the exact HTTPS admin origin.",
       );
+    if (!parseCheckoutClientIpKeyRing(env.CHECKOUT_CLIENT_IP_HMAC_KEYS, env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID))
+      throw new Error("CHECKOUT_CLIENT_IP_HMAC_KEYS and CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID must identify one current and at most one previous 32-byte base64url key.");
   }
   if (databaseUrl) {
     let parsed: URL;
@@ -198,8 +201,18 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
     throw new Error("MCP_ENABLED must be exactly true or false.");
   if (env.CUSTOMER_AUTH_ENABLED !== undefined && env.CUSTOMER_AUTH_ENABLED !== "true" && env.CUSTOMER_AUTH_ENABLED !== "false")
     throw new Error("CUSTOMER_AUTH_ENABLED must be exactly true or false.");
+  if (env.CUSTOMER_ORDER_ACCESS_ENABLED !== undefined && env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true" && env.CUSTOMER_ORDER_ACCESS_ENABLED !== "false")
+    throw new Error("CUSTOMER_ORDER_ACCESS_ENABLED must be exactly true or false.");
   if (env.CUSTOMER_AUTH_ENABLED === "true" && !validCustomerAuthConfiguration(env))
     throw new Error("Customer authentication requires valid separate BFF, OTP, delivery-encryption, rate-limit and client-IP keys plus an exact storefront origin.");
+  if (env.CUSTOMER_ORDER_ACCESS_ENABLED === "true") {
+    const cursorKey = env.CUSTOMER_ORDER_CURSOR_HMAC_KEY;
+    const decodedCursorKey = cursorKey && /^[A-Za-z0-9_-]{43}$/.test(cursorKey) ? Buffer.from(cursorKey, "base64url") : undefined;
+    const customerSecrets = [env.CUSTOMER_OTP_HMAC_KEYS, env.CUSTOMER_DELIVERY_ENCRYPTION_KEYS, env.CUSTOMER_RATE_LIMIT_HMAC_KEYS, env.CUSTOMER_AUTH_BFF_KEYS]
+      .flatMap((ring) => { try { return Object.values(JSON.parse(ring ?? "{}") as Record<string, unknown>); } catch { return []; } });
+    if (env.CUSTOMER_AUTH_ENABLED !== "true" || !decodedCursorKey || decodedCursorKey.length !== 32 || decodedCursorKey.toString("base64url") !== cursorKey || customerSecrets.includes(cursorKey) || env.CUSTOMER_CLIENT_IP_HMAC_KEY === cursorKey)
+      throw new Error("Customer order access requires enabled customer authentication and a separate 32-byte cursor key.");
+  }
   const mcpRoutes = loadMcpRouteConfiguration(env);
   const mcpEnabled = mcpRoutes !== null;
   if (mcpRoutes) {

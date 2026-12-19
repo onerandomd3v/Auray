@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@auray/brand": "workspace:*",
+    "@auray/geography": "workspace:*",
+    "@auray/checkout-client-ip": "workspace:*",
     "@auray/phone-number": "workspace:*",
     "next": "16.4.5",
     "react": "19.2.0",

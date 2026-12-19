@@ -20,6 +20,7 @@ const sessionCsrf = token();
 const realCaddyRuntime = process.env.AURAY_TEST_REAL_CADDY === "true";
 const publicOrigin = realCaddyRuntime ? "https://admin.example.invalid" : "https://admin.example.test";
 const expectedClientAddress = realCaddyRuntime ? "203.0.113.4" : "127.0.0.3";
+let caddyHttpsPort = 443;
 
 type ProxyFactory = (options: {
   signingKey: Buffer;
@@ -42,6 +43,13 @@ function listenAt(server: Server, host: string, port: number): Promise<number> {
   });
 }
 
+async function unusedPort(host: string): Promise<number> {
+  const server = createServer();
+  const port = await listen(server, host);
+  await closeServerBounded(server);
+  return port;
+}
+
 async function bodyText(request: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -62,11 +70,11 @@ function requestThrough(host: string, port: number, path: string, headers: Recor
   });
 }
 
-function requestThroughCaddy(path: string, headers: Record<string, string>, body: string) {
+function requestThroughCaddy(port: number, path: string, headers: Record<string, string>, body: string) {
   return new Promise<{ status: number; headers: import("node:http").IncomingHttpHeaders; body: string }>((resolve, reject) => {
     const outbound = httpsRequest({
       host: "127.0.0.1",
-      port: 443,
+      port,
       path,
       method: "POST",
       headers,
@@ -85,14 +93,14 @@ function requestThroughCaddy(path: string, headers: Record<string, string>, body
   });
 }
 
-async function waitForCaddy(child: ChildProcess, recentLogs: () => string): Promise<void> {
+async function waitForCaddy(child: ChildProcess, port: number, recentLogs: () => string): Promise<void> {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     if (child.exitCode !== null) throw new Error(`Caddy exited before readiness (${child.exitCode}): ${recentLogs()}`);
     try {
       const response = await new Promise<number>((resolve, reject) => {
         const probe = httpsRequest({
           host: "127.0.0.1",
-          port: 443,
+          port,
           path: "/health",
           method: "GET",
           headers: { host: "admin.example.invalid" },
@@ -229,11 +237,15 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
     const certPath = process.env.CADDY_TEST_CERT_PATH;
     const keyPath = process.env.CADDY_TEST_KEY_PATH;
     if (!certPath || !keyPath) throw new Error("CADDY_TEST_CERT_PATH and CADDY_TEST_KEY_PATH are required for real Caddy integration");
+    const caddyHttpPort = await unusedPort("0.0.0.0");
+    caddyHttpsPort = await unusedPort("0.0.0.0");
     caddyProcess = spawn("docker", [
       "run", "--rm", "--name", caddyContainerName, "--network", "host", "--add-host=admin-proxy:127.0.0.1",
       "-e", "STOREFRONT_HOST=shop.example.invalid",
       "-e", "ADMIN_HOST=admin.example.invalid",
       "-e", "API_HOST=api.example.invalid",
+      "-e", `AURAY_CADDY_HTTP_PORT=${caddyHttpPort}`,
+      "-e", `AURAY_CADDY_HTTPS_PORT=${caddyHttpsPort}`,
       "-e", "CADDY_TRUSTED_PROXY_CIDRS=127.0.0.1/32 ::1/128",
       "-e", "CADDY_ORIGIN_CERT_FILE=/run/secrets/caddy-origin.crt",
       "-e", "CADDY_ORIGIN_KEY_FILE=/run/secrets/caddy-origin.key",
@@ -245,7 +257,7 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
     const appendLogs = (chunk: Buffer) => { caddyLogs = (caddyLogs + chunk.toString()).slice(-4_000); };
     caddyProcess.stdout?.on("data", appendLogs);
     caddyProcess.stderr?.on("data", appendLogs);
-    await waitForCaddy(caddyProcess, () => caddyLogs);
+    await waitForCaddy(caddyProcess, caddyHttpsPort, () => caddyLogs);
   } else {
     // Local HTTP Caddy-boundary harness for environments without Docker.
     caddy = createServer((incoming, outgoing) => {
@@ -285,7 +297,7 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
     password: "correct horse battery staple",
   });
   const login = realCaddyRuntime
-    ? await requestThroughCaddy("/api/admin/auth/login", { ...forgedHeaders, "cf-connecting-ip": expectedClientAddress }, loginBody)
+    ? await requestThroughCaddy(caddyHttpsPort, "/api/admin/auth/login", { ...forgedHeaders, "cf-connecting-ip": expectedClientAddress }, loginBody)
     : await requestThrough("127.0.0.1", caddyPort, "/api/admin/auth/login", forgedHeaders, loginBody);
   assert.equal(login.status, 200, login.body);
   assert.match(login.body, /"nextStep":"verify"/);
@@ -305,7 +317,7 @@ test("Caddy trust-boundary HTTP harness carries login and MFA through signer and
     ...(realCaddyRuntime ? { "cf-connecting-ip": expectedClientAddress } : {}),
   };
   const mfa = realCaddyRuntime
-    ? await requestThroughCaddy("/api/admin/auth/mfa/verify", mfaHeaders, JSON.stringify({ code: "123456" }))
+    ? await requestThroughCaddy(caddyHttpsPort, "/api/admin/auth/mfa/verify", mfaHeaders, JSON.stringify({ code: "123456" }))
     : await requestThrough("127.0.0.1", caddyPort, "/api/admin/auth/mfa/verify", mfaHeaders, JSON.stringify({ code: "123456" }));
   assert.equal(mfa.status, 200, mfa.body);
   assert.equal(apiCalls, 2);

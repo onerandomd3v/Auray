@@ -1,18 +1,41 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
-import { handleCustomerAuth } from "../src/server/customer-auth-bff.js";
+import { customerCheckoutApiOrigin, handleCustomerAuth, handleCustomerOrderRequest, verifiedCustomerApiOrigin } from "../src/server/customer-auth-bff.js";
 
 const key = () => randomBytes(32).toString("base64url");
 const environment = () => ({
   NODE_ENV: "test",
   CUSTOMER_AUTH_ENABLED: "true",
+  CUSTOMER_ORDER_ACCESS_ENABLED: "true",
   CUSTOMER_API_ORIGIN: "http://localhost:4000",
   CUSTOMER_PUBLIC_ORIGIN: "http://localhost:3000",
   CUSTOMER_AUTH_BFF_KEY_ID: "current",
   CUSTOMER_AUTH_BFF_KEY: key(),
   CUSTOMER_CLIENT_IP_HMAC_KEY: key(),
 }) as NodeJS.ProcessEnv;
+
+test("credentialed checkout requires both gates and the verified HTTPS customer destination", () => {
+  const env = { ...environment(), NODE_ENV: "production" } as NodeJS.ProcessEnv;
+  env.AURAY_API_URL = "http://api:4000";
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test";
+  env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "true";
+  assert.equal(verifiedCustomerApiOrigin(env), "https://customer-api.example.test");
+  assert.equal(customerCheckoutApiOrigin(env), "https://customer-api.example.test");
+  env.CUSTOMER_AUTH_ENABLED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_AUTH_ENABLED = "true";
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "true";
+  env.CUSTOMER_API_ORIGIN = "http://api:4000";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test/path";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+  env.CUSTOMER_API_ORIGIN = "https://customer-api.example.test";
+  env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "false";
+  assert.equal(customerCheckoutApiOrigin(env), undefined);
+});
 
 test("customer challenge BFF pins its route, binds one flow token and returns no browser credential", async () => {
   const env = environment();
@@ -39,6 +62,64 @@ test("customer challenge BFF pins its route, binds one flow token and returns no
   assert.match(flowCookie, /HttpOnly/);
   assert.equal(flowCookie.split(";", 1)[0]?.split("=", 2)[1], receivedFlow, "the cookie carries the same flow token forwarded to the API");
   assert.equal(JSON.stringify(challengePayload).includes("sessionBearer"), false);
+});
+
+test("customer order BFF uses fixed routes, scoped receipt proof, CSRF and private headers", async () => {
+  const env = environment();
+  const session = key();
+  const csrf = key();
+  const guest = key();
+  const reference = "AUR-ABCD1234";
+  const request = new Request(`http://localhost:3000/api/receipt/${reference}/claim`, {
+    method: "POST",
+    headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}; auray_receipt_${reference}=${guest}`, "x-csrf-token": csrf },
+  });
+  const result = await handleCustomerOrderRequest(request, "claim", reference, {
+    env,
+    fetcher: async (input, init) => {
+      assert.equal(String(input), `http://localhost:4000/v1/customer/orders/${reference}/claim`);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), `Bearer ${session}`);
+      assert.equal(headers.get("x-csrf-token"), csrf);
+      assert.equal(headers.get("x-guest-order-token"), guest);
+      assert.equal(init?.body, undefined, "guest proof is never sent in a browser-visible body");
+      return new Response(null, { status: 204 });
+    },
+  });
+  assert.equal(result.status, 204);
+  assert.equal(result.headers.get("cache-control"), "private, no-store, max-age=0");
+  assert.equal(result.headers.get("referrer-policy"), "no-referrer");
+  assert.match(result.headers.get("x-robots-tag") ?? "", /noindex/);
+});
+
+test("customer order BFF rejects a missing CSRF token and stays disabled by default", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/orders", { headers: { cookie: `__Host-customer-session=${key()}` } });
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "false";
+  assert.equal((await handleCustomerOrderRequest(request, "list", undefined, { env })).status, 503);
+  env.CUSTOMER_ORDER_ACCESS_ENABLED = "true";
+  const claim = new Request("http://localhost:3000/api/receipt/AUR-ABCD1234/claim", {
+    method: "POST", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${key()}` },
+  });
+  assert.equal((await handleCustomerOrderRequest(claim, "claim", "AUR-ABCD1234", { env, fetcher: async () => { assert.fail("missing CSRF must be rejected locally"); } })).status, 403);
+});
+
+test("customer order BFF forwards only allowed order fields", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/orders?limit=1", { headers: { cookie: `__Host-customer-session=${key()}` } });
+  const result = await handleCustomerOrderRequest(request, "list", undefined, {
+    env,
+    fetcher: async () => Response.json({ items: [{
+      reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
+      productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      customerEmail: "private@example.test", providerReference: "provider-secret", internalCustomerId: key(),
+    }], nextCursor: null, internal: "discard" }),
+  });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { items: [{
+    reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
+    productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+  }], nextCursor: null });
 });
 
 test("verification keeps bearer and CSRF material in host-only cookies and logout checks CSRF", async () => {
@@ -208,4 +289,21 @@ test("customer auth BFF preserves a bounded API Retry-After header", async () =>
   });
   assert.equal(result.status, 429);
   assert.equal(result.headers.get("retry-after"), "900");
+});
+
+test("customer order claim BFF propagates API rate limiting and Retry-After", async () => {
+  const env = environment();
+  const session = key();
+  const csrf = key();
+  const guest = key();
+  const request = new Request("http://localhost:3000/api/receipt/AUR-ABCD1234/claim", {
+    method: "POST",
+    headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}; auray_receipt_AUR-ABCD1234=${guest}`, "x-csrf-token": csrf },
+  });
+  const result = await handleCustomerOrderRequest(request, "claim", "AUR-ABCD1234", {
+    env,
+    fetcher: async () => Response.json({ code: "RATE_LIMITED" }, { status: 429, headers: { "Retry-After": "600" } }),
+  });
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get("retry-after"), "600");
 });

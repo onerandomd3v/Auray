@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Post, Req, UnauthorizedException, UseGuards, ValidationPipe } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Post, Req, UnauthorizedException, UseGuards, ValidationPipe, NotFoundException } from "@nestjs/common";
 import { Transform } from "class-transformer";
 import { IsEmail, IsString, Matches, MaxLength } from "class-validator";
 import { CustomerAuthBffGuard } from "./customer-auth-bff.guard.js";
@@ -15,6 +15,7 @@ class VerifyDto {
 }
 
 type HttpRequest = CustomerAuthRequest & { headers: Record<string, string | string[] | undefined>; };
+type CustomerOrderRequest = HttpRequest & { query?: Record<string, string | string[] | undefined> };
 
 @Controller("customer")
 @UseGuards(CustomerAuthBffGuard)
@@ -76,6 +77,50 @@ export class CustomerAuthController {
       return;
     } catch (error) {
       if (error instanceof CustomerAuthSessionError) throw new UnauthorizedException({ code: "CUSTOMER_AUTH_REQUIRED" });
+      throw error;
+    }
+  }
+
+  @Post("orders/:orderReference/claim")
+  @HttpCode(204)
+  async claimOrder(
+    @Param("orderReference") orderReference: string,
+    @Headers("authorization") authorization: string | undefined,
+    @Headers("x-csrf-token") csrf: string | undefined,
+    @Headers("x-guest-order-token") guestToken: string | undefined,
+    @Req() request: HttpRequest,
+  ) {
+    const token = typeof authorization === "string" && /^Bearer [A-Za-z0-9_-]{43}$/.test(authorization) ? authorization.slice(7) : undefined;
+    try {
+      await this.auth.claimOrder(orderReference, token, csrf, guestToken, request);
+    } catch (error) {
+      if (error instanceof CustomerAuthSessionError) throw new NotFoundException({ code: "CUSTOMER_ORDER_NOT_FOUND" });
+      throw error;
+    }
+  }
+
+  @Get("orders")
+  async listOrders(@Req() request: CustomerOrderRequest) {
+    const authorization = request.headers.authorization;
+    const token = typeof authorization === "string" && /^Bearer [A-Za-z0-9_-]{43}$/.test(authorization) ? authorization.slice(7) : undefined;
+    const query = request.query ?? {};
+    if (Object.keys(query).some((key) => key !== "cursor" && key !== "limit") || Array.isArray(query.cursor) || Array.isArray(query.limit)) throw new UnauthorizedException({ code: "CUSTOMER_ORDER_NOT_FOUND" });
+    try {
+      return await this.auth.listCustomerOrders(token, query.cursor, query.limit, request);
+    } catch (error) {
+      if (error instanceof CustomerAuthSessionError) throw new UnauthorizedException({ code: "CUSTOMER_ORDER_NOT_FOUND" });
+      throw error;
+    }
+  }
+
+  @Get("orders/:orderReference")
+  async getOrder(@Param("orderReference") reference: string, @Req() request: HttpRequest) {
+    const authorization = request.headers.authorization;
+    const token = typeof authorization === "string" && /^Bearer [A-Za-z0-9_-]{43}$/.test(authorization) ? authorization.slice(7) : undefined;
+    try {
+      return { data: await this.auth.getCustomerOrder(reference, token, request) };
+    } catch (error) {
+      if (error instanceof CustomerAuthSessionError) throw new NotFoundException({ code: "CUSTOMER_ORDER_NOT_FOUND" });
       throw error;
     }
   }

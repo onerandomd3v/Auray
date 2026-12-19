@@ -1,0 +1,24 @@
+{
+  "name": "@auray/geography",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./countries": {
+      "types": "./src/countries.d.ts",
+      "import": "./src/countries.js",
+      "require": "./src/countries.js"
+    },
+    "./subdivisions": {
+      "types": "./src/subdivisions.d.ts",
+      "import": "./src/subdivisions.js",
+      "require": "./src/subdivisions.js"
+    }
+  },
+  "dependencies": {
+    "iso-3166": "4.4.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

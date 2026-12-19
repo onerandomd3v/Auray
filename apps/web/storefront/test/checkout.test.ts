@@ -42,7 +42,7 @@ const mockOnly = (url: string) => url === MOCK_PAYMENT_PATH;
 test("guest details are validated, normalised and mapped back from API paths", () => {
   const ok = validateDetails(details({ name: "  Ada   Obi ", email: "ADA@Example.com ", country: "ng" }));
   assert.equal(ok.details?.name, "Ada Obi");
-  assert.equal(ok.details?.email, "ada@example.com");
+  assert.equal(ok.details?.email, "ADA@example.com");
   assert.equal(ok.details?.deliveryAddress.country, "NG");
   assert.equal(ok.details?.deliveryAddress.line2, null);
 
@@ -51,6 +51,8 @@ test("guest details are validated, normalised and mapped back from API paths", (
   assert.deepEqual(Object.keys(bad.errors).sort(), ["city", "country", "email", "line1", "name", "phone", "state"]);
   assert.match(validateDetails(details({ name: "x".repeat(241) })).errors.name ?? "", /240 characters/);
   assert.equal(validateDetails(null).details, null);
+  assert.equal(validateDetails(details({ state: "", country: "NG" })).errors.state, "Enter your state or region.");
+  assert.equal(validateDetails(details({ state: "", country: "AQ" }), { requireState: false }).details?.deliveryAddress.state, "");
 
   assert.equal(fieldForPath("customer.deliveryAddress.line1"), "line1");
   assert.equal(fieldForPath("customer.email"), "email");
@@ -86,7 +88,8 @@ test("a retryable failed checkout reuses its key unchanged, then drops it when W
 
 test("email validation preserves the format rules at and below the length limit", () => {
   const email = `${"a".repeat(308)}@example.com`;
-  assert.equal(validateDetails(details({ email: ` ${email.toUpperCase()} ` })).details?.email, email);
+  const mixedCaseEmail = `${"A".repeat(308)}@EXAMPLE.COM`;
+  assert.equal(validateDetails(details({ email: ` ${mixedCaseEmail} ` })).details?.email, `${"A".repeat(308)}@example.com`);
   assert.equal(validateDetails(details({ email: `${email}m` })).errors.email, "Use 320 characters or fewer.");
   assert.equal(validateDetails(details({ email: "ada@.example.com" })).details?.email, "ada@.example.com");
   assert.equal(validateDetails(details({ email: "ada@.example" })).details, null);

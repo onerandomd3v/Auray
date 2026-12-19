@@ -1,4 +1,3 @@
-import { isIP } from "node:net";
 import { ApiError, isProblem, parseRetryAfter } from "./errors";
 import type {
   CartLine,
@@ -50,6 +49,7 @@ export function createHttpClient(baseUrl: string, fetchImpl: typeof fetch = fetc
         method: options.method ?? "GET",
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        redirect: "error",
         referrerPolicy: "no-referrer",
         signal: AbortSignal.timeout(API_TIMEOUT_MS),
         ...cacheOptions,
@@ -121,10 +121,14 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
     async previewCheckout(items: CartLine[]) {
       return (await request<CheckoutPreview>("/checkouts/preview", { method: "POST", body: { items } })).data;
     },
-    async createCheckout(body: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string }) {
+    async createCheckout(body: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string; customerSession?: string; customerBffKey?: string; customerBffKeyId?: string; clientIpProof?: Record<string, string> }) {
       const headers: Record<string, string> = { "Idempotency-Key": idempotencyKey };
-      // The API rate-limits checkout by the shopper's address, read from CF-Connecting-IP.
-      if (options?.clientIp && isIP(options.clientIp) !== 0) headers["CF-Connecting-IP"] = options.clientIp;
+      if (options?.clientIpProof) Object.assign(headers, options.clientIpProof);
+      if (options?.customerSession && options.customerBffKey && options.customerBffKeyId) {
+        headers["X-Customer-Session"] = options.customerSession;
+        headers["X-Customer-BFF-Key"] = options.customerBffKey;
+        headers["X-Customer-BFF-Key-Id"] = options.customerBffKeyId;
+      }
       return (await request<CheckoutCreated | CheckoutReplay>("/checkouts", { method: "POST", body, headers })).data;
     },
     async initiatePayment(orderReference: string, paymentInitiationToken: string) {

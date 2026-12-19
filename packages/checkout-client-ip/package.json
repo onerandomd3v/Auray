@@ -1,0 +1,9 @@
+{
+  "name": "@auray/checkout-client-ip",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./src/index.d.ts", "import": "./src/index.js", "require": "./src/index.js" }
+  }
+}
