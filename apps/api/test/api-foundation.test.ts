@@ -251,6 +251,7 @@ test("environment configuration validates port and production database URL witho
   assert.throws(() => validateEnvironment({ NODE_ENV: "production" }), /DATABASE_URL/);
   assert.throws(() => validateEnvironment({ DATABASE_URL: "postgresql://user:secret@/" }));
   const testKeyring = JSON.stringify({ current: Buffer.alloc(32, 7).toString("base64url") });
+  const checkoutIpKeyring = JSON.stringify({ current: Buffer.alloc(32, 8).toString("base64url") });
   assert.throws(() => validateEnvironment({ DATABASE_URL: "postgresql://user:secret@db.invalid/a", NODE_ENV: "production" }), /ADMIN_BFF_KEYS/);
   assert.deepEqual(validateEnvironment({
     DATABASE_URL: "postgresql://user:secret@db.invalid/a",
@@ -259,6 +260,8 @@ test("environment configuration validates port and production database URL witho
     ADMIN_AUTH_ENCRYPTION_KEYS: testKeyring,
     ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "current",
     ADMIN_AUTH_ORIGIN: "https://admin.example.invalid",
+    CHECKOUT_CLIENT_IP_HMAC_KEYS: checkoutIpKeyring,
+    CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID: "current",
   }), {
     port: 4000,
     databaseUrl: "postgresql://user:secret@db.invalid/a",

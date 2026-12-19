@@ -189,6 +189,7 @@ test("admin origin must match exactly for a state-changing request", () => {
 test("production startup requires bounded BFF and TOTP encryption keyrings plus exact HTTPS admin origin", () => {
   const key = randomBytes(32).toString("base64url");
   const keys = JSON.stringify({ current: key });
+  const checkoutIpKeys = JSON.stringify({ current: randomBytes(32).toString("base64url") });
   assert.throws(
     () =>
       validateEnvironment({
@@ -205,6 +206,8 @@ test("production startup requires bounded BFF and TOTP encryption keyrings plus 
       ADMIN_AUTH_ENCRYPTION_KEYS: keys,
       ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "current",
       ADMIN_AUTH_ORIGIN: "https://admin.example.invalid",
+      CHECKOUT_CLIENT_IP_HMAC_KEYS: checkoutIpKeys,
+      CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID: "current",
     } as NodeJS.ProcessEnv),
     { port: 4000, databaseUrl: "postgresql://a:b@localhost/auray", mcpEnabled: false },
   );
@@ -214,6 +217,8 @@ test("production startup requires bounded BFF and TOTP encryption keyrings plus 
       DATABASE_URL: "postgresql://a:b@localhost/auray",
       ADMIN_BFF_KEYS: keys,
       ADMIN_AUTH_ENCRYPTION_KEYS: keys,
+      CHECKOUT_CLIENT_IP_HMAC_KEYS: checkoutIpKeys,
+      CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID: "current",
       ADMIN_AUTH_ORIGIN: "https://admin.example.invalid",
     } as NodeJS.ProcessEnv),
     /ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID/,
@@ -228,6 +233,8 @@ test("production startup requires bounded BFF and TOTP encryption keyrings plus 
         ADMIN_AUTH_ENCRYPTION_KEYS: keys,
         ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "current",
         ADMIN_AUTH_ORIGIN: "http://admin.example.invalid",
+        CHECKOUT_CLIENT_IP_HMAC_KEYS: checkoutIpKeys,
+        CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID: "current",
       } as NodeJS.ProcessEnv),
     /ADMIN_AUTH_ORIGIN/,
   );

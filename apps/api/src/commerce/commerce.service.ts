@@ -11,6 +11,8 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { sql, type SQL } from "drizzle-orm";
 import { normalizePhoneNumber } from "@auray/phone-number";
+import { isAssignedCountryCode } from "@auray/geography/countries";
+import { hasSubdivisions, normalizeSubdivisionName } from "@auray/geography/subdivisions";
 import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
@@ -607,15 +609,16 @@ export function normalizeWhatsappE164(value: string, explicitRegion?: string): s
 function normalizeAddress(input: DeliveryAddressInput | undefined): DeliveryAddressInput {
   if (!input || typeof input !== "object" || Array.isArray(input) ||
     Object.keys(input).some((key) => !["line1", "line2", "city", "state", "postalCode", "country"].includes(key)) ||
-    !validText(input.line1, 1, 240) || !validText(input.city, 1, 120) || !validText(input.state, 1, 120) ||
+    !validText(input.line1, 1, 240) || !validText(input.city, 1, 120) ||
     typeof input.country !== "string" || !/^[A-Z]{2}$/.test(input.country) ||
+    !(validText(input.state, 1, 120) || input.state === "" && isAssignedCountryCode(input.country) && !hasSubdivisions(input.country)) ||
     (input.line2 !== undefined && input.line2 !== null && !validText(input.line2, 0, 240)) ||
     (input.postalCode !== undefined && input.postalCode !== null && !validText(input.postalCode, 0, 24))) throw new BadRequestException();
   return {
     line1: input.line1,
     ...(input.line2 !== undefined ? { line2: input.line2 } : {}),
     city: input.city,
-    state: input.state,
+    state: normalizeSubdivisionName(input.country, input.state) ?? input.state,
     ...(input.postalCode !== undefined ? { postalCode: input.postalCode } : {}),
     country: input.country,
   };

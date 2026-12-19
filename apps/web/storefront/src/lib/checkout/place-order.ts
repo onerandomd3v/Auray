@@ -5,6 +5,8 @@ import { fieldForPath, validateDetails, type DetailsErrors } from "./details";
 import type { CheckoutSession } from "./session";
 import { paymentState, type PaymentState } from "./payment-state";
 import { receiptHref } from "./receipt-link";
+import { isAssignedCountryCode } from "@auray/geography/countries";
+import { hasSubdivisions } from "@auray/geography/subdivisions";
 
 export type PlaceOrderInput = {
   lines: unknown;
@@ -69,10 +71,13 @@ export async function placeOrder(
   isAllowedCheckoutUrl: (url: string) => boolean,
   clientIp?: string,
   customer?: { session?: string; bffKey?: string; bffKeyId?: string },
+  clientIpProof?: Record<string, string>,
 ): Promise<PlaceOrderResult> {
   const items = sanitizeBag(input?.lines).map(({ variantId, quantity }) => ({ variantId, quantity }));
   if (items.length === 0) return { kind: "unavailable" };
-  const { details, errors } = validateDetails(input?.details);
+  const country = input?.details && typeof input.details === "object" && "country" in input.details ? String(input.details.country) : "";
+  const allowsEmptyState = isAssignedCountryCode(country) && !hasSubdivisions(country);
+  const { details, errors } = validateDetails(input?.details, { requireState: !allowsEmptyState });
   if (input?.policyAccepted !== true) errors.policy = "Please read and accept the Business Policies to continue.";
   if (!details || errors.policy) return { kind: "invalid", errors };
   if (typeof input.acceptedPolicyVersionId !== "string" || !UUID.test(input.acceptedPolicyVersionId)) {
@@ -87,7 +92,7 @@ export async function placeOrder(
     created = await api.createCheckout(
       { items, customer: details, acceptedPolicyVersionId: input.acceptedPolicyVersionId, policyAccepted: true },
       input.idempotencyKey,
-      { clientIp, customerSession: customer?.session, customerBffKey: customer?.bffKey, customerBffKeyId: customer?.bffKeyId },
+      { clientIp, customerSession: customer?.session, customerBffKey: customer?.bffKey, customerBffKeyId: customer?.bffKeyId, clientIpProof },
     );
   } catch (error) {
     return mapCheckoutError(api, error);

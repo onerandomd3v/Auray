@@ -11,6 +11,8 @@ apps/
   api/             NestJS modular-monolith REST API and webhooks
 packages/brand/    Shared brand assets and tokens
 packages/phone-number/ Shared country-aware phone normalization
+packages/geography/ ISO country and subdivision reference data
+packages/checkout-client-ip/ Request-bound checkout shopper-address proofs
 infra/             Docker Compose, Caddy, admin proxy and backup tooling
 docs/              Product, API, security, development and operations guidance
 ```

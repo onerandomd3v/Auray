@@ -1778,8 +1778,8 @@
           },
           "state": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 120
+            "maxLength": 120,
+            "description": "Human-readable subdivision name or customer-entered region. Empty text is accepted only for assigned countries that have no ISO 3166-2 subdivision entries."
           },
           "postalCode": {
             "type": [

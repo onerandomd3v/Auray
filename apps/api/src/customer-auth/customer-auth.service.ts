@@ -5,6 +5,8 @@ import type { Pool, PoolClient } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { ProviderError } from "../providers/contracts.js";
 import { customerOrderPaymentStateSql } from "../commerce/order-payment-state.sql.js";
+import { isAssignedCountryCode } from "@auray/geography/countries";
+import { normalizeSubdivision } from "@auray/geography/subdivisions";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSecret, parseCustomerBffKeyring, parseCustomerKeyring, randomToken, safeEqualHex, verifyClientIpSignature } from "./customer-auth-crypto.js";
 
 const RESEND_SECONDS = 60;
@@ -31,19 +33,12 @@ function customerPaymentStatus(value: unknown): string {
 
 export function customerDeliveryEstimate(country: unknown, state: unknown, paymentStatus: string): string | null {
   if (paymentStatus !== "paid") return null;
-  if (country === "NG" && typeof state === "string") {
-    const normalized = state.trim().toLocaleLowerCase("en-US").replace(/[.\s_-]+/g, " ").replace(/\s+state$/, "");
-    if (["lagos", "lagos state", "state of lagos"].includes(normalized)) return "Lagos: 4–5 working days";
-    const supportedStates = new Set([
-      "abia", "adamawa", "akwa ibom", "anambra", "bauchi", "bayelsa", "benue", "borno", "cross river",
-      "delta", "ebonyi", "edo", "ekiti", "enugu", "gombe", "imo", "jigawa", "kaduna", "kano", "katsina",
-      "kebbi", "kogi", "kwara", "nasarawa", "niger", "ogun", "ondo", "osun", "oyo", "plateau", "rivers",
-      "sokoto", "taraba", "yobe", "zamfara", "fct", "abuja", "federal capital territory",
-    ]);
-    if (supportedStates.has(normalized)) return "elsewhere in Nigeria: 5–7 working days";
+  if (typeof country === "string" && country.toUpperCase() === "NG" && typeof state === "string") {
+    const subdivision = normalizeSubdivision("NG", state);
+    if (subdivision?.code === "NG-LA") return "Lagos: 4–5 working days";
+    if (subdivision) return "elsewhere in Nigeria: 5–7 working days";
   }
-  const internationalCountries = new Set("GH KE ZA CM CI SN BJ TG NE BF ML LR SL GM GN EG MA TN DZ ET UG TZ RW ZM ZW BW NA AO MZ MW CD CG GA GQ GB IE FR DE NL BE LU ES PT IT CH AT SE NO DK FI PL CZ GR US CA MX BR AR CL CO PE AE SA QA KW BH OM TR IL IN PK BD LK CN HK JP KR SG MY ID PH TH AU NZ".split(" "));
-  if (typeof country === "string" && internationalCountries.has(country)) return "international: 7–10 working days";
+  if (typeof country === "string" && country.toUpperCase() !== "NG" && country.length === 2 && isAssignedCountryCode(country)) return "international: 7–10 working days";
   return "Delivery timing will be confirmed by support.";
 }
 

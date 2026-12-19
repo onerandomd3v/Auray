@@ -1,4 +1,5 @@
 import { parseTotpEncryptionKeyring } from "./admin-auth/totp-keyring.js";
+import { parseCheckoutClientIpKeyRing } from "@auray/checkout-client-ip";
 
 export interface RuntimeConfig {
   port: number;
@@ -175,6 +176,8 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
       throw new Error(
         "ADMIN_AUTH_ORIGIN must be the exact HTTPS admin origin.",
       );
+    if (!parseCheckoutClientIpKeyRing(env.CHECKOUT_CLIENT_IP_HMAC_KEYS, env.CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID))
+      throw new Error("CHECKOUT_CLIENT_IP_HMAC_KEYS and CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID must identify one current and at most one previous 32-byte base64url key.");
   }
   if (databaseUrl) {
     let parsed: URL;

@@ -7,6 +7,7 @@ import { createLiveApi } from "../../../lib/api/http";
 import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
 import { customerCheckoutApiOrigin } from "../../../server/customer-auth-bff";
+import { signCheckoutClientIp } from "@auray/checkout-client-ip";
 
 const CUSTOMER_SESSION_COOKIE = "__Host-customer-session";
 
@@ -44,6 +45,11 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
   // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
   const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
   const issuedAt = Date.now();
+  const checkoutClientIpProof = signCheckoutClientIp(edgeIp, typeof input.idempotencyKey === "string" ? input.idempotencyKey : "", {
+    session: canAssociateCustomer ? customerSession : undefined,
+    bffKey: canAssociateCustomer ? customerBffKey : undefined,
+    bffKeyId: canAssociateCustomer ? customerBffKeyId : undefined,
+  });
   return placeOrder(
     checkoutApi,
     input,
@@ -59,6 +65,7 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
       bffKey: canAssociateCustomer ? customerBffKey : undefined,
       bffKeyId: canAssociateCustomer ? customerBffKeyId : undefined,
     },
+    checkoutClientIpProof,
   );
 }
 

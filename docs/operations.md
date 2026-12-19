@@ -5,6 +5,14 @@ For owner-reviewed transition of products already assigned directly to primary c
 ## Target topology
 One client-provided VPS with Docker Compose and Caddy serving independently deployable storefront, admin and API; PostgreSQL privately networked. Cloudflare proxies DNS and fronts the three application origins; R2 serves authorized product media. Never expose PostgreSQL or app internal ports publicly.
 
+### Checkout shopper-IP signing key
+
+Production Compose requires the shared `CHECKOUT_CLIENT_IP_HMAC_KEYS` and `CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID` settings in both Storefront and API. Generate a separate random 32-byte base64url keyring and keep it in the deployment secret store. Do not reuse customer BFF, OTP, rate-limit, cursor, admin or session keys. The API accepts the active and one previous key. Storefront signs each checkout with the active key, a canonical client IP, issue time, checkout method/path, idempotency key and hashes of any customer credentials. Proofs expire after 60 seconds, with at most five seconds of future clock skew. Invalid or incomplete proofs are rate-limited against the socket peer and rejected. Requests without a proof remain guest-compatible and use the socket peer bucket.
+
+For rotation, first deploy the API with both old and new keys while the old key remains active. After every API instance accepts both IDs, deploy the Storefront keyring with the new active ID. Confirm all Storefront and API instances use the new signer/verifier configuration, wait for the 60-second proof window to drain, then remove the previous key from both services. Keep the two keyrings and active ID synchronized. A mixed or missing key configuration prevents shopper-specific rate-limit isolation, so verify startup configuration before routing checkout traffic.
+
+Checkout address reference-data provenance and update checks are described in [Geographic reference data](geographic-data.md).
+
 ## Environments
 Local dev, CI, and production. No permanent staging infrastructure required; use isolated integration tests and Bachs/SendByte sandbox. No production credentials in PRs or CI logs.
 

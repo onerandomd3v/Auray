@@ -879,16 +879,22 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   const limitedIp = "127.0.0.99";
   const limitedRequest = customerRequestForIp(limitedIp);
-  for (let attempt = 1; attempt <= 10; attempt += 1) {
-    await assert.rejects(customerAuth.claimOrder("AUR-MISSING-RATE", verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, limitedRequest),
-      (error: unknown) => error instanceof CustomerAuthSessionError);
-  }
+  const limitedSubject = createHmac("sha256", Buffer.from(customerKeys.rate, "base64url")).update(`auray-customer-rate-v1\0claim_ip_15m\0${limitedIp}`).digest("hex");
+  await pool.query(
+    `insert into customer_auth_rate_limits(scope,subject_key_hash,window_started_at,request_count)
+     values ('claim_ip_15m',$1,date_trunc('minute',statement_timestamp())-interval '1 minute',5),
+            ('claim_ip_15m',$1,date_trunc('minute',statement_timestamp()),5)`,
+    [limitedSubject],
+  );
   await assert.rejects(customerAuth.claimOrder("AUR-MISSING-RATE", verifiedSession.sessionBearer, verifiedSession.csrfToken, claimedProof.raw, limitedRequest),
     (error: unknown) => error instanceof CustomerAuthRateLimitError && error.getStatus() === 429,
-    "the claim abuse limit returns its distinct 429 after the transaction commits");
-  const limitedSubject = createHmac("sha256", Buffer.from(customerKeys.rate, "base64url")).update(`auray-customer-rate-v1\0claim_ip_15m\0${limitedIp}`).digest("hex");
-  assert.equal(Number((await pool.query("select request_count from customer_auth_rate_limits where scope='claim_ip_15m' and subject_key_hash=$1", [limitedSubject])).rows[0]?.request_count), 11,
-    "the exhausted claim counter remains committed when the API raises 429");
+    "the eleventh claim across two minute buckets returns its distinct 429 after the transaction commits");
+  const buckets = await pool.query<{ bucketCount: number; totalRequests: number }>(
+    `select count(*)::int as "bucketCount",coalesce(sum(request_count),0)::int as "totalRequests"
+       from customer_auth_rate_limits where scope='claim_ip_15m' and subject_key_hash=$1`, [limitedSubject]);
+  assert.equal(buckets.rows[0]?.bucketCount, 2, "the fixture spans distinct minute buckets without sleeping");
+  assert.equal(buckets.rows[0]?.totalRequests, 11,
+    "the exhausted claim counter remains committed across minute buckets when the API raises 429");
 
   const conflictEmail = `ownership-${randomUUID()}@example.test`;
   const conflictOrder = await createAccessOrder(conflictEmail, "existing-owner-conflict");

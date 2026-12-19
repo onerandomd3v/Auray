@@ -31,7 +31,7 @@ const COUNTRY = /^[A-Z]{2}$/;
  * Validates and normalises the guest details. Runs in the browser for instant feedback and again on the
  * server before anything reaches the API, which validates a third time. Unknown keys are ignored.
  */
-export function validateDetails(input: unknown): { details: GuestDetails | null; errors: DetailsErrors } {
+export function validateDetails(input: unknown, options: { requireState?: boolean } = {}): { details: GuestDetails | null; errors: DetailsErrors } {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const v = (field: DetailsField) => (typeof raw[field] === "string" ? (raw[field] as string).replace(/\s+/g, " ").trim() : "");
   const errors: DetailsErrors = {};
@@ -65,7 +65,7 @@ export function validateDetails(input: unknown): { details: GuestDetails | null;
   }
   if (!draft.line1) errors.line1 = "Enter your street address.";
   if (!draft.city) errors.city = "Enter your town or city.";
-  if (!draft.state) errors.state = "Enter your state or region.";
+  if (!draft.state && options.requireState !== false) errors.state = "Enter your state or region.";
   if (!COUNTRY.test(draft.country)) errors.country = "Choose a country.";
 
   for (const [field, max] of Object.entries(DETAILS_LIMITS) as Array<[DetailsField, number]>) {

@@ -35,6 +35,9 @@ test("delivery estimates normalize recognized aliases and use support fallback f
   assert.equal(customerDeliveryEstimate("NG", "Somewhere", "paid"), "Delivery timing will be confirmed by support.");
   assert.equal(customerDeliveryEstimate("ZZ", "Lagos", "paid"), "Delivery timing will be confirmed by support.");
   assert.equal(customerDeliveryEstimate("US", "Any", "paid"), "international: 7–10 working days");
+  assert.equal(customerDeliveryEstimate("IS", "Capital Region", "paid"), "international: 7–10 working days");
+  assert.equal(customerDeliveryEstimate("NG", "NG-LA", "paid"), "Lagos: 4–5 working days");
+  assert.equal(customerDeliveryEstimate("NG", "NG-FC", "paid"), "elsewhere in Nigeria: 5–7 working days");
   assert.equal(customerDeliveryEstimate("NG", "Lagos", "pending"), null);
 });
 

@@ -35,10 +35,14 @@ import {
   MinLength,
   Validate,
   ValidatorConstraint,
+  type ValidationArguments,
   type ValidatorConstraintInterface,
   ValidateNested,
 } from "class-validator";
 import { getPhoneRegions } from "@auray/phone-number";
+import { verifyCheckoutClientIpProof } from "@auray/checkout-client-ip";
+import { isAssignedCountryCode } from "@auray/geography/countries";
+import { hasSubdivisions } from "@auray/geography/subdivisions";
 import { ApiExceptionFilter } from "../http/api-exception.filter.js";
 import { CommerceService, type CheckoutInput, type CartLineInput, type GuestDetailsInput } from "./commerce.service.js";
 
@@ -61,11 +65,21 @@ class CartRequestDto {
   items!: CartLineDto[];
 }
 
+@ValidatorConstraint({ name: "validDeliveryState", async: false })
+class ValidDeliveryStateConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown, args?: ValidationArguments): boolean {
+    if (typeof value !== "string" || value.length > 120) return false;
+    if (value.trim().length > 0) return true;
+    const country = (args?.object as Record<string, unknown> | undefined)?.country;
+    return value === "" && typeof country === "string" && isAssignedCountryCode(country) && !hasSubdivisions(country);
+  }
+}
+
 class DeliveryAddressDto {
   @IsString() @MinLength(1) @MaxLength(240) line1!: string;
   @IsOptional() @IsString() @MaxLength(240) line2?: string | null;
   @IsString() @MinLength(1) @MaxLength(120) city!: string;
-  @IsString() @MinLength(1) @MaxLength(120) state!: string;
+  @IsString() @MaxLength(120) @Validate(ValidDeliveryStateConstraint) state!: string;
   @IsOptional() @IsString() @MaxLength(24) postalCode?: string | null;
   @Matches(/^[A-Z]{2}$/) country!: string;
 }
@@ -134,16 +148,19 @@ export class CheckoutController {
   ) {
     privateResponseHeaders(response);
     if (typeof key !== "string" || !/^[\x21-\x7e]{1,160}$/.test(key)) throw new BadRequestException();
-    const edgeAddress = request.headers["cf-connecting-ip"];
-    const clientAddress = typeof edgeAddress === "string" && isIP(edgeAddress) !== 0
-      ? edgeAddress
-      : request.ip;
+    const proof = verifyCheckoutClientIpProof(request.headers, key, process.env);
+    // Forwarding headers are rewritten by Caddy, but are deliberately not accepted
+    // from this API request. Missing or invalid proofs use the socket peer as fallback.
+    const clientAddress = proof.valid ? proof.clientAddress : request.ip;
     if (typeof clientAddress !== "string" || isIP(clientAddress) === 0) throw new BadRequestException();
     const rateLimit = await this.commerce.consumeCheckoutRateLimit(clientAddress);
     if (!rateLimit.allowed) {
       response.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
       throw new HttpException({ code: "RATE_LIMITED" }, HttpStatus.TOO_MANY_REQUESTS);
     }
+    const customerCredentialsPresent = ["x-customer-session", "x-customer-bff-key", "x-customer-bff-key-id"]
+      .some((name) => request.headers[name] !== undefined);
+    if (proof.present && !proof.valid || customerCredentialsPresent && !proof.valid) throw new BadRequestException();
     const customerSession = request.headers["x-customer-session"];
     const transport: Request = {
       headers: {

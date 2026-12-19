@@ -51,6 +51,8 @@ test("guest details are validated, normalised and mapped back from API paths", (
   assert.deepEqual(Object.keys(bad.errors).sort(), ["city", "country", "email", "line1", "name", "phone", "state"]);
   assert.match(validateDetails(details({ name: "x".repeat(241) })).errors.name ?? "", /240 characters/);
   assert.equal(validateDetails(null).details, null);
+  assert.equal(validateDetails(details({ state: "", country: "NG" })).errors.state, "Enter your state or region.");
+  assert.equal(validateDetails(details({ state: "", country: "AQ" }), { requireState: false }).details?.deliveryAddress.state, "");
 
   assert.equal(fieldForPath("customer.deliveryAddress.line1"), "line1");
   assert.equal(fieldForPath("customer.email"), "email");

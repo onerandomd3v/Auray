@@ -41,6 +41,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   const [submitting, setSubmitting] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
+  const [stateRequired, setStateRequired] = useState(true);
   const [pendingOrder, setPendingOrder] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const latest = useRef(0);
@@ -83,6 +84,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   const bagBlocked = !bagView || bagView.hasUnavailable || bagView.productTotalKobo === null;
 
   const update = (field: DetailsField, value: string) => {
+    if (field === "country") setStateRequired(true);
     setDraft((d) => ({ ...d, [field]: value, ...(field === "phone" && d.sameWhatsappAsPhone ? { whatsapp: value } : {}) }));
     if (errors[field] || (field === "phone" && draft.sameWhatsappAsPhone && errors.whatsapp)) {
       setErrors((e) => ({ ...e, [field]: undefined, ...(field === "phone" && draft.sameWhatsappAsPhone ? { whatsapp: undefined } : {}) }));
@@ -103,7 +105,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   };
 
   const toReview = () => {
-    const result = validateDetails(draft);
+    const result = validateDetails(draft, { requireState: stateRequired });
     setErrors(result.errors);
     setShowErrorSummary(true);
     if (!result.details) return false;
@@ -303,7 +305,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         ) : null}
 
         {pendingOrder ? null : step === "details" ? (
-          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSameWhatsappChange={changeSameWhatsapp} onPhoneRegionChange={changePhoneRegion} onSubmit={toReview} />
+          <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSameWhatsappChange={changeSameWhatsapp} onPhoneRegionChange={changePhoneRegion} onSubdivisionRequirementChange={setStateRequired} onSubmit={toReview} />
         ) : (
           <ReviewStep
             draft={draft}
