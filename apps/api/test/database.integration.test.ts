@@ -947,7 +947,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
        (select count(*)::text from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days' and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id)) as outbox,
        (select count(*)::text from customer_auth_challenges where metadata_delete_after <= statement_timestamp()) as challenges,
        (select count(*)::text from customer_sessions where metadata_delete_after <= statement_timestamp()) as sessions,
-       (select count(*)::text from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id and s.metadata_delete_after > statement_timestamp())) as identities,
+       (select count(*)::text from customer_identities i
+          where not exists(select 1 from customer_sessions s where s.identity_id=i.id and s.metadata_delete_after > statement_timestamp())
+            and not exists(select 1 from customer_order_access g where g.identity_id=i.id)) as identities,
        (select count(*)::text from customer_auth_rate_limits where window_started_at < statement_timestamp()-interval '48 hours') as rates`);
   customerEnv.CUSTOMER_AUTH_ENABLED = "false";
   const cleanupCounts = await customerAuth.cleanupExpiredMetadata();
@@ -968,6 +970,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(cleanupCounts.identitiesDeleted, Number(expectedCleanup.rows[0]!.identities));
   assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities where canonical_email=$1", [noOrderIdentityEmail])).rows[0]!.count), 0,
     "an identity with no associated permitted orders is removed once no retained session references it");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities i where i.canonical_email=any($1::text[]) and exists(select 1 from customer_order_access g where g.identity_id=i.id)", [[customerEmail, formerIdentityEmail]])).rows[0]!.count), 2,
+    "identities referenced by verified-checkout or guest-claim grant history are retained by auth cleanup");
   assert.equal(cleanupCounts.rateBucketsDeleted, Math.min(1000, Number(expectedCleanup.rows[0]!.rates)));
   assert.ok(cleanupCounts.retentionLagSeconds > 0, "remaining eligible rows beyond the deletion batch report positive retention lag");
   const finalCleanup = await customerAuth.cleanupExpiredMetadata();
