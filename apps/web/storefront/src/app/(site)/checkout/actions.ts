@@ -8,6 +8,7 @@ import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOr
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
 import { customerCheckoutApiOrigin } from "../../../server/customer-auth-bff";
 import { signCheckoutClientIp } from "@auray/checkout-client-ip";
+import { customerCredentialsForCheckout, type CustomerCheckoutCredentials } from "../../../lib/checkout/customer-association";
 
 const CUSTOMER_SESSION_COOKIE = "__Host-customer-session";
 
@@ -34,22 +35,26 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
   const customerSession = jar.get(CUSTOMER_SESSION_COOKIE)?.value;
   const customerBffKey = env.CUSTOMER_AUTH_BFF_KEY;
   const customerBffKeyId = env.CUSTOMER_AUTH_BFF_KEY_ID;
-  const canAssociateCustomer = !!customerApi
+  const canAttemptCustomerAssociation = !!customerApi
     && !!customerSession && /^[A-Za-z0-9_-]{43}$/.test(customerSession)
     && !!customerBffKey && /^[A-Za-z0-9_-]{43}$/.test(customerBffKey)
     && !!customerBffKeyId && /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(customerBffKeyId);
-  // When customer credentials are attached, send checkout to the verified HTTPS destination.
-  // A missing or invalid customer transport simply leaves checkout as a guest order.
-  const checkoutApi = canAssociateCustomer ? createLiveApi(customerApi) : api();
+  const proposedCustomerCredentials: CustomerCheckoutCredentials | undefined = canAttemptCustomerAssociation
+    ? { session: customerSession!, bffKey: customerBffKey!, bffKeyId: customerBffKeyId! }
+    : undefined;
   // Cloudflare sets CF-Connecting-IP to the shopper's address at the edge; forward it so the API can
   // rate-limit checkout per shopper. Anything that is not a plain IP address is dropped.
   const edgeIp = (await headers()).get("cf-connecting-ip")?.trim();
   const issuedAt = Date.now();
   const checkoutClientIpProof = signCheckoutClientIp(edgeIp, typeof input.idempotencyKey === "string" ? input.idempotencyKey : "", {
-    session: canAssociateCustomer ? customerSession : undefined,
-    bffKey: canAssociateCustomer ? customerBffKey : undefined,
-    bffKeyId: canAssociateCustomer ? customerBffKeyId : undefined,
+    session: proposedCustomerCredentials?.session,
+    bffKey: proposedCustomerCredentials?.bffKey,
+    bffKeyId: proposedCustomerCredentials?.bffKeyId,
   });
+  const customerCredentials = customerCredentialsForCheckout(proposedCustomerCredentials, checkoutClientIpProof);
+  // Customer credentials are only attached when their request-bound IP proof was generated.
+  // If signing is unavailable, the normal guest checkout path remains available.
+  const checkoutApi = customerApi && customerCredentials ? createLiveApi(customerApi) : api();
   return placeOrder(
     checkoutApi,
     input,
@@ -60,11 +65,7 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
     },
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
-    {
-      session: canAssociateCustomer ? customerSession : undefined,
-      bffKey: canAssociateCustomer ? customerBffKey : undefined,
-      bffKeyId: canAssociateCustomer ? customerBffKeyId : undefined,
-    },
+    customerCredentials,
     checkoutClientIpProof,
   );
 }

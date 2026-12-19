@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ProductCard } from "../src/components/ui/product-card";
 import { createLiveApi } from "../src/lib/api/http";
 import { signCheckoutClientIp } from "@auray/checkout-client-ip";
+import { customerCredentialsForCheckout } from "../src/lib/checkout/customer-association";
 import { refreshBag } from "../src/lib/cart/refresh";
 import { colourOptions, priceRange } from "../src/lib/catalogue/variants";
 import { placeOrder, startPayment } from "../src/lib/checkout/place-order";
@@ -161,6 +162,20 @@ test("checkout: idempotent create, server-side payment start, safe headers and n
   assert.equal(seen.filter((s) => s.path === "/v1/checkouts").at(-1)?.headers["cf-connecting-ip"], undefined);
   // A non-https payment URL is never followed.
   assert.equal((await startPayment(api, "AUR-SAMPLE-0001", created.paymentInitiationToken, () => false)).kind, "payment_pending");
+});
+
+test("customer credentials are omitted when the checkout IP proof cannot be signed", () => {
+  const credentials = { session: "s".repeat(43), bffKey: "k".repeat(43), bffKeyId: "current" };
+  assert.equal(customerCredentialsForCheckout(credentials, undefined), undefined);
+  assert.equal(customerCredentialsForCheckout(credentials, signCheckoutClientIp(undefined, "key", credentials, { NODE_ENV: "test" })), undefined);
+  assert.equal(customerCredentialsForCheckout(credentials, signCheckoutClientIp("203.0.113.7", "key", credentials, { NODE_ENV: "test" })), undefined);
+  const proof = signCheckoutClientIp("203.0.113.7", "key", credentials, {
+    NODE_ENV: "test",
+    CHECKOUT_CLIENT_IP_HMAC_KEYS: JSON.stringify({ current: Buffer.alloc(32, 9).toString("base64url") }),
+    CHECKOUT_CLIENT_IP_HMAC_ACTIVE_KEY_ID: "current",
+  });
+  assert.ok(proof);
+  assert.deepEqual(customerCredentialsForCheckout(credentials, proof), credentials);
 });
 
 test("checkout error fixtures map to recoverable states", async () => {
