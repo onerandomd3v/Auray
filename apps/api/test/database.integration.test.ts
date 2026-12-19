@@ -46,6 +46,8 @@ import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-a
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 import type { ObjectStorage } from "../src/providers/contracts.js";
+import { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { decryptDeliveryMaterial, randomToken, signClientIp } from "../src/customer-auth/customer-auth-crypto.js";
 
 async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -180,6 +182,18 @@ async function rewindMcpWriteRevisionMigration(client: PoolClient, hash: string)
   await client.query("delete from drizzle.__drizzle_migrations where hash=$1", [hash]);
 }
 
+async function rewindCustomerAuthMigration(client: PoolClient, hashes: string[]): Promise<void> {
+  await client.query("select set_config('auray.customer_auth_retention','on',true)");
+  await client.query("delete from email_delivery_events using email_outbox where email_delivery_events.outbox_id=email_outbox.id and email_outbox.event_type='customer.auth.otp'");
+  await client.query("delete from email_outbox where event_type='customer.auth.otp'");
+  await client.query("drop trigger if exists email_delivery_events_append_only on email_delivery_events");
+  await client.query("drop function if exists auray_customer_auth_delivery_event_retention()");
+  await client.query("create trigger email_delivery_events_append_only before update or delete on email_delivery_events for each row execute function auray_reject_immutable_mutation()");
+  await client.query("drop table if exists customer_sessions, customer_auth_challenges, customer_auth_rate_limits, customer_identities");
+  await client.query("drop index if exists email_outbox_customer_auth_cleanup_idx");
+  await client.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [hashes]);
+}
+
 test("commerce migrations apply repeatedly and enforce database invariants", async (context) => {
   const connectionString = process.env.AURAY_TEST_DATABASE_URL;
   assert.ok(connectionString, "AURAY_TEST_DATABASE_URL is required for database integration tests");
@@ -196,6 +210,102 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
   await migrate(db, { migrationsFolder });
   await migrate(db, { migrationsFolder });
+  const customerKeys = {
+    otp: randomBytes(32).toString("base64url"),
+    delivery: randomBytes(32).toString("base64url"),
+    rate: randomBytes(32).toString("base64url"),
+    ip: randomBytes(32),
+  };
+  const customerEnv = {
+    CUSTOMER_AUTH_ENABLED: "true",
+    AURAY_STOREFRONT_ORIGIN: "http://localhost:3000",
+    CUSTOMER_OTP_HMAC_KEYS: JSON.stringify({ current: customerKeys.otp }),
+    CUSTOMER_OTP_HMAC_ACTIVE_KEY_ID: "current",
+    CUSTOMER_DELIVERY_ENCRYPTION_KEYS: JSON.stringify({ current: customerKeys.delivery }),
+    CUSTOMER_DELIVERY_ENCRYPTION_ACTIVE_KEY_ID: "current",
+    CUSTOMER_RATE_LIMIT_HMAC_KEYS: JSON.stringify({ current: customerKeys.rate }),
+    CUSTOMER_RATE_LIMIT_HMAC_ACTIVE_KEY_ID: "current",
+    CUSTOMER_CLIENT_IP_HMAC_KEY: customerKeys.ip.toString("base64url"),
+  } as NodeJS.ProcessEnv;
+  const customerIp = "127.0.0.1";
+  const customerRequest = {
+    headers: {
+      origin: "http://localhost:3000",
+      "x-auray-client-ip": customerIp,
+      "x-auray-client-ip-signature": signClientIp(customerKeys.ip, customerIp),
+    },
+  };
+  const customerAuth = new CustomerAuthService(pool, customerEnv);
+  const customerEmail = `auth-${randomUUID()}@example.test`;
+  const customerFlow = randomToken();
+  const challengeResponse = await customerAuth.requestCode(customerEmail, customerFlow, customerRequest);
+  const challengeRow = await pool.query<{ flow_id_hash: string; canonical_email: string; delivery_ciphertext: string; delivery_key_id: string; delivery_outbox_id: string }>(
+    "select flow_id_hash,canonical_email,delivery_ciphertext,delivery_key_id,delivery_outbox_id from customer_auth_challenges where id=$1",
+    [challengeResponse.challengeId],
+  );
+  assert.equal(challengeRow.rows.length, 1);
+  const challenge = challengeRow.rows[0]!;
+  const otp = decryptDeliveryMaterial(Buffer.from(customerKeys.delivery, "base64url"), challengeResponse.challengeId, challenge.flow_id_hash, challenge.canonical_email, challenge.delivery_ciphertext);
+  assert.match(otp ?? "", /^\d{6}$/);
+  const outbox = await pool.query<{ payload: Record<string, unknown>; recipient: string }>("select payload,recipient from email_outbox where id=$1", [challenge.delivery_outbox_id]);
+  assert.deepEqual(Object.keys(outbox.rows[0]!.payload), ["challengeId"], "OTP remains encrypted in the challenge, outside generic outbox payloads");
+  assert.equal(outbox.rows[0]!.recipient, customerEmail);
+  const previousSendByteFrom = process.env.SENDBYTE_FROM;
+  process.env.SENDBYTE_FROM = "orders@example.test";
+  const sentOtpMessages: Array<{ to: string; subject: string; html: string; maxAttempts?: number }> = [];
+  try {
+    const otpNotifications = new NotificationsService(pool, {
+      sendTransactional: async (message) => { sentOtpMessages.push(message); return { providerMessageId: `synthetic-otp-${randomUUID()}` }; },
+    } as EmailSender, undefined, customerAuth);
+    const dispatch = await otpNotifications.dispatch(100);
+    assert.ok(dispatch.sent >= 1, "the existing outbox dispatcher delivers an eligible OTP through its dedicated branch");
+  } finally {
+    if (previousSendByteFrom === undefined) delete process.env.SENDBYTE_FROM;
+    else process.env.SENDBYTE_FROM = previousSendByteFrom;
+  }
+  assert.deepEqual(sentOtpMessages.filter((message) => message.to === customerEmail), [{
+    to: customerEmail,
+    subject: "Your Auray sign-in code",
+    html: `<p>Use ${otp} to sign in to your Auray order portal. It expires in five minutes. If you did not request it, ignore this email. Never share this code.</p>`,
+    idempotencyKey: `customer-auth:${challengeResponse.challengeId}`,
+    maxAttempts: 1,
+    from: "orders@example.test",
+  }], "the eligible OTP is delivered once with the approved template and a single provider attempt");
+  const deliveredChallenge = await pool.query<{ delivery_ciphertext: string | null }>("select delivery_ciphertext from customer_auth_challenges where id=$1", [challengeResponse.challengeId]);
+  assert.equal(deliveredChallenge.rows[0]?.delivery_ciphertext, null, "successful OTP delivery erases encrypted delivery material");
+  const concurrentVerify = await Promise.all([
+    customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
+    customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
+  ]);
+  assert.equal(concurrentVerify.filter(Boolean).length, 1, "the challenge is consumed once under concurrent verification");
+  const verifiedSession = concurrentVerify.find(Boolean)!;
+  const sessionState = await customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest);
+  assert.equal(sessionState.email, customerEmail);
+  await customerAuth.logout(verifiedSession.sessionBearer, verifiedSession.csrfToken, customerRequest);
+  await assert.rejects(customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest));
+
+  const lockedEmail = `locked-${randomUUID()}@example.test`;
+  const lockedFlow = randomToken();
+  const lockedChallenge = await customerAuth.requestCode(lockedEmail, lockedFlow, customerRequest);
+  const lockedRow = await pool.query<{ flow_id_hash: string; canonical_email: string; delivery_ciphertext: string }>(
+    "select flow_id_hash,canonical_email,delivery_ciphertext from customer_auth_challenges where id=$1", [lockedChallenge.challengeId]);
+  const lockedOtp = decryptDeliveryMaterial(Buffer.from(customerKeys.delivery, "base64url"), lockedChallenge.challengeId, lockedRow.rows[0]!.flow_id_hash, lockedRow.rows[0]!.canonical_email, lockedRow.rows[0]!.delivery_ciphertext)!;
+  for (let attempt = 0; attempt < 5; attempt++) await customerAuth.verifyCode(lockedChallenge.challengeId, "999999", lockedFlow, customerRequest);
+  assert.equal(await customerAuth.verifyCode(lockedChallenge.challengeId, lockedOtp, lockedFlow, customerRequest), undefined, "five failed codes permanently exhaust the challenge");
+  await pool.query("insert into email_delivery_events(outbox_id,provider,provider_event_id,event_type,occurred_at) values($1,'sendbyte',$2,'delivered',clock_timestamp())", [challenge.delivery_outbox_id, `auth-cleanup-${randomUUID()}`]);
+  await pool.query("update email_outbox set created_at=clock_timestamp()-interval '31 days' where event_type='customer.auth.otp'");
+  await pool.query("update customer_auth_challenges set created_at=clock_timestamp()-interval '31 days',expires_at=clock_timestamp()-interval '1 second',metadata_delete_after=clock_timestamp()-interval '31 days'");
+  await pool.query("update customer_sessions set metadata_delete_after=clock_timestamp()-interval '31 days'");
+  await pool.query("update customer_identities set verified_at=clock_timestamp()-interval '31 days'");
+  await pool.query("update customer_auth_rate_limits set window_started_at=clock_timestamp()-interval '49 hours'");
+  const cleanupCounts = await customerAuth.cleanupExpiredMetadata();
+  assert.equal(cleanupCounts.ciphertextsErased, 1);
+  assert.equal(cleanupCounts.deliveryEventsDeleted, 1);
+  assert.equal(cleanupCounts.outboxRowsDeleted, 2);
+  assert.equal(cleanupCounts.challengesDeleted, 2);
+  assert.equal(cleanupCounts.sessionsDeleted, 1);
+  assert.equal(cleanupCounts.identitiesDeleted, 1);
+  assert.ok(cleanupCounts.rateBucketsDeleted > 0);
   const revisionColumns = await pool.query<{ table_name: string; column_name: string }>(
     "select table_name,column_name from information_schema.columns where table_schema='public' and column_name='revision' and table_name=any($1::text[])",
     [["product_categories", "products", "product_variants", "variant_stock"]],
@@ -396,9 +506,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const mcpActionGenerationMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0033_mcp_action_gate_generation.sql", import.meta.url))).digest("hex");
   const mcpWriteGateMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0034_mcp_write_gate.sql", import.meta.url))).digest("hex");
   const mcpAuthorizationBasisMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0035_aberrant_zombie.sql", import.meta.url))).digest("hex");
+  const customerAuthMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0036_customer_auth.sql", import.meta.url))).digest("hex");
+  const customerAuthCleanupMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0037_customer_auth_cleanup.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
+    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
     // Rewind the following MCP migrations too, so Drizzle can replay 0029 onward
@@ -473,6 +586,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
+        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
@@ -1795,7 +1909,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const { rows: tables } = await pool.query<{ count: string }>(
     "select count(*)::text as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
   );
-  assert.equal(Number(tables[0]?.count), 43, "expected all commerce, customer, admin-auth, media-recovery, MCP foundation and action tables in public schema");
+  assert.equal(Number(tables[0]?.count), 47, "expected all commerce, customer, customer-auth, admin-auth, media-recovery, MCP foundation and action tables in public schema");
+  assert.ok((await pool.query("select to_regclass('public.customer_identities') as identity_table,to_regclass('public.customer_auth_challenges') as challenge_table,to_regclass('public.customer_sessions') as session_table,to_regclass('public.customer_auth_rate_limits') as limits_table")).rows[0]?.identity_table,
+    "customer auth has separate identity, challenge, session and shared rate-limit tables");
   assert.ok((await pool.query("select to_regclass('public.admin_account_security_challenges') as table_name")).rows[0]!.table_name,
     "account-security challenges have a dedicated forward-migrated table");
   const businessSettingsColumns = await pool.query<{ column_name: string }>(

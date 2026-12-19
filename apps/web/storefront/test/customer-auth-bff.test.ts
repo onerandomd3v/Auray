@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import test from "node:test";
+import { handleCustomerAuth } from "../src/server/customer-auth-bff.js";
+
+const key = () => randomBytes(32).toString("base64url");
+const environment = () => ({
+  NODE_ENV: "test",
+  CUSTOMER_AUTH_ENABLED: "true",
+  CUSTOMER_API_ORIGIN: "http://localhost:4000",
+  CUSTOMER_PUBLIC_ORIGIN: "http://localhost:3000",
+  CUSTOMER_AUTH_BFF_KEY_ID: "current",
+  CUSTOMER_AUTH_BFF_KEY: key(),
+  CUSTOMER_CLIENT_IP_HMAC_KEY: key(),
+}) as NodeJS.ProcessEnv;
+
+test("customer challenge BFF pins its route, binds one flow token and returns no browser credential", async () => {
+  const env = environment();
+  let receivedFlow: string | null = null;
+  const request = new Request("http://localhost:3000/api/customer/auth/challenges", {
+    method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" }, body: JSON.stringify({ email: "buyer@example.test" }),
+  });
+  const result = await handleCustomerAuth(request, "challenge", {
+    env,
+    fetcher: async (input, init) => {
+      assert.equal(String(input), "http://localhost:4000/v1/customer/auth/challenges");
+      const headers = new Headers(init?.headers);
+      receivedFlow = headers.get("x-customer-auth-flow");
+      assert.equal(headers.get("x-customer-bff-key"), env.CUSTOMER_AUTH_BFF_KEY);
+      return Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 });
+    },
+  });
+  assert.equal(result.status, 202);
+  const challengePayload = await result.json();
+  assert.deepEqual(challengePayload, { accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 });
+  const flowCookie = result.headers.getSetCookie().find((value) => value.startsWith("__Secure-customer-auth-flow="));
+  assert.ok(flowCookie);
+  assert.match(flowCookie, /Path=\/api\/customer\/auth/);
+  assert.match(flowCookie, /HttpOnly/);
+  assert.equal(flowCookie.split(";", 1)[0]?.split("=", 2)[1], receivedFlow, "the cookie carries the same flow token forwarded to the API");
+  assert.equal(JSON.stringify(challengePayload).includes("sessionBearer"), false);
+});
+
+test("verification keeps bearer and CSRF material in host-only cookies and logout checks CSRF", async () => {
+  const env = environment();
+  const flowToken = key();
+  const flowCookie = `__Secure-customer-auth-flow=${flowToken}`;
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const verifyRequest = new Request("http://localhost:3000/api/customer/auth/verify", {
+    method: "POST", headers: { origin: "http://localhost:3000", cookie: flowCookie, "content-type": "application/json" },
+    body: JSON.stringify({ challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", code: "003912" }),
+  });
+  const verified = await handleCustomerAuth(verifyRequest, "verify", {
+    env,
+    fetcher: async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("x-customer-auth-flow"), flowToken);
+      return Response.json({ sessionBearer: key(), csrfToken: key(), expiresAt });
+    },
+  });
+  const verifyPayload = await verified.json();
+  assert.deepEqual(verifyPayload, { authenticated: true, expiresAt });
+  const cookies = verified.headers.getSetCookie();
+  assert.ok(cookies.some((value) => value.startsWith("__Host-customer-session=") && value.includes("HttpOnly") && value.includes("SameSite=Lax")));
+  const csrfCookie = cookies.find((value) => value.startsWith("__Host-customer-csrf="));
+  assert.ok(csrfCookie);
+  assert.equal(csrfCookie.includes("HttpOnly"), false);
+  assert.equal(JSON.stringify(verifyPayload).includes("sessionBearer"), false);
+
+  const csrf = csrfCookie.split(";", 1)[0]!.split("=", 2)[1]!;
+  const session = cookies.find((value) => value.startsWith("__Host-customer-session="))!.split(";", 1)[0]!.split("=", 2)[1]!;
+  const logoutRequest = new Request("http://localhost:3000/api/customer/auth/session", {
+    method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": csrf },
+  });
+  const loggedOut = await handleCustomerAuth(logoutRequest, "logout", { env, fetcher: async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${session}`);
+    assert.equal(headers.get("x-csrf-token"), csrf);
+    return new Response(null, { status: 204 });
+  } });
+  assert.equal(loggedOut.status, 204);
+  assert.equal(loggedOut.headers.getSetCookie().filter((value) => /Max-Age=0/.test(value)).length, 2);
+});
+
+test("customer auth BFF remains unavailable by default and rejects cross-origin mutation", async () => {
+  const env = environment();
+  env.CUSTOMER_AUTH_ENABLED = "false";
+  const request = new Request("http://localhost:3000/api/customer/auth/challenges", { method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" }, body: "{}" });
+  assert.equal((await handleCustomerAuth(request, "challenge", { env })).status, 503);
+  env.CUSTOMER_AUTH_ENABLED = "true";
+  const crossOrigin = new Request("http://localhost:3000/api/customer/auth/challenges", { method: "POST", headers: { origin: "https://attacker.test", "content-type": "application/json" }, body: "{}" });
+  assert.equal((await handleCustomerAuth(crossOrigin, "challenge", { env })).status, 403);
+});
+
+test("customer auth BFF bounds streamed JSON before calling the API", async () => {
+  const env = environment();
+  let calledUpstream = false;
+  const largeBody = JSON.stringify({ email: "a".repeat(17_000) });
+  const request = new Request("http://localhost:3000/api/customer/auth/challenges", {
+    method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" }, body: largeBody,
+  });
+  const result = await handleCustomerAuth(request, "challenge", {
+    env,
+    fetcher: async () => { calledUpstream = true; return Response.json({}); },
+  });
+  assert.equal(result.status, 413);
+  assert.equal(calledUpstream, false);
+});

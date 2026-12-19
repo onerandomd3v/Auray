@@ -93,6 +93,56 @@ function validAdminOrigin(value: string | undefined): boolean {
   }
 }
 
+function validCustomerAuthConfiguration(env: NodeJS.ProcessEnv): boolean {
+  if (!env.SENDBYTE_API_KEY || !env.SENDBYTE_FROM) return false;
+  const secretValues: string[] = [];
+  const collectRing = (encoded: string | undefined): boolean => {
+    if (!encoded || !validKeyring(encoded)) return false;
+    try {
+      const parsed = JSON.parse(encoded) as Record<string, unknown>;
+      const values = Object.values(parsed);
+      if (values.some((value) => typeof value !== "string")) return false;
+      secretValues.push(...values as string[]);
+      return true;
+    } catch { return false; }
+  };
+  const keyrings = [
+    [env.CUSTOMER_OTP_HMAC_KEYS, env.CUSTOMER_OTP_HMAC_ACTIVE_KEY_ID],
+    [env.CUSTOMER_DELIVERY_ENCRYPTION_KEYS, env.CUSTOMER_DELIVERY_ENCRYPTION_ACTIVE_KEY_ID],
+    [env.CUSTOMER_RATE_LIMIT_HMAC_KEYS, env.CUSTOMER_RATE_LIMIT_HMAC_ACTIVE_KEY_ID],
+  ] as const;
+  for (const [encoded, activeId] of keyrings) {
+    if (!encoded || !activeId || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(activeId)) return false;
+    try {
+      const parsed = JSON.parse(encoded) as Record<string, unknown>;
+      if (Object.keys(parsed).length < 1 || Object.keys(parsed).length > 2 || !Object.hasOwn(parsed, activeId) || !validKeyring(encoded)) return false;
+      if (!collectRing(encoded)) return false;
+    } catch { return false; }
+  }
+  const bffKeys = env.CUSTOMER_AUTH_BFF_KEYS;
+  try {
+    const parsed = JSON.parse(bffKeys ?? "") as Record<string, unknown>;
+    if (Object.keys(parsed).length < 1 || Object.keys(parsed).length > 2 || !validKeyring(bffKeys)) return false;
+    if (!collectRing(bffKeys)) return false;
+  } catch { return false; }
+  const ipKey = env.CUSTOMER_CLIENT_IP_HMAC_KEY;
+  if (!ipKey || !/^[A-Za-z0-9_-]{43}$/.test(ipKey) || Buffer.from(ipKey, "base64url").length !== 32 || Buffer.from(ipKey, "base64url").toString("base64url") !== ipKey) return false;
+  secretValues.push(ipKey);
+  for (const adminRing of [env.ADMIN_BFF_KEYS, env.ADMIN_AUTH_ENCRYPTION_KEYS]) {
+    if (adminRing && !collectRing(adminRing)) return false;
+  }
+  if (new Set(secretValues).size !== secretValues.length) return false;
+  const sendLimit15m = env.CUSTOMER_OTP_SEND_LIMIT_15M ?? "100";
+  const sendLimitDaily = env.CUSTOMER_OTP_SEND_LIMIT_1D ?? "1000";
+  if (!/^[1-9]\d{0,2}$/.test(sendLimit15m) || Number(sendLimit15m) > 100 || !/^[1-9]\d{0,3}$/.test(sendLimitDaily) || Number(sendLimitDaily) > 1_000) return false;
+  const storefrontOrigin = env.AURAY_STOREFRONT_ORIGIN;
+  try {
+    const parsed = new URL(storefrontOrigin ?? "");
+    if (parsed.origin !== storefrontOrigin || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/" || env.NODE_ENV === "production" && parsed.protocol !== "https:") return false;
+  } catch { return false; }
+  return true;
+}
+
 export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
   const rawPort = env.PORT ?? "4000";
   if (!/^[0-9]+$/.test(rawPort)) {
@@ -146,6 +196,10 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
   }
   if (env.MCP_ENABLED !== undefined && env.MCP_ENABLED !== "true" && env.MCP_ENABLED !== "false")
     throw new Error("MCP_ENABLED must be exactly true or false.");
+  if (env.CUSTOMER_AUTH_ENABLED !== undefined && env.CUSTOMER_AUTH_ENABLED !== "true" && env.CUSTOMER_AUTH_ENABLED !== "false")
+    throw new Error("CUSTOMER_AUTH_ENABLED must be exactly true or false.");
+  if (env.CUSTOMER_AUTH_ENABLED === "true" && !validCustomerAuthConfiguration(env))
+    throw new Error("Customer authentication requires valid separate BFF, OTP, delivery-encryption, rate-limit and client-IP keys plus an exact storefront origin.");
   const mcpRoutes = loadMcpRouteConfiguration(env);
   const mcpEnabled = mcpRoutes !== null;
   if (mcpRoutes) {

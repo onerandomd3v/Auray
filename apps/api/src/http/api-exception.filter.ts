@@ -125,9 +125,13 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const response = context.getResponse<HttpResponse>();
     const correlationId = getOrCreateCorrelationId(request.aurayCorrelationId ?? request.headers["x-correlation-id"]);
     const requestPath = request.originalUrl?.split("?", 1)[0] ?? "";
-    if (/^\/(?:v1\/)?checkouts\/?$/.test(requestPath) || /^\/(?:v1\/)?guest\/orders\//.test(requestPath)) {
+    if (/^\/(?:v1\/)?checkouts\/?$/.test(requestPath) || /^\/(?:v1\/)?guest\/orders\//.test(requestPath) || /^\/(?:v1\/)?customer\//.test(requestPath)) {
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("Referrer-Policy", "no-referrer");
+    }
+    if (/^\/(?:v1\/)?customer\//.test(requestPath)) {
+      response.setHeader("Pragma", "no-cache");
+      response.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
     }
 
     const exceptionBody = exception instanceof HttpException ? exception.getResponse() : undefined;

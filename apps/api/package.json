@@ -12,6 +12,7 @@
     "sendbyte:webhook:listen": "tsx scripts/sendbyte-webhook-listener.ts",
     "sendbyte:outbox:dispatch": "tsx scripts/dispatch-sendbyte-outbox.ts",
     "sendbyte:outbox:dispatch:built": "node dist/admin-scripts/scripts/dispatch-sendbyte-outbox.js",
+    "customer-auth:cleanup": "tsx scripts/cleanup-customer-auth.ts",
     "bachs:sandbox:checkout": "tsx scripts/verify-bachs-sandbox-checkout.ts",
     "payments:reconcile": "tsx scripts/reconcile-bachs-payments.ts",
     "payments:reconcile:built": "node dist/admin-scripts/scripts/reconcile-bachs-payments.js",

@@ -90,7 +90,7 @@ export interface PaymentGateway {
   getRefundByCharge?(chargeId: string): Promise<RefundResult | null>;
   normalizeRefundEvent?(payload: unknown): NormalizedRefundEvent;
 }
-export interface EmailMessage { to: string; from: string; subject: string; html: string; idempotencyKey: string; }
+export interface EmailMessage { to: string; from: string; subject: string; html: string; idempotencyKey: string; maxAttempts?: 1 | 3; }
 export interface EmailSendResult { providerMessageId: string; }
 export interface EmailDeliveryEvent { eventId: string; providerMessageId: string; status: "delivered" | "bounced" | "complained" | "deferred" | "unknown"; retryable: boolean; createdAt?: Date; }
 export interface EmailSender {

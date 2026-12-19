@@ -18,6 +18,16 @@ loadApiLocalEnv();
 export async function createApiApplication(module: Type<unknown> = AppModule): Promise<INestApplication> {
   const app = await NestFactory.create<NestExpressApplication>(module, { logger: ["error", "warn"], rawBody: true });
   const mcpRoutes = loadMcpRouteConfiguration(process.env);
+  app.use((request: { path?: string; originalUrl?: string }, response: { setHeader(name: string, value: string): void }, next: () => void) => {
+    const requestPath = request.path ?? request.originalUrl?.split("?", 1)[0] ?? "";
+    if (["/v1/customer/", "/customer/"].some((prefix) => requestPath.startsWith(prefix))) {
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("Pragma", "no-cache");
+      response.setHeader("Referrer-Policy", "no-referrer");
+      response.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+    }
+    next();
+  });
   // A 100,000-character policy draft can expand to 600 KB when JSON escapes controls.
   // Keep the larger bound on draft saves only; Nest retains rawBody for signed webhooks.
   app.useBodyParser("json", {

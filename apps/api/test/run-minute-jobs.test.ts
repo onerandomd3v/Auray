@@ -5,6 +5,7 @@ import { minuteJobs, runChildProcess, runMinuteLoop, runMinuteWorker, type Sched
 test("minute worker runs the existing bounded jobs without recovery flags", () => {
   assert.deepEqual(minuteJobs, [
     { name: "SendByte outbox dispatch", script: "./dispatch-sendbyte-outbox.js", args: ["--limit=50"] },
+    { name: "Customer auth metadata cleanup", script: "./cleanup-customer-auth.js", args: [] },
     { name: "Bachs payment reconciliation", script: "./reconcile-bachs-payments.js", args: ["--limit=50", "--summary-only"] },
   ]);
 });

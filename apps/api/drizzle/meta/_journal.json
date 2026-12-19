@@ -253,6 +253,20 @@
       "when": 1797517612184,
       "tag": "0035_aberrant_zombie",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797636969466,
+      "tag": "0036_customer_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797639472406,
+      "tag": "0037_customer_auth_cleanup",
+      "breakpoints": true
     }
   ]
 }

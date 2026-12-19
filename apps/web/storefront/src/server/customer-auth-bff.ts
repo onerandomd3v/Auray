@@ -1,0 +1,185 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { isIP } from "node:net";
+
+const SESSION_COOKIE = "__Host-customer-session";
+const FLOW_COOKIE = "__Secure-customer-auth-flow";
+const CSRF_COOKIE = "__Host-customer-csrf";
+const MAX_BODY_BYTES = 16_384;
+const REQUEST_TIMEOUT_MS = 10_000;
+const FLOW_COOKIE_PATH = "/api/customer/auth";
+
+export type CustomerAuthBffDependencies = Readonly<{ env?: NodeJS.ProcessEnv; fetcher?: typeof fetch }>;
+
+function decodeKey(value: string | undefined): Buffer | undefined {
+  if (!value || !/^[A-Za-z0-9_-]{43}$/.test(value)) return undefined;
+  const bytes = Buffer.from(value, "base64url");
+  return bytes.length === 32 && bytes.toString("base64url") === value ? bytes : undefined;
+}
+
+function cookie(request: Request, name: string): string | undefined {
+  const value = request.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
+}
+
+function canonicalClientAddress(address: string): string {
+  if (isIP(address) === 4) return address;
+  const normalized = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+  if (!mapped) return normalized;
+  const high = Number.parseInt(mapped[1]!, 16);
+  const low = Number.parseInt(mapped[2]!, 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
+function privateHeaders(request: Request, env: NodeJS.ProcessEnv, method: string): Headers | Response {
+  const publicOrigin = env.CUSTOMER_PUBLIC_ORIGIN ?? env.NEXT_PUBLIC_SITE_URL;
+  const apiOrigin = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL;
+  const production = env.NODE_ENV === "production";
+  try {
+    const parsedPublic = new URL(publicOrigin ?? "");
+    if (parsedPublic.origin !== publicOrigin || parsedPublic.username || parsedPublic.password || parsedPublic.search || parsedPublic.hash || parsedPublic.pathname !== "/" || production && parsedPublic.protocol !== "https:") throw new Error();
+  } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
+  let parsedApi: URL;
+  try {
+    parsedApi = new URL(apiOrigin ?? "");
+    const privateComposeOrigin = apiOrigin === "http://api:4000" && env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED === "true";
+    if (parsedApi.origin !== apiOrigin || parsedApi.username || parsedApi.password || parsedApi.search || parsedApi.hash || parsedApi.pathname !== "/" || production && parsedApi.protocol !== "https:" && !privateComposeOrigin) throw new Error();
+  } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
+  if (env.CUSTOMER_AUTH_ENABLED !== "true" || !publicOrigin || !decodeKey(env.CUSTOMER_AUTH_BFF_KEY) || !decodeKey(env.CUSTOMER_CLIENT_IP_HMAC_KEY)) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+  if (production && env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED !== "true") return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+  if (method !== "GET" && request.headers.get("origin") !== publicOrigin) return error(403, "CSRF_INVALID");
+  const keyId = env.CUSTOMER_AUTH_BFF_KEY_ID;
+  if (!keyId || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(keyId)) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+  const addressHeader = production ? request.headers.get("cf-connecting-ip") : (request.headers.get("cf-connecting-ip") ?? "127.0.0.1");
+  if (!addressHeader || isIP(addressHeader) === 0) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+  const normalizedAddress = canonicalClientAddress(addressHeader);
+  const headers = new Headers({
+    accept: "application/json",
+    "x-customer-bff-key-id": keyId,
+    "x-customer-bff-key": env.CUSTOMER_AUTH_BFF_KEY!,
+    "x-auray-client-ip": normalizedAddress,
+    "x-auray-client-ip-signature": createHmac("sha256", decodeKey(env.CUSTOMER_CLIENT_IP_HMAC_KEY)!).update(`auray-customer-client-ip-v1\0${normalizedAddress}`).digest("base64url"),
+    origin: publicOrigin,
+  });
+  return headers;
+}
+
+function error(status: number, code: string): Response {
+  return Response.json({ error: { code, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, { status, headers: privateHeadersResponseHeaders });
+}
+
+const privateHeadersResponseHeaders = { "Cache-Control": "private, no-store, max-age=0", "Pragma": "no-cache", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow, noarchive" };
+
+function response(status: number, payload: unknown, cookies: string[] = []): Response {
+  const headers = new Headers(privateHeadersResponseHeaders);
+  for (const value of cookies) headers.append("Set-Cookie", value);
+  return Response.json(payload, { status, headers });
+}
+
+function cookieHeader(name: string, value: string, maxAge: number, httpOnly: boolean, path = "/", sameSite: "Strict" | "Lax" = "Strict"): string {
+  return `${name}=${value}; Path=${path}; Max-Age=${maxAge}; Secure; SameSite=${sameSite}${httpOnly ? "; HttpOnly" : ""}`;
+}
+
+function clearCookie(name: string, httpOnly: boolean, path = "/", sameSite: "Strict" | "Lax" = "Strict"): string {
+  return cookieHeader(name, "", 0, httpOnly, path, sameSite);
+}
+
+async function readObject(request: Request): Promise<Record<string, unknown> | Response> {
+  if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return error(415, "CONTENT_TYPE_UNSUPPORTED");
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (!Number.isSafeInteger(length) || length > MAX_BODY_BYTES) return error(413, "PAYLOAD_TOO_LARGE");
+  if (!request.body) return error(400, "MALFORMED_JSON");
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return error(413, "PAYLOAD_TOO_LARGE");
+      }
+      chunks.push(next.value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : error(400, "MALFORMED_JSON");
+  } catch { return error(400, "MALFORMED_JSON"); }
+}
+
+export async function handleCustomerAuth(request: Request, action: "challenge" | "verify" | "session" | "logout", dependencies: CustomerAuthBffDependencies = {}): Promise<Response> {
+  const env = dependencies.env ?? process.env;
+  const method = action === "session" ? "GET" : action === "logout" ? "DELETE" : "POST";
+  const headers = privateHeaders(request, env, method);
+  if (headers instanceof Response) return headers;
+  const apiOrigin = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL!;
+  const path = action === "challenge" ? "/v1/customer/auth/challenges" : action === "verify" ? "/v1/customer/auth/verify" : "/v1/customer/auth/session";
+  const sessionToken = cookie(request, SESSION_COOKIE);
+  if (action === "session" || action === "logout") {
+    if (!sessionToken) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } }, action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : []);
+    headers.set("authorization", `Bearer ${sessionToken}`);
+  }
+  if (action === "logout") {
+    const csrf = cookie(request, CSRF_COOKIE);
+    if (!csrf || request.headers.get("x-csrf-token") !== csrf) return error(403, "CSRF_INVALID");
+    headers.set("x-csrf-token", csrf);
+  }
+  const flow = cookie(request, FLOW_COOKIE);
+  let flowToken: string | undefined;
+  if (action === "challenge" || action === "verify") {
+    flowToken = flow ?? randomFlowToken();
+    headers.set("x-customer-auth-flow", flowToken);
+    if (action === "verify" && !flow) return error(401, "CUSTOMER_AUTH_INVALID");
+  }
+  let body: Record<string, unknown> | undefined;
+  if (action === "challenge" || action === "verify") {
+    const parsed = await readObject(request);
+    if (parsed instanceof Response) return parsed;
+    body = parsed;
+    const expected = action === "challenge" ? new Set(["email"]) : new Set(["challengeId", "code"]);
+    if (Object.keys(body).some((key) => !expected.has(key)) || action === "challenge" && (typeof body.email !== "string" || body.email.length > 320) || action === "verify" && (typeof body.challengeId !== "string" || typeof body.code !== "string" || !/^[0-9a-f-]{36}$/i.test(body.challengeId) || !/^\d{6}$/.test(body.code))) return error(422, "VALIDATION_FAILED");
+  }
+  let upstream: Response;
+  try {
+    upstream = await (dependencies.fetcher ?? fetch)(new URL(path, `${apiOrigin}/`), { method, headers: new Headers({ ...Object.fromEntries(headers), ...(body ? { "content-type": "application/json" } : {}) }), body: body ? JSON.stringify(body) : undefined, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
+  let payload: unknown;
+  try { payload = upstream.status === 204 ? undefined : await upstream.json(); } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
+  if (!upstream.ok) {
+    const record = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+    const code = typeof record.code === "string" ? record.code : "";
+    const status = upstream.status === 429 ? 429 : upstream.status === 401 ? 401 : upstream.status === 422 ? 422 : upstream.status === 403 ? 403 : 503;
+    const safeCode = code === "RATE_LIMITED" ? code : status === 401 ? (action === "session" || action === "logout" ? "CUSTOMER_AUTH_REQUIRED" : "CUSTOMER_AUTH_INVALID") : status === 422 ? "VALIDATION_FAILED" : status === 403 ? "CSRF_INVALID" : "CUSTOMER_AUTH_UNAVAILABLE";
+    const cookies = action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : [];
+    return response(status, { error: { code: safeCode, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, cookies);
+  }
+  const data = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
+  if (action === "challenge") {
+    if (data.accepted !== true || typeof data.challengeId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.challengeId) || data.retryAfterSeconds !== 60) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+    return response(upstream.status, { accepted: true, challengeId: data.challengeId, retryAfterSeconds: 60 }, [cookieHeader(FLOW_COOKIE, flowToken!, 600, true, FLOW_COOKIE_PATH)]);
+  }
+  if (action === "verify") {
+    if (typeof data.sessionBearer !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.sessionBearer) || typeof data.csrfToken !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.csrfToken) || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt))) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+    const sessionMaxAge = Math.min(86_400, Math.floor((Date.parse(data.expiresAt) - Date.now()) / 1000));
+    if (sessionMaxAge <= 0) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+    return response(200, { authenticated: true, expiresAt: data.expiresAt }, [cookieHeader(SESSION_COOKIE, data.sessionBearer, sessionMaxAge, true, "/", "Lax"), cookieHeader(CSRF_COOKIE, data.csrfToken, sessionMaxAge, false), clearCookie(FLOW_COOKIE, true, FLOW_COOKIE_PATH)]);
+  }
+  if (action === "session") {
+    if (data.authenticated !== true || typeof data.email !== "string" || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt))) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } }, [clearCookie(SESSION_COOKIE, true), clearCookie(CSRF_COOKIE, false)]);
+    return response(200, { authenticated: true, email: data.email, expiresAt: data.expiresAt });
+  }
+  const logoutHeaders = new Headers(privateHeadersResponseHeaders);
+  logoutHeaders.append("Set-Cookie", clearCookie(SESSION_COOKIE, true, "/", "Lax"));
+  logoutHeaders.append("Set-Cookie", clearCookie(CSRF_COOKIE, false));
+  return new Response(null, { status: 204, headers: logoutHeaders });
+}
+
+function randomFlowToken(): string {
+  return randomBytes(32).toString("base64url");
+}
