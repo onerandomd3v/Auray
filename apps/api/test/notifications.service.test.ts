@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import { NotificationsService } from "../src/notifications/notifications.service.js";
 import type { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
+import type { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
 import type { EmailSender } from "../src/providers/contracts.js";
 
 process.env.SENDBYTE_FROM ??= "Auray <orders@example.test>";
@@ -16,7 +17,8 @@ test("outbox worker sends with the persistent idempotency key and marks the prov
   } } as unknown as Pool;
   const sent: Array<{ key: string; html: string; from: string }> = [];
   const sender = { sendTransactional: async (message) => { sent.push({ key: message.idempotencyKey, html: message.html, from: message.from }); return { providerMessageId: "msg-1" }; } } as EmailSender;
-  const result = await new NotificationsService(pool, sender).dispatch(1);
+  const customerAuth = { cleanupExpiredMetadata: async () => { throw new Error("cleanup failure must not affect email dispatch"); } } as unknown as CustomerAuthService;
+  const result = await new NotificationsService(pool, sender, undefined, customerAuth).dispatch(1);
   assert.deepEqual(result, { sent: 1, retried: 0, failed: 0, requeued: 0 });
   assert.deepEqual(sent.map((message) => message.key), ["cod395:order-created:1"]);
   assert.deepEqual(sent.map((message) => message.from), ["Auray <orders@example.test>"]);
@@ -24,6 +26,22 @@ test("outbox worker sends with the persistent idempotency key and marks the prov
   assert.match(queries.at(-1)!.sql, /provider_message_id/);
   assert.match(queries.at(-1)!.sql, /attempt_count=\$3/);
   assert.deepEqual(queries.at(-1)!.values, ["row-1", "msg-1", 1]);
+});
+
+test("OTP provider acceptance is counted even when its older fenced attempt cannot settle the row", async () => {
+  const pool = { query: async (sql: string) => sql.includes("with candidates") ? { rows: [{
+    id: "otp-row", key: "customer-auth:challenge-1", type: "customer.auth.otp", recipient: "buyer@example.test",
+    senderEmail: "Auray <orders@example.test>", payload: { challengeId: "challenge-1" }, attempt: 1,
+  }] } : { rows: [], rowCount: 1 } } as unknown as Pool;
+  let settlement: unknown[] | undefined;
+  const customerAuth = {
+    createOtpMessage: async () => ({ to: "buyer@example.test", from: "Auray <orders@example.test>", subject: "Sign in", html: "Code", idempotencyKey: "customer-auth:challenge-1" }),
+    finishOtpOutbox: async (...args: [string, string, number, string]) => { settlement = args; return false; },
+  } as unknown as CustomerAuthService;
+  const sender = { sendTransactional: async () => ({ providerMessageId: "accepted-otp-message" }) } as unknown as EmailSender;
+  assert.deepEqual(await new NotificationsService(pool, sender, undefined, customerAuth).dispatch(1),
+    { sent: 1, retried: 0, failed: 0, requeued: 0 }, "sent counts provider acceptance independently from an attempt-fenced persistence result");
+  assert.deepEqual(settlement, ["otp-row", "challenge-1", 1, "accepted-otp-message"]);
 });
 
 test("provider outage releases the lease and schedules exponential retry without throwing", async () => {

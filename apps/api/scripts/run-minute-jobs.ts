@@ -19,21 +19,6 @@ export const minuteJobs: readonly ScheduledJob[] = [
 type JobResult = "completed" | "failed";
 export type JobExecutor = (job: ScheduledJob) => Promise<void>;
 
-export async function runScheduledJobBatch(
-  jobs: readonly ScheduledJob[],
-  execute: JobExecutor,
-  report: (job: ScheduledJob, result: JobResult) => void,
-): Promise<void> {
-  await Promise.all(jobs.map(async (job) => {
-    try {
-      await execute(job);
-      report(job, "completed");
-    } catch {
-      report(job, "failed");
-    }
-  }));
-}
-
 export interface MinuteLoopOptions {
   intervalMs: number;
   runCycle: () => Promise<void>;
@@ -81,10 +66,17 @@ export interface MinuteWorkerOptions extends Omit<MinuteLoopOptions, "runCycle">
 }
 
 export async function runMinuteWorker(options: MinuteWorkerOptions): Promise<void> {
-  await runMinuteLoop({
+  await Promise.all(options.jobs.map((job) => runMinuteLoop({
     ...options,
-    runCycle: () => runScheduledJobBatch(options.jobs, options.execute, options.report),
-  });
+    runCycle: async () => {
+      try {
+        await options.execute(job);
+        options.report(job, "completed");
+      } catch {
+        options.report(job, "failed");
+      }
+    },
+  })));
 }
 
 export function runChildProcess(executable: string, args: readonly string[]): Promise<void> {

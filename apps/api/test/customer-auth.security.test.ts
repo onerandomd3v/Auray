@@ -63,7 +63,7 @@ test("customer auth is default-off and disabled API requests fail before databas
   const service = new CustomerAuthService(undefined, { CUSTOMER_AUTH_ENABLED: "false" });
   await assert.rejects(service.requestCode(email, "ab".repeat(32), { headers: {} }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 503);
-  assert.deepEqual(await service.cleanupExpiredMetadata(), { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 });
+  assert.deepEqual(await service.cleanupExpiredMetadata(), { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0, retentionLagSeconds: 0 });
   assert.throws(() => validateEnvironment({ CUSTOMER_AUTH_ENABLED: "enabled" }), /CUSTOMER_AUTH_ENABLED/);
 });
 

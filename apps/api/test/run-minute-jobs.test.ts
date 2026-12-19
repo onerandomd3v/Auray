@@ -48,15 +48,18 @@ test("failed jobs do not block their sibling or the next cycle", async () => {
   ];
   const attempts: string[] = [];
   const results: Array<[string, "completed" | "failed"]> = [];
-  let now = 0;
+  const controller = new AbortController();
+  const attemptsPerJob = new Map<string, number>();
   await runMinuteWorker({
     jobs,
-    intervalMs: 60_000,
-    now: () => now,
-    sleep: async (milliseconds) => { now += milliseconds; },
-    shouldStop: () => results.length === 4,
+    intervalMs: 10,
+    signal: controller.signal,
+    shouldStop: () => controller.signal.aborted,
     execute: async (job) => {
       attempts.push(job.name);
+      const count = (attemptsPerJob.get(job.name) ?? 0) + 1;
+      attemptsPerJob.set(job.name, count);
+      if ([...attemptsPerJob.values()].every((value) => value >= 2)) controller.abort();
       if (job.name === "first") throw new Error("sensitive provider details must not be logged");
     },
     report: (job, result) => results.push([job.name, result]),
@@ -65,6 +68,37 @@ test("failed jobs do not block their sibling or the next cycle", async () => {
   assert.deepEqual(results.sort(([leftJob, leftResult], [rightJob, rightResult]) => leftJob.localeCompare(rightJob) || leftResult.localeCompare(rightResult)), [
     ["first", "failed"], ["first", "failed"], ["second", "completed"], ["second", "completed"],
   ]);
+});
+
+test("customer-auth cleanup repeats while dispatch and reconciliation remain in flight", async () => {
+  const jobs: ScheduledJob[] = [
+    { name: "dispatch", script: "dispatch.js", args: [] },
+    { name: "cleanup", script: "cleanup.js", args: [] },
+    { name: "reconcile", script: "reconcile.js", args: [] },
+  ];
+  const controller = new AbortController();
+  let cleanupRuns = 0;
+  let releaseSlowJobs!: () => void;
+  const slowJobs = new Promise<void>((resolve) => { releaseSlowJobs = resolve; });
+  const worker = runMinuteWorker({
+    jobs,
+    intervalMs: 10,
+    signal: controller.signal,
+    shouldStop: () => controller.signal.aborted,
+    execute: async (job) => {
+      if (job.name === "cleanup") {
+        cleanupRuns += 1;
+        if (cleanupRuns === 2) controller.abort();
+        return;
+      }
+      await slowJobs;
+    },
+    report: () => undefined,
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 35));
+  assert.equal(cleanupRuns, 2, "cleanup makes its next bounded run without waiting for long jobs");
+  releaseSlowJobs();
+  await worker;
 });
 
 test("SIGTERM-style stop drains the active batch and prevents another cycle", async () => {

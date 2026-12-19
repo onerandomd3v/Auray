@@ -378,8 +378,8 @@ export class CustomerAuthService {
     return message;
   }
 
-  async cleanupExpiredMetadata(): Promise<{ ciphertextsErased: number; deliveryEventsDeleted: number; outboxRowsDeleted: number; challengesDeleted: number; sessionsDeleted: number; identitiesDeleted: number; rateBucketsDeleted: number }> {
-    const empty = { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 };
+  async cleanupExpiredMetadata(): Promise<{ ciphertextsErased: number; deliveryEventsDeleted: number; outboxRowsDeleted: number; challengesDeleted: number; sessionsDeleted: number; identitiesDeleted: number; rateBucketsDeleted: number; retentionLagSeconds: number }> {
+    const empty = { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0, retentionLagSeconds: 0 };
     if (!this.pool) return empty;
     const pool = this.pool;
     const readiness = await pool.query<{ ready: boolean }>(`select
@@ -388,7 +388,7 @@ export class CustomerAuthService {
       and to_regclass('public.customer_sessions') is not null
       and to_regclass('public.customer_auth_rate_limits') is not null as ready`);
     if (!readiness.rows[0]?.ready) return empty;
-    const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at <= statement_timestamp() and delivery_ciphertext is not null limit 500)
+    const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at + interval '5 minutes' <= statement_timestamp() and delivery_ciphertext is not null limit 500)
       update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where ctid in(select ctid from victims)`);
     const events = await this.transaction(async (client) => {
       await client.query("select set_config('auray.customer_auth_retention','on',true)");
@@ -420,8 +420,22 @@ export class CustomerAuthService {
         select i.id from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id) limit 500)`);
       identitiesDeleted = identities.rowCount ?? 0;
     }
+    const lag = await pool.query<{ seconds: number | null }>(`select greatest(0,coalesce(max(lag_seconds),0))::int as seconds from (
+      select extract(epoch from statement_timestamp()-(expires_at+interval '5 minutes')) as lag_seconds from customer_auth_challenges
+        where delivery_ciphertext is not null and expires_at+interval '5 minutes' <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-metadata_delete_after) from customer_auth_challenges where metadata_delete_after <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-metadata_delete_after) from customer_sessions where metadata_delete_after <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-(window_started_at+interval '48 hours')) from customer_auth_rate_limits where window_started_at+interval '48 hours' <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-(d.received_at+interval '30 days')) from email_delivery_events d
+        join email_outbox e on e.id=d.outbox_id where e.event_type='customer.auth.otp'
+          and d.received_at+interval '30 days' <= statement_timestamp()
+      union all select extract(epoch from statement_timestamp()-(e.created_at+interval '30 days')) from email_outbox e
+        where e.event_type='customer.auth.otp' and e.created_at+interval '30 days' <= statement_timestamp()
+          and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id and d.received_at > statement_timestamp()-interval '30 days')
+    ) eligible`);
     return { ciphertextsErased: erased.rowCount ?? 0, deliveryEventsDeleted: events.rowCount ?? 0, outboxRowsDeleted: outbox.rowCount ?? 0,
-      challengesDeleted: challenges.rowCount ?? 0, sessionsDeleted: sessions.rowCount ?? 0, identitiesDeleted, rateBucketsDeleted: rates.rowCount ?? 0 };
+      challengesDeleted: challenges.rowCount ?? 0, sessionsDeleted: sessions.rowCount ?? 0, identitiesDeleted, rateBucketsDeleted: rates.rowCount ?? 0,
+      retentionLagSeconds: lag.rows[0]?.seconds ?? 0 };
   }
 
   async reserveDeliveryCapacity(): Promise<boolean> {
@@ -473,13 +487,36 @@ export class CustomerAuthService {
     });
   }
 
-  async finishOtpOutbox(outboxId: string, challengeId: string, attempt: number, providerMessageId: string): Promise<void> {
-    await this.transaction(async (client) => {
+  async finishOtpOutbox(outboxId: string, challengeId: string, attempt: number, providerMessageId: string): Promise<boolean> {
+    return this.transaction(async (client) => {
       const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
-      if (!challenge.rowCount) return;
       await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
-      const completed = await client.query("update email_outbox set status='sent',delivery_status='sent',provider_message_id=coalesce(provider_message_id,$3),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [outboxId, attempt, providerMessageId]);
-      if (completed.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
+      const completed = await client.query(`update email_outbox set status='sent',
+          delivery_status=case when delivery_status='queued' then 'sent' else delivery_status end,
+          provider_message_id=coalesce(provider_message_id,$3),claimed_until=null,last_error_code=null,updated_at=clock_timestamp()
+        where id=$1 and status='processing' and attempt_count=$2 and (provider_message_id is null or provider_message_id=$3) returning id`,
+        [outboxId, attempt, providerMessageId]);
+      let accepted = !!completed.rowCount;
+      if (!accepted) {
+        // A provider may accept after challenge cancellation. Persist that fact under the same
+        // attempt fence while keeping the challenge and outbox cancellation terminal.
+        const lateAcceptance = await client.query(`update email_outbox set
+            delivery_status=case when delivery_status='queued' then 'sent' else delivery_status end,
+            provider_message_id=coalesce(provider_message_id,$3),updated_at=clock_timestamp()
+          where id=$1 and status='cancelled' and attempt_count=$2 and (provider_message_id is null or provider_message_id=$3) returning id`,
+          [outboxId, attempt, providerMessageId]);
+        accepted = !!lateAcceptance.rowCount;
+      }
+      if (!accepted) {
+        const replay = await client.query(`update email_outbox set
+            delivery_status=case when delivery_status='queued' then 'sent' else delivery_status end,
+            provider_message_id=coalesce(provider_message_id,$3),updated_at=clock_timestamp()
+          where id=$1 and status='sent' and attempt_count=$2 and (provider_message_id is null or provider_message_id=$3) returning id`,
+          [outboxId, attempt, providerMessageId]);
+        accepted = !!replay.rowCount;
+      }
+      if (accepted && challenge.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
+      return accepted;
     });
   }
 

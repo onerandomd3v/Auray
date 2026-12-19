@@ -21,7 +21,6 @@ export class NotificationsService {
   /** Claim and deliver a bounded batch. Safe to run from multiple API workers. */
   async dispatch(limit = 25, retryFailed = false): Promise<{ sent: number; retried: number; failed: number; requeued: number }> {
     const pool = this.poolOrThrow();
-    await this.customerAuth?.cleanupExpiredMetadata();
     const requested = Number.isFinite(limit) ? Math.trunc(limit) : 25;
     const count = Math.max(1, Math.min(MAX_BATCH, requested));
     const requeued = retryFailed
@@ -39,6 +38,7 @@ export class NotificationsService {
     let sent = 0; let retried = 0; let failed = 0;
     for (const row of claimed.rows) {
       let otpChallengeId: string | undefined;
+      let otpProviderAccepted = false;
       try {
         const data = row.payload;
         if (row.type === "customer.auth.otp") otpChallengeId = typeof data.challengeId === "string" ? data.challengeId : undefined;
@@ -53,6 +53,7 @@ export class NotificationsService {
             continue;
           }
           const result = await this.sender.sendTransactional(message);
+          otpProviderAccepted = true;
           await this.customerAuth!.finishOtpOutbox(row.id, otpChallengeId!, row.attempt, result.providerMessageId);
           sent++;
           continue;
@@ -169,6 +170,7 @@ export class NotificationsService {
         if (completed.rowCount) sent++;
       } catch (error) {
         if (row.type === "customer.auth.otp") {
+          if (otpProviderAccepted) throw error;
           if (error instanceof ProviderError && !error.retryable) {
             if (otpChallengeId && this.customerAuth) await this.customerAuth.cancelOtpOutbox(row.id, otpChallengeId, row.attempt);
             else await pool.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [row.id, row.attempt]);
