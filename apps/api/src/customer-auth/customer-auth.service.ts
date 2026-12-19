@@ -171,8 +171,8 @@ export class CustomerAuthService {
       ...(email ? [{ scope: "email", subject: emailRateLimitSubject(email) }] : []),
     ]);
     const checks: Array<[string, string, number, number]> = mode === "challenge"
-      ? [["challenge_ip_15m", ip, 15 * 60, 20], ...(email ? [["challenge_email_15m", email, 15 * 60, 3] as [string, string, number, number], ["challenge_email_1d", email, 24 * 60 * 60, 10] as [string, string, number, number]] : [])]
-      : [["verify_ip_15m", ip, 15 * 60, 20], ...(email ? [["verify_email_15m", email, 15 * 60, 10] as [string, string, number, number]] : [])];
+      ? [["challenge_ip_15m", ip, 15 * 60, 20], ...(email ? [["challenge_email_15m", emailRateLimitSubject(email), 15 * 60, 3] as [string, string, number, number], ["challenge_email_1d", emailRateLimitSubject(email), 24 * 60 * 60, 10] as [string, string, number, number]] : [])]
+      : [["verify_ip_15m", ip, 15 * 60, 20], ...(email ? [["verify_email_15m", emailRateLimitSubject(email), 15 * 60, 10] as [string, string, number, number]] : [])];
     const results = [];
     for (const [scope, subject, windowSeconds, maximum] of checks) results.push(await this.consumeLimit(client, scope, subject, windowSeconds, maximum));
     return { allowed: results.every((result) => result.allowed), retryAfterSeconds: Math.max(0, ...results.map((result) => result.retryAfterSeconds)) };
@@ -253,7 +253,7 @@ export class CustomerAuthService {
       await this.lockSubjects(client, [{ scope: "ip", subject: ip }, ...(emailForLock ? [{ scope: "email", subject: emailRateLimitSubject(emailForLock) }] : [])]);
       const ipLimit = await this.consumeLimit(client, "verify_ip_15m", ip, 15 * 60, 20);
       const emailLimit = emailForLock
-        ? await this.consumeLimit(client, "verify_email_15m", emailForLock, 15 * 60, 10)
+        ? await this.consumeLimit(client, "verify_email_15m", emailRateLimitSubject(emailForLock), 15 * 60, 10)
         : { allowed: true, retryAfterSeconds: 0 };
       const challengeResult = await client.query<{ id: string; canonical_email: string; flow_id_hash: string; code_mac: string; mac_key_id: string; attempt_count: number }>(
         `select id,canonical_email,flow_id_hash,code_mac,mac_key_id,attempt_count from customer_auth_challenges
@@ -357,8 +357,15 @@ export class CustomerAuthService {
   }
 
   async cleanupExpiredMetadata(): Promise<{ ciphertextsErased: number; deliveryEventsDeleted: number; outboxRowsDeleted: number; challengesDeleted: number; sessionsDeleted: number; identitiesDeleted: number; rateBucketsDeleted: number }> {
-    if (this.env.CUSTOMER_AUTH_ENABLED !== "true") return { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 };
-    const pool = this.db();
+    const empty = { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 };
+    if (!this.pool) return empty;
+    const pool = this.pool;
+    const readiness = await pool.query<{ ready: boolean }>(`select
+      to_regclass('public.customer_auth_challenges') is not null
+      and to_regclass('public.customer_identities') is not null
+      and to_regclass('public.customer_sessions') is not null
+      and to_regclass('public.customer_auth_rate_limits') is not null as ready`);
+    if (!readiness.rows[0]?.ready) return empty;
     const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at <= statement_timestamp() and delivery_ciphertext is not null limit 500)
       update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where ctid in(select ctid from victims)`);
     const events = await this.transaction(async (client) => {
@@ -449,10 +456,9 @@ export class CustomerAuthService {
   async cancelOtpOutbox(outboxId: string, challengeId: string, attempt: number): Promise<void> {
     await this.transaction(async (client) => {
       const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
-      if (!challenge.rowCount) return;
       await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
       const cancelled = await client.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2 and claimed_until > clock_timestamp()", [outboxId, attempt]);
-      if (cancelled.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
+      if (cancelled.rowCount && challenge.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
     });
   }
 

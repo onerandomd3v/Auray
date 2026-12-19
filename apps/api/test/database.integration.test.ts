@@ -301,8 +301,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.ok(independentDelivery.rows[0]?.delivery_ciphertext, "verifying one browser flow preserves another flow's pending delivery material");
   const throttledEmail = `throttled-${randomUUID()}@example.test`;
   const throttledFlow = randomToken();
-  for (let request = 0; request < 3; request++) await customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest);
-  await assert.rejects(customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest), (error: unknown) => {
+  await customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest);
+  await customerAuth.requestCode(throttledEmail.toLowerCase(), throttledFlow, customerRequest);
+  await customerAuth.requestCode(throttledEmail.toUpperCase(), throttledFlow, customerRequest);
+  await assert.rejects(customerAuth.requestCode(`Throttled-${throttledEmail.slice("throttled-".length)}`, throttledFlow, customerRequest), (error: unknown) => {
     if (!(error instanceof CustomerAuthRateLimitError)) return false;
     const response = error.getResponse();
     return typeof response === "object" && response !== null && "retryAfterSeconds" in response && Number((response as { retryAfterSeconds: unknown }).retryAfterSeconds) > 0;
@@ -328,6 +330,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(exhausted.rows[0]?.superseded_at, null);
   assert.ok(exhausted.rows[0]?.delivery_ciphertext);
 
+  const orphanedChallenge = await customerAuth.requestCode(`orphan-${randomUUID()}@example.test`, randomToken(), customerRequest);
+  const orphanedRow = await pool.query<{ delivery_outbox_id: string }>("select delivery_outbox_id from customer_auth_challenges where id=$1", [orphanedChallenge.challengeId]);
+  await pool.query("update email_outbox set status='processing',attempt_count=1,claimed_until=clock_timestamp()+interval '60 seconds' where id=$1", [orphanedRow.rows[0]!.delivery_outbox_id]);
+  await pool.query("delete from customer_auth_challenges where id=$1", [orphanedChallenge.challengeId]);
+  await customerAuth.cancelOtpOutbox(orphanedRow.rows[0]!.delivery_outbox_id, orphanedChallenge.challengeId, 1);
+  const orphanedOutbox = await pool.query<{ status: string }>("select status from email_outbox where id=$1", [orphanedRow.rows[0]!.delivery_outbox_id]);
+  assert.equal(orphanedOutbox.rows[0]?.status, "cancelled", "a claimed OTP outbox row is settled even if retention already removed its challenge");
+
   const isolatedRateKey = randomBytes(32).toString("base64url");
   const capacityKeys = { ...customerEnv, CUSTOMER_RATE_LIMIT_HMAC_KEYS: JSON.stringify({ isolated: isolatedRateKey }), CUSTOMER_RATE_LIMIT_HMAC_ACTIVE_KEY_ID: "isolated", CUSTOMER_OTP_SEND_LIMIT_15M: "1", CUSTOMER_OTP_SEND_LIMIT_1D: "1" };
   const capacityAuth = new CustomerAuthService(pool, capacityKeys);
@@ -345,13 +355,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("update customer_sessions set metadata_delete_after=clock_timestamp()-interval '31 days'");
   await pool.query("update customer_identities set verified_at=clock_timestamp()-interval '31 days'");
   await pool.query("update customer_auth_rate_limits set window_started_at=clock_timestamp()-interval '49 hours'");
+  customerEnv.CUSTOMER_AUTH_ENABLED = "false";
   const cleanupCounts = await customerAuth.cleanupExpiredMetadata();
+  customerEnv.CUSTOMER_AUTH_ENABLED = "true";
   assert.equal(cleanupCounts.deliveryEventsDeleted, 1, "only the event whose received timestamp also passed retention is deleted");
   const retainedEvent = await pool.query<{ count: string }>("select count(*)::text as count from email_delivery_events where outbox_id=$1", [challenge.delivery_outbox_id]);
   assert.equal(retainedEvent.rows[0]?.count, "1");
-  assert.equal(cleanupCounts.ciphertextsErased, 3);
-  assert.equal(cleanupCounts.outboxRowsDeleted, 3);
-  assert.equal(cleanupCounts.challengesDeleted, 4);
+  assert.equal(cleanupCounts.ciphertextsErased, 4);
+  assert.equal(cleanupCounts.outboxRowsDeleted, 5);
+  assert.equal(cleanupCounts.challengesDeleted, 5);
   assert.equal(cleanupCounts.sessionsDeleted, 1);
   assert.equal(cleanupCounts.identitiesDeleted, 1);
   assert.ok(cleanupCounts.rateBucketsDeleted > 0);
