@@ -307,3 +307,21 @@ test("customer order claim BFF propagates API rate limiting and Retry-After", as
   assert.equal(result.status, 429);
   assert.equal(result.headers.get("retry-after"), "600");
 });
+
+test("customer claim failures remain generic while preserving safe conflict and proof-unavailable states", async () => {
+  const env = environment();
+  const session = key(); const csrf = key(); const guest = key();
+  for (const [upstreamStatus, expectedStatus] of [[404, 404], [409, 409], [422, 422]] as const) {
+    const request = new Request("http://localhost:3000/api/receipt/AUR-ABCD1234/claim", {
+      method: "POST",
+      headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}; auray_receipt_AUR-ABCD1234=${guest}`, "x-csrf-token": csrf },
+    });
+    const result = await handleCustomerOrderRequest(request, "claim", "AUR-ABCD1234", {
+      env, fetcher: async () => Response.json({ code: "PRIVATE_INTERNAL_DETAIL", message: "identity mismatch" }, { status: upstreamStatus }),
+    });
+    assert.equal(result.status, expectedStatus);
+    const body = await result.text();
+    assert.doesNotMatch(body, /PRIVATE_INTERNAL_DETAIL|identity mismatch|buyer@example/);
+    if (expectedStatus >= 409) assert.match(body, /CUSTOMER_CLAIM_UNAVAILABLE/);
+  }
+});

@@ -10,6 +10,8 @@ import { Button, ButtonLink } from "../ui/button";
 import { EmptyState } from "../ui/empty-state";
 import { Skeleton } from "../ui/skeleton";
 import { OrderReceipt } from "./order-receipt";
+import { CustomerAuthFlow } from "../customer/customer-auth-flow";
+import { customerRequest, friendlyCustomerError, type CustomerSession } from "../../lib/customer-portal";
 
 type State = { kind: "loading" } | { kind: "loaded"; load: GuestOrderLoad };
 
@@ -17,9 +19,13 @@ type State = { kind: "loading" } | { kind: "loaded"; load: GuestOrderLoad };
  * Private order and receipt view. A supplied link fragment is read once and removed straight away; the
  * checkout flow authorizes the receipt proxy with a scoped HttpOnly cookie instead of returning the token.
  */
-export function ReceiptView({ reference, store }: { reference: string; store: Pick<StoreInfo, "storeName" | "supportEmail"> | null }) {
+export function ReceiptView({ reference, store, customerPortalEnabled = false }: { reference: string; store: Pick<StoreInfo, "storeName" | "supportEmail"> | null; customerPortalEnabled?: boolean }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [refreshing, setRefreshing] = useState(false);
+  const [claimFlow, setClaimFlow] = useState(false);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimMessage, setClaimMessage] = useState("");
+  const [claimError, setClaimError] = useState("");
   // undefined = fragment not read yet. Read it exactly once (effects can run twice in development).
   const token = useRef<string | null | undefined>(undefined);
 
@@ -40,6 +46,33 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
 
   const refresh = async () => {
     await refreshReceipt(reference, token.current, (load) => setState({ kind: "loaded", load }), setRefreshing);
+  };
+
+  const claim = async (sessionToken?: string) => {
+    const csrfPair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-customer-csrf="));
+    const csrf = csrfPair ? decodeURIComponent(csrfPair.slice("__Host-customer-csrf=".length)) : null;
+    if (!csrf) { setClaimError("Sign in again before trying to link this order."); return; }
+    setClaimBusy(true); setClaimError(""); setClaimMessage("");
+    const headers: Record<string, string> = { "x-csrf-token": csrf };
+    if (token.current) headers.authorization = `Bearer ${token.current}`;
+    try {
+      const result = await customerRequest<unknown>(`/api/receipt/${encodeURIComponent(reference)}/claim`, { method: "POST", headers });
+      if (!result.ok) {
+        if (result.response.status === 401 && !sessionToken) { setClaimFlow(true); setClaimMessage("Sign in with the verified email used at checkout to continue. The order is linked only when its receipt proof and email both match."); return; }
+        setClaimError([404, 409, 422].includes(result.response.status) ? "This order could not be linked with the available proof and verified email. Its receipt proof may have expired, or the order may already be linked to another verified email. If you have already linked it, sign in to My Orders. A reference or email alone cannot restore expired receipt proof." : friendlyCustomerError(result.code, result.response));
+        return;
+      }
+      setClaimFlow(false); setClaimMessage("This order is now available in My Orders on devices where you sign in with this verified email.");
+    } catch (reason) { setClaimError(reason instanceof Error ? reason.message : "We couldn't link this order just now."); }
+    finally { setClaimBusy(false); }
+  };
+
+  const beginClaim = async () => {
+    const session = await customerRequest<CustomerSession>("/api/customer/auth/session").catch(() => null);
+    if (!session) { setClaimError("We couldn't check your sign-in just now. Please try again."); return; }
+    if (!session.ok && session.response.status !== 401) { setClaimError("We couldn't check your sign-in just now. Please try again."); return; }
+    if (!session.ok) { setClaimFlow(true); setClaimError(""); setClaimMessage("Sign in with the verified email used at checkout to continue. The order is linked only when its receipt proof and email both match."); return; }
+    await claim();
   };
 
   if (state.kind === "loading") {
@@ -68,9 +101,8 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
         title="This private link isn't working"
         description={
           <>
-            Private order links work for {GUEST_LINK_DAYS} days from when they&apos;re issued, and an older link stops working when a new one
-            is sent. Your order isn&apos;t affected. Contact us with your order reference and we&apos;ll send you a new link once we&apos;ve
-            confirmed it&apos;s you.
+            Private order links work for {GUEST_LINK_DAYS} days from when they&apos;re issued. If you already claimed this order, sign in to My Orders.
+            Unclaimed orders cannot be recovered using an order reference or email address alone. Contact support if you have questions.
           </>
         }
         action={support}
@@ -125,6 +157,16 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
         </Alert>
       ) : null}
       <OrderReceipt order={order} />
+      {order.productPayment.status === "succeeded" && customerPortalEnabled ? (
+        <section className="border-y border-border py-7 print:hidden" aria-labelledby="claim-order-title">
+          <h2 id="claim-order-title" className="font-display text-title text-text">Keep this order in My Orders</h2>
+          <p className="mt-2 max-w-2xl text-small text-text-muted">You can optionally verify the email used at checkout and link this paid order to your verified email. Your private receipt remains available either way.</p>
+          {claimMessage ? <Alert tone="success" className="mt-4">{claimMessage}</Alert> : null}
+          {claimError ? <Alert tone="danger" className="mt-4">{claimError}</Alert> : null}
+          {claimFlow ? <div className="mt-5 max-w-xl"><CustomerAuthFlow compact heading="Verify your email to continue" onAuthenticated={async () => { await claim("verified"); }} /></div> : <Button className="mt-5" variant="secondary" loading={claimBusy} onClick={() => void beginClaim()}>Verify email and link order</Button>}
+          <p className="mt-3 text-caption text-text-muted">Claiming is optional. It requires the verified checkout email and valid private receipt proof. Already-linked or expired unclaimed orders cannot be reassigned here.</p>
+        </section>
+      ) : null}
       <div className="flex flex-col gap-3 border-t border-border pt-8 sm:flex-row sm:items-center print:hidden">
         <Button onClick={() => window.print()}>Print</Button>
         <Button variant="secondary" onClick={download}>
@@ -136,7 +178,7 @@ export function ReceiptView({ reference, store }: { reference: string; store: Pi
       </div>
       <p className="text-caption text-text-muted print:hidden">
         Keep your private link safe: anyone with it can see this order. It works for {GUEST_LINK_DAYS} days from when it was issued. If it
-        stops working, contact us for a new one.
+        stops working, sign in to My Orders if you previously claimed this order. Expired unclaimed order proof cannot be restored from the reference or email alone.
       </p>
     </div>
   );

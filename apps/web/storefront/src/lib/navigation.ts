@@ -14,3 +14,5 @@ export const helpLinks: NavLink[] = [
   { href: "/policies", label: "Business Policies" },
   { href: "/support", label: "Support" },
 ];
+
+export const customerOrdersLink: NavLink = { href: "/orders", label: "My Orders" };

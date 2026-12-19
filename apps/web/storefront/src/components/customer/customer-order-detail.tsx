@@ -1,0 +1,98 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { Alert } from "../ui/alert";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
+import { CustomerAuthFlow } from "./customer-auth-flow";
+import { customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrder, type CustomerSession } from "../../lib/customer-portal";
+import { customerReceiptHtml } from "../../lib/customer-receipt";
+
+type State = { kind: "loading" } | { kind: "signed-out" } | { kind: "loaded"; session: CustomerSession; order: CustomerOrder } | { kind: "unavailable"; session: CustomerSession } | { kind: "error" };
+
+export function CustomerOrderDetail({ reference }: { reference: string }) {
+  const [state, setState] = useState<State>({ kind: "loading" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async (session?: CustomerSession) => {
+    setError("");
+    let activeSession = session;
+    if (!activeSession) {
+      const check = await customerRequest<CustomerSession>("/api/customer/auth/session");
+      if (!check.ok) { setState(check.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+      activeSession = check.data;
+    }
+    const result = await customerRequest<{ data: CustomerOrder }>(`/api/customer/orders/${encodeURIComponent(reference)}`);
+    if (result.ok) { setState({ kind: "loaded", session: activeSession, order: result.data.data }); return; }
+    if (result.response.status === 401) { setState({ kind: "signed-out" }); return; }
+    if (result.response.status === 404) {
+      const sessionCheck = await customerRequest<CustomerSession>("/api/customer/auth/session");
+      if (!sessionCheck.ok) { setState(sessionCheck.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+    } else if (result.response.status !== 404) {
+      setState({ kind: "error" }); return;
+    }
+    setState({ kind: "unavailable", session: activeSession });
+  }, [reference]);
+
+  useEffect(() => { void load().catch(() => setState({ kind: "error" })); }, [load]);
+
+  if (state.kind === "loading") return <div aria-busy="true" className="flex flex-col gap-5"><span className="sr-only">Loading order details</span><Skeleton className="h-12 w-64" /><Skeleton className="h-32" /><Skeleton className="h-56" /></div>;
+  if (state.kind === "signed-out") return <div className="max-w-xl"><CustomerAuthFlow heading="Sign in to view this order" destination={`/orders/${reference}`} onAuthenticated={async (session) => { await load(session); }} /></div>;
+  if (state.kind === "error") return <div className="flex flex-col gap-5"><Alert tone="danger" title="Order details are temporarily unavailable" action={<Button size="sm" variant="secondary" onClick={() => { setState({ kind: "loading" }); void load().catch(() => setState({ kind: "error" })); }}>Try again</Button>}>We couldn't check your sign-in or load this order. Please try again in a moment.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
+  if (state.kind === "unavailable") return <div className="flex flex-col gap-6"><Alert tone="danger" title="This order isn't available to this account">We couldn't find an order you are authorized to view. If you believe this order should be linked to your verified email, contact Auray support.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
+
+  const order = state.order;
+  const paymentTone = order.productPayment.status === "paid" || order.productPayment.status === "refunded" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
+  const download = () => {
+    const blob = new Blob([customerReceiptHtml(order)], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a"); link.href = url; link.download = `auray-order-${order.reference}.html`; link.rel = "noopener";
+    document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const logout = async () => {
+    const csrf = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-customer-csrf="))?.slice("__Host-customer-csrf=".length);
+    if (!csrf) { setError("Sign out could not be completed. Please try again."); return; }
+    setBusy(true); setError("");
+    try {
+      const result = await customerRequest<undefined>("/api/customer/auth/session", { method: "DELETE", headers: { "x-csrf-token": decodeURIComponent(csrf) } });
+      if (result.ok || result.response.status === 401) setState({ kind: "signed-out" }); else setError("Sign out could not be completed. Please try again.");
+    } catch { setError("Sign out could not be completed. Please try again."); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <article className="customer-receipt-area flex flex-col gap-8">
+      <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
+        <div><Link href="/orders" className="link-draw inline-flex min-h-11 items-center text-caption">My Orders</Link><p className="index mt-3 text-text-muted">Order details</p><h1 className="mt-2 font-display text-display-sm text-text sm:text-display-md">Order {order.reference}</h1><p className="mt-2 text-small text-text-muted">Placed <time dateTime={order.createdAt}>{formatCustomerDate(order.createdAt)}</time> (Lagos time)</p></div>
+        <Button variant="link" disabled={busy} onClick={() => void logout()}>Sign out</Button>
+      </div>
+      {error ? <Alert tone="danger">{error}</Alert> : null}
+      <section aria-label="Order status" className="grid grid-cols-1 gap-5 border-y border-border py-6 sm:grid-cols-3">
+        <div><p className="text-caption text-text-muted">Product payment</p><Badge tone={paymentTone} className="mt-2">{customerStatusLabel(order.productPayment.status)}</Badge></div>
+        <div><p className="text-caption text-text-muted">Fulfilment</p><p className="mt-2 text-small text-text">{customerStatusLabel(order.fulfilmentStatus)}</p></div>
+        <div><p className="text-caption text-text-muted">Product total</p><p className="mt-2 text-body-lg tabular-nums text-text">{formatNgnKobo(order.productTotal.amountKobo)}</p></div>
+      </section>
+      <section aria-labelledby="purchased-items-title">
+        <h2 id="purchased-items-title" className="font-display text-title text-text">Items purchased</h2>
+        <div className="mt-4 flex flex-col divide-y divide-border border-y border-border">{order.items.map((item, index) => <div key={`${item.sku}-${index}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-4 py-5 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+          <div><h3 className="text-body-lg text-text">{item.name}</h3><p className="mt-1 text-caption text-text-muted">{item.color} · Size {item.size} · {item.sku}</p></div>
+          <p className="text-small text-text-muted">Qty {item.quantity} <span className="hidden sm:inline">× {formatNgnKobo(item.unitPrice.amountKobo)}</span></p>
+          <p className="col-start-2 row-start-1 text-right text-small tabular-nums text-text sm:col-auto sm:row-auto">{formatNgnKobo(item.lineTotal.amountKobo)}</p>
+        </div>)}</div>
+        <p className="mt-5 flex justify-between gap-4 text-body-lg text-text"><span>Product total</span><span className="tabular-nums">{formatNgnKobo(order.productTotal.amountKobo)}</span></p>
+        <p className="mt-3 text-caption text-text-muted">This total is for products only. Delivery arrangements and any delivery fee are quoted and paid separately outside this website.</p>
+      </section>
+      <section aria-labelledby="delivery-estimate-title" className="border-t border-border pt-6">
+        <h2 id="delivery-estimate-title" className="font-display text-title text-text">Delivery estimate</h2>
+        {order.productPayment.status === "paid" && order.deliveryEstimate ? <p className="mt-3 text-small text-text">{order.deliveryEstimate}</p> : <p className="mt-3 text-small text-text-muted">An estimate is not available yet. Auray will share delivery information when it is confirmed for your order.</p>}
+        <p className="mt-2 text-caption text-text-muted">Delivery estimates are not guaranteed dates. Delivery is arranged and paid separately from your online product payment.</p>
+      </section>
+      <section aria-labelledby="support-title" className="border-t border-border pt-6">
+        <h2 id="support-title" className="font-display text-title text-text">Need help?</h2><p className="mt-2 text-small text-text-muted">Contact Auray through the official support page for questions about this order.</p><Link href="/support" className="link-draw mt-3 inline-flex min-h-11 items-center text-small">Contact support</Link>
+      </section>
+      <div className="print:hidden flex flex-wrap gap-3 border-t border-border pt-6"><Button onClick={() => window.print()}>Print receipt</Button><Button variant="secondary" onClick={download}>Download receipt</Button></div>
+    </article>
+  );
+}

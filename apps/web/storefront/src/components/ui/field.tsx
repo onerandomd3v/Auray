@@ -50,14 +50,15 @@ export function FieldShell({
   );
 }
 
-type TextFieldProps = FieldMeta & Omit<ComponentProps<"input">, "id">;
+type TextFieldProps = FieldMeta & Omit<ComponentProps<"input">, "id" | "ref"> & { inputRef?: ComponentProps<"input">["ref"] };
 
-export function TextField({ id, label, hint, error, required, optional, className, ...input }: TextFieldProps) {
+export function TextField({ id, label, hint, error, required, optional, className, inputRef, ...input }: TextFieldProps) {
   const meta = { id, label, hint, error, required, optional };
   return (
     <FieldShell {...meta} className={className}>
       <input
         id={id}
+        ref={inputRef}
         required={required}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(meta)}

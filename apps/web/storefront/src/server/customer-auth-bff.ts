@@ -306,8 +306,9 @@ export async function handleCustomerOrderRequest(
   let payload: unknown;
   try { payload = await upstream.json(); } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
   if (!upstream.ok) {
-    const status = upstream.status === 404 ? 404 : upstream.status === 401 ? 401 : upstream.status === 429 ? 429 : 503;
-    const result = response(status, { error: { code: status === 404 ? "CUSTOMER_ORDER_NOT_FOUND" : status === 401 ? "CUSTOMER_AUTH_REQUIRED" : status === 429 ? "RATE_LIMITED" : "CUSTOMER_AUTH_UNAVAILABLE", message: "The order could not be accessed." } }, [], status === 429 && upstream.headers.get("retry-after") ? { "Retry-After": upstream.headers.get("retry-after")! } : {});
+    const status = upstream.status === 404 ? 404 : action === "claim" && upstream.status === 409 ? 409 : action === "claim" && upstream.status === 422 ? 422 : upstream.status === 401 ? 401 : upstream.status === 429 ? 429 : 503;
+    const code = status === 404 ? "CUSTOMER_ORDER_NOT_FOUND" : status === 409 || status === 422 ? "CUSTOMER_CLAIM_UNAVAILABLE" : status === 401 ? "CUSTOMER_AUTH_REQUIRED" : status === 429 ? "RATE_LIMITED" : "CUSTOMER_AUTH_UNAVAILABLE";
+    const result = response(status, { error: { code, message: "The order could not be accessed." } }, [], status === 429 && upstream.headers.get("retry-after") ? { "Retry-After": upstream.headers.get("retry-after")! } : {});
     return result;
   }
   if (action === "claim") return response(upstream.status, {});
