@@ -598,7 +598,7 @@ function validateGuest(customer: GuestDetailsInput | undefined): void {
     (customer.orderNote !== undefined && customer.orderNote !== null && (typeof customer.orderNote !== "string" || customer.orderNote.includes("\u0000") || Array.from(customer.orderNote).length > 500))) throw new BadRequestException();
   if (customer.orderNote !== undefined && customer.orderNote !== null) customer.orderNote = customer.orderNote.trim() || null;
   if (customer.whatsapp !== undefined) customer.whatsapp = normalizeWhatsappE164(customer.whatsapp, customer.phoneRegion)!;
-  normalizeAddress(customer.deliveryAddress);
+  customer.deliveryAddress = normalizeAddress(customer.deliveryAddress);
 }
 
 export function normalizeWhatsappE164(value: string, explicitRegion?: string): string | null {

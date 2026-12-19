@@ -11,6 +11,9 @@ test("country snapshot contains every assigned alpha-2 country and common code a
   assert.equal(normalizeCountryCode("ISL"), "IS");
   assert.equal(normalizeCountryCode("352"), "IS");
   assert.equal(normalizeCountryCode("United Kingdom"), "GB");
+  assert.equal(normalizeCountryCode("Guinea Bissau"), "GW");
+  assert.equal(normalizeCountryCode("Timor Leste"), "TL");
+  assert.equal(normalizeCountryCode("Virgin Islands (U.S.)"), "VI");
   assert.equal(normalizeCountryCode("UK"), "GB");
   assert.equal(normalizeCountryCode("ZZ"), undefined);
   assert.equal(getCountry("is")?.name, "Iceland");

@@ -8,7 +8,7 @@ export const countries = Object.freeze(iso31661
 
 const byAlpha2 = new Map(countries.map((country) => [country.code, country]));
 const byAlpha3 = new Map(countries.map((country) => [country.alpha3, country]));
-const byName = new Map(countries.map((country) => [country.name.toLocaleUpperCase("en-US"), country]));
+const byName = new Map(countries.map((country) => [normalized(country.name), country]));
 const aliases = new Map([["UK", "GB"], ["UNITED KINGDOM", "GB"], ["USA", "US"], ["EL", "GR"]]);
 
 function normalized(value) {

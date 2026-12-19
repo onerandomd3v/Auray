@@ -5494,7 +5494,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         name: "Guest Checkout Test",
         email: `guest-${randomUUID()}@example.invalid`,
         phone: "+2348000000000",
-        deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "Lagos", country: "NG" },
+        deliveryAddress: { line1: "10 Sample Road", city: "Lagos", state: "NG-LA", country: "NG" },
       };
       const items = [
         { variantId: fixture.variantIds[0]!, quantity: 1 },
@@ -5611,10 +5611,10 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.match(rawPaymentToken, /^[A-Za-z0-9_-]{43}$/);
 
       const persisted = (await pool.query<{
-        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date; whatsapp: string | null; orderNote: string | null;
+        id: string; checkoutAttemptId: string; total: string; acceptedPolicyContent: string; acceptedPolicyAt: Date; whatsapp: string | null; orderNote: string | null; deliveryAddress: { state: string; country: string };
       }>(`select o.id,o.checkout_attempt_id as "checkoutAttemptId",o.product_total_kobo::text as total,
                  o.accepted_policy_content as "acceptedPolicyContent",o.policy_accepted_at as "acceptedPolicyAt",
-                 o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote"
+                 o.customer_whatsapp as whatsapp,o.customer_order_note as "orderNote",o.delivery_address as "deliveryAddress"
           from orders o where o.order_reference=$1`, [orderReference])).rows[0]!;
       assert.equal(persisted.total, "7500");
       const checkoutCustomer = (await pool.query<{ id:string; customerId:string; sourceOrderId:string }>(
@@ -5625,6 +5625,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(persisted.acceptedPolicyContent, currentPolicy.content);
       assert.ok(persisted.acceptedPolicyAt instanceof Date);
       assert.equal(persisted.whatsapp, "+2348031234567", "checkout normalizes WhatsApp into E.164 inside the transaction");
+      assert.equal(persisted.deliveryAddress.state, "Lagos", "checkout snapshots store canonical subdivision names");
+      assert.equal(persisted.deliveryAddress.country, "NG", "checkout snapshots preserve country codes");
       await pool.query("update orders set customer_whatsapp=$2 where id=$1", [persisted.id, "+6903101"]);
       assert.equal((await pool.query("select customer_whatsapp from orders where id=$1", [persisted.id])).rows[0]?.customer_whatsapp, "+6903101",
         "the migrated PostgreSQL constraint permits the shared parser's valid seven-digit E.164 result");
