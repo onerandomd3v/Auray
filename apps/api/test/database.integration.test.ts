@@ -5597,7 +5597,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "unavailable variants and products roll back their idempotency claims");
 
       const idempotencyKey = `guest-success-${randomUUID()}`;
-      const contactPayload = { ...payload, customer: { ...customer, whatsapp: "00 234 (803) 123-4567", orderNote: "  Please call first  " } };
+      const contactPayload = { ...payload, customer: { ...customer, deliveryAddress: { ...customer.deliveryAddress, state: "NG-LA" }, whatsapp: "00 234 (803) 123-4567", orderNote: "  Please call first  " } };
       const created = await commerce.checkout(idempotencyKey, contactPayload);
       assert.equal(created.replay, false);
       if (created.replay) assert.fail("first successful checkout must return its token once");
