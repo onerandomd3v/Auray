@@ -140,6 +140,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const parserStatus = this.getParserStatus(exception);
     const status = exception instanceof HttpException ? exception.getStatus()
       : parserStatus ?? (malformedJson ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR);
+    if (status === HttpStatus.TOO_MANY_REQUESTS && body.code === "RATE_LIMITED" && Number.isSafeInteger(body.retryAfterSeconds)
+      && Number(body.retryAfterSeconds) > 0 && Number(body.retryAfterSeconds) <= 86_460) {
+      response.setHeader("Retry-After", String(body.retryAfterSeconds));
+    }
     const isValidation = body.code === "VALIDATION_FAILED";
     const code = malformedJson ? "MALFORMED_JSON"
       : typeof body.code === "string" && /^[A-Z][A-Z0-9_]{0,79}$/.test(body.code) ? body.code

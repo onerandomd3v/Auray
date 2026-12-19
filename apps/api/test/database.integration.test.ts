@@ -46,7 +46,7 @@ import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-a
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 import type { ObjectStorage } from "../src/providers/contracts.js";
-import { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { CustomerAuthRateLimitError, CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
 import { decryptDeliveryMaterial, randomToken, signClientIp } from "../src/customer-auth/customer-auth-crypto.js";
 
 async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
@@ -299,6 +299,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(concurrentVerify.filter(Boolean).length, 1, "the challenge is consumed once under concurrent verification");
   const independentDelivery = await pool.query<{ delivery_ciphertext: string | null }>("select delivery_ciphertext from customer_auth_challenges where id=$1", [independentChallenge.challengeId]);
   assert.ok(independentDelivery.rows[0]?.delivery_ciphertext, "verifying one browser flow preserves another flow's pending delivery material");
+  const throttledEmail = `throttled-${randomUUID()}@example.test`;
+  const throttledFlow = randomToken();
+  for (let request = 0; request < 3; request++) await customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest);
+  await assert.rejects(customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest), (error: unknown) => {
+    if (!(error instanceof CustomerAuthRateLimitError)) return false;
+    const response = error.getResponse();
+    return typeof response === "object" && response !== null && "retryAfterSeconds" in response && Number((response as { retryAfterSeconds: unknown }).retryAfterSeconds) > 0;
+  }, "email throttles expose a computed delay for the Retry-After header");
   const verifiedSession = concurrentVerify.find(Boolean)!;
   const sessionState = await customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest);
   assert.equal(sessionState.email, customerEmail);
@@ -341,9 +349,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(cleanupCounts.deliveryEventsDeleted, 1, "only the event whose received timestamp also passed retention is deleted");
   const retainedEvent = await pool.query<{ count: string }>("select count(*)::text as count from email_delivery_events where outbox_id=$1", [challenge.delivery_outbox_id]);
   assert.equal(retainedEvent.rows[0]?.count, "1");
-  assert.equal(cleanupCounts.ciphertextsErased, 2);
-  assert.equal(cleanupCounts.outboxRowsDeleted, 2);
-  assert.equal(cleanupCounts.challengesDeleted, 3);
+  assert.equal(cleanupCounts.ciphertextsErased, 3);
+  assert.equal(cleanupCounts.outboxRowsDeleted, 3);
+  assert.equal(cleanupCounts.challengesDeleted, 4);
   assert.equal(cleanupCounts.sessionsDeleted, 1);
   assert.equal(cleanupCounts.identitiesDeleted, 1);
   assert.ok(cleanupCounts.rateBucketsDeleted > 0);

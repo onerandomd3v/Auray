@@ -8,6 +8,7 @@ import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSec
 
 const RESEND_SECONDS = 60;
 const MAX_ACTIVE_CHALLENGES = 3;
+export const CUSTOMER_CHALLENGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DELIVERY_HARD_LIMIT_15M = 100;
 const DELIVERY_HARD_LIMIT_1D = 1_000;
 
@@ -102,9 +103,10 @@ export class CustomerAuthService {
     for (const identity of stable) await client.query("select pg_advisory_xact_lock(hashtextextended($1, 614229))", [identity]);
   }
 
-  private async consumeLimit(client: PoolClient, scope: string, subject: string, seconds: number, maximum: number): Promise<boolean> {
+  private async consumeLimit(client: PoolClient, scope: string, subject: string, seconds: number, maximum: number): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
     await this.incrementLimit(client, scope, subject);
-    return (await this.countLimit(client, scope, subject, seconds)) <= maximum;
+    const allowed = (await this.countLimit(client, scope, subject, seconds)) <= maximum;
+    return { allowed, retryAfterSeconds: allowed ? 0 : await this.retryAfterSeconds(client, scope, subject, seconds, maximum) };
   }
 
   private async incrementLimit(client: PoolClient, scope: string, subject: string): Promise<void> {
@@ -134,12 +136,36 @@ export class CustomerAuthService {
     return Number(counts.rows[0]?.count ?? 0);
   }
 
-  private async limitResult(client: PoolClient, email: string | null, ip: string, mode: "challenge" | "verify"): Promise<boolean> {
-    const scopes = mode === "challenge"
-      ? ["challenge_ip_15m"]
-      : ["verify_ip_15m"];
-    if (email) scopes.push(mode === "challenge" ? "challenge_email_15m" : "verify_email_15m");
-    if (email && mode === "challenge") scopes.push("challenge_email_1d");
+  private async retryAfterSeconds(client: PoolClient, scope: string, subject: string, seconds: number, maximum: number): Promise<number> {
+    const hashes = this.subjectHashes(scope, subject).map((entry) => entry.hash);
+    const buckets = await client.query<{ subjectKeyHash: string; windowStartedAt: Date; requestCount: number; databaseNow: Date }>(
+      `select subject_key_hash as "subjectKeyHash",window_started_at as "windowStartedAt",request_count as "requestCount",statement_timestamp() as "databaseNow"
+         from customer_auth_rate_limits where scope=$1 and subject_key_hash=any($2::varchar[])
+          and window_started_at >= date_trunc('minute',statement_timestamp()-($3::double precision * interval '1 second'))
+        order by subject_key_hash,window_started_at`, [scope, hashes, seconds]);
+    const byHash = new Map<string, Array<{ startedAt: Date; count: number }>>();
+    for (const bucket of buckets.rows) {
+      const values = byHash.get(bucket.subjectKeyHash) ?? [];
+      values.push({ startedAt: bucket.windowStartedAt, count: bucket.requestCount });
+      byHash.set(bucket.subjectKeyHash, values);
+    }
+    const now = buckets.rows[0]?.databaseNow.getTime() ?? Date.now();
+    let retryAt = now;
+    for (const values of byHash.values()) {
+      let remaining = values.reduce((total, bucket) => total + bucket.count, 0);
+      if (remaining <= maximum) continue;
+      for (const bucket of values) {
+        remaining -= bucket.count;
+        if (remaining <= maximum) {
+          retryAt = Math.max(retryAt, bucket.startedAt.getTime() + (seconds + 60) * 1_000);
+          break;
+        }
+      }
+    }
+    return Math.max(1, Math.ceil((retryAt - now) / 1_000));
+  }
+
+  private async limitResult(client: PoolClient, email: string | null, ip: string, mode: "challenge" | "verify"): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
     await this.lockSubjects(client, [
       { scope: "ip", subject: ip },
       ...(email ? [{ scope: "email", subject: emailRateLimitSubject(email) }] : []),
@@ -147,10 +173,9 @@ export class CustomerAuthService {
     const checks: Array<[string, string, number, number]> = mode === "challenge"
       ? [["challenge_ip_15m", ip, 15 * 60, 20], ...(email ? [["challenge_email_15m", email, 15 * 60, 3] as [string, string, number, number], ["challenge_email_1d", email, 24 * 60 * 60, 10] as [string, string, number, number]] : [])]
       : [["verify_ip_15m", ip, 15 * 60, 20], ...(email ? [["verify_email_15m", email, 15 * 60, 10] as [string, string, number, number]] : [])];
-    const results: boolean[] = [];
+    const results = [];
     for (const [scope, subject, windowSeconds, maximum] of checks) results.push(await this.consumeLimit(client, scope, subject, windowSeconds, maximum));
-    await client.query("delete from customer_auth_rate_limits where window_started_at < statement_timestamp() - interval '48 hours'");
-    return results.every(Boolean);
+    return { allowed: results.every((result) => result.allowed), retryAfterSeconds: Math.max(0, ...results.map((result) => result.retryAfterSeconds)) };
   }
 
   private async requireEnabled(request: CustomerAuthRequest, checkOrigin = true): Promise<{ ip: string }> {
@@ -175,7 +200,7 @@ export class CustomerAuthService {
           where canonical_email=$1 and flow_id_hash=$2 and consumed_at is null and superseded_at is null and expires_at > clock_timestamp()
           order by created_at desc limit 1 for update`, [email, flowHash]);
       const previous = current.rows[0];
-      if (!limitsOk) return { accepted: false as const, challengeId: previous?.id };
+      if (!limitsOk.allowed) return { accepted: false as const, challengeId: previous?.id, retryAfterSeconds: limitsOk.retryAfterSeconds };
       if (previous?.resend_blocked) return { accepted: true as const, challengeId: previous.id };
       if (previous && previous.attempt_count >= 5) return { accepted: false as const, challengeId: undefined };
       const activeCount = await client.query<{ count: string }>(
@@ -204,16 +229,16 @@ export class CustomerAuthService {
       await client.query("update customer_auth_challenges set delivery_outbox_id=$2 where id=$1", [challengeId, outboxId]);
       return { accepted: true as const, challengeId };
     });
-    if (!allowed.accepted || !allowed.challengeId) throw new CustomerAuthRateLimitError();
+    if (!allowed.accepted || !allowed.challengeId) throw new CustomerAuthRateLimitError(allowed.retryAfterSeconds);
     return { accepted: true, challengeId: allowed.challengeId, retryAfterSeconds: RESEND_SECONDS };
   }
 
   async verifyCode(challengeId: string, code: string, flowToken: string, request: CustomerAuthRequest): Promise<CustomerAuthSessionResult | undefined> {
     const { ip } = await this.requireEnabled(request);
     const flowHash = validToken(flowToken) ? hashSecret(flowToken) : hashSecret("invalid-flow");
-    if (!/^[0-9a-f-]{36}$/i.test(challengeId) || !validToken(flowToken)) {
+    if (!CUSTOMER_CHALLENGE_ID_PATTERN.test(challengeId) || !validToken(flowToken)) {
       const ipAllowed = await this.transaction((client) => this.limitResult(client, null, ip, "verify"));
-      if (!ipAllowed) throw new CustomerAuthRateLimitError();
+      if (!ipAllowed.allowed) throw new CustomerAuthRateLimitError(ipAllowed.retryAfterSeconds);
       return undefined;
     }
     const macRing = keyring(this.env, "CUSTOMER_OTP_HMAC");
@@ -226,17 +251,17 @@ export class CustomerAuthService {
       );
       const emailForLock = lookup.rows[0]?.canonical_email;
       await this.lockSubjects(client, [{ scope: "ip", subject: ip }, ...(emailForLock ? [{ scope: "email", subject: emailRateLimitSubject(emailForLock) }] : [])]);
-      const ipAllowed = await this.consumeLimit(client, "verify_ip_15m", ip, 15 * 60, 20);
-      const emailAllowed = emailForLock
+      const ipLimit = await this.consumeLimit(client, "verify_ip_15m", ip, 15 * 60, 20);
+      const emailLimit = emailForLock
         ? await this.consumeLimit(client, "verify_email_15m", emailForLock, 15 * 60, 10)
-        : true;
+        : { allowed: true, retryAfterSeconds: 0 };
       const challengeResult = await client.query<{ id: string; canonical_email: string; flow_id_hash: string; code_mac: string; mac_key_id: string; attempt_count: number }>(
         `select id,canonical_email,flow_id_hash,code_mac,mac_key_id,attempt_count from customer_auth_challenges
           where id=$1 and flow_id_hash=$2 and consumed_at is null and superseded_at is null and expires_at > clock_timestamp()
           for update`, [challengeId, flowHash]);
       const challenge = challengeResult.rows[0];
-      if (!challenge) return { session: undefined, rateLimited: !ipAllowed };
-      if (!ipAllowed || !emailAllowed) return { session: undefined, rateLimited: true };
+      if (!challenge) return { session: undefined, rateLimited: !ipLimit.allowed, retryAfterSeconds: ipLimit.retryAfterSeconds };
+      if (!ipLimit.allowed || !emailLimit.allowed) return { session: undefined, rateLimited: true, retryAfterSeconds: Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds) };
       if (challenge.attempt_count >= 5) return { session: undefined, rateLimited: false };
       const macKey = macRing.keys.get(challenge.mac_key_id);
       const matches = !!macKey && safeEqualHex(challenge.code_mac, createOtpMac(macKey, challenge.id, flowHash, challenge.canonical_email, code));
@@ -258,7 +283,7 @@ export class CustomerAuthService {
          returning absolute_expires_at as expires_at`, [identityId, hashSecret(token), hashSecret(csrf)]);
       return { session: { sessionBearer: token, csrfToken: csrf, expiresAt: new Date(session.rows[0]!.expires_at).toISOString() }, rateLimited: false };
     });
-    if (result && "rateLimited" in result && result.rateLimited) throw new CustomerAuthRateLimitError();
+    if (result && "rateLimited" in result && result.rateLimited) throw new CustomerAuthRateLimitError(result.retryAfterSeconds);
     return result && "session" in result ? result.session : undefined;
   }
 
@@ -458,6 +483,6 @@ export class CustomerAuthService {
 }
 
 export class CustomerAuthRateLimitError extends HttpException {
-  constructor() { super({ code: "RATE_LIMITED" }, 429); }
+  constructor(retryAfterSeconds = RESEND_SECONDS) { super({ code: "RATE_LIMITED", retryAfterSeconds }, 429); }
 }
 export class CustomerAuthSessionError extends Error {}

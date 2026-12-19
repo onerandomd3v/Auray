@@ -135,3 +135,26 @@ test("customer auth BFF bounds streamed JSON before calling the API", async () =
   assert.equal(result.status, 413);
   assert.equal(calledUpstream, false);
 });
+
+test("customer auth BFF rejects malformed challenge identifiers before the API lookup", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/auth/verify", {
+    method: "POST", headers: { origin: "http://localhost:3000", cookie: `__Secure-customer-auth-flow=${key()}`, "content-type": "application/json" },
+    body: JSON.stringify({ challengeId: "------------------------------------", code: "001234" }),
+  });
+  const result = await handleCustomerAuth(request, "verify", { env, fetcher: async () => { throw new Error("invalid identifiers must not reach the API"); } });
+  assert.equal(result.status, 422);
+});
+
+test("customer auth BFF preserves a bounded API Retry-After header", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/auth/challenges", {
+    method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" }, body: JSON.stringify({ email: "buyer@example.test" }),
+  });
+  const result = await handleCustomerAuth(request, "challenge", {
+    env,
+    fetcher: async () => Response.json({ code: "RATE_LIMITED" }, { status: 429, headers: { "Retry-After": "900" } }),
+  });
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get("retry-after"), "900");
+});

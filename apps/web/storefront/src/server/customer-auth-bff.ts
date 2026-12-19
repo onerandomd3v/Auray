@@ -69,9 +69,10 @@ function error(status: number, code: string): Response {
 
 const privateHeadersResponseHeaders = { "Cache-Control": "private, no-store, max-age=0", "Pragma": "no-cache", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow, noarchive" };
 
-function response(status: number, payload: unknown, cookies: string[] = []): Response {
+function response(status: number, payload: unknown, cookies: string[] = [], extraHeaders: Record<string, string> = {}): Response {
   const headers = new Headers(privateHeadersResponseHeaders);
   for (const value of cookies) headers.append("Set-Cookie", value);
+  for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
   return Response.json(payload, { status, headers });
 }
 
@@ -142,7 +143,7 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     if (parsed instanceof Response) return parsed;
     body = parsed;
     const expected = action === "challenge" ? new Set(["email"]) : new Set(["challengeId", "code"]);
-    if (Object.keys(body).some((key) => !expected.has(key)) || action === "challenge" && (typeof body.email !== "string" || body.email.length > 320) || action === "verify" && (typeof body.challengeId !== "string" || typeof body.code !== "string" || !/^[0-9a-f-]{36}$/i.test(body.challengeId) || !/^\d{6}$/.test(body.code))) return error(422, "VALIDATION_FAILED");
+    if (Object.keys(body).some((key) => !expected.has(key)) || action === "challenge" && (typeof body.email !== "string" || body.email.length > 320) || action === "verify" && (typeof body.challengeId !== "string" || typeof body.code !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.challengeId) || !/^\d{6}$/.test(body.code))) return error(422, "VALIDATION_FAILED");
   }
   let upstream: Response;
   try {
@@ -156,7 +157,10 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     const status = upstream.status === 429 ? 429 : upstream.status === 401 ? 401 : upstream.status === 422 ? 422 : upstream.status === 403 ? 403 : 503;
     const safeCode = code === "RATE_LIMITED" ? code : status === 401 ? (action === "session" || action === "logout" ? "CUSTOMER_AUTH_REQUIRED" : "CUSTOMER_AUTH_INVALID") : status === 422 ? "VALIDATION_FAILED" : status === 403 ? "CSRF_INVALID" : "CUSTOMER_AUTH_UNAVAILABLE";
     const cookies = action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : [];
-    return response(status, { error: { code: safeCode, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, cookies);
+    const retryAfter = upstream.headers.get("retry-after");
+    const retryHeaders: Record<string, string> = {};
+    if (status === 429 && retryAfter && /^[1-9][0-9]{0,4}$/.test(retryAfter) && Number(retryAfter) <= 86_460) retryHeaders["Retry-After"] = retryAfter;
+    return response(status, { error: { code: safeCode, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, cookies, retryHeaders);
   }
   const data = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
   if (action === "challenge") {

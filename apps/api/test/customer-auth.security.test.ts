@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import type { ArgumentsHost } from "@nestjs/common";
+import { ApiExceptionFilter } from "../src/http/api-exception.filter.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, parseCustomerBffKeyring, parseCustomerKeyring } from "../src/customer-auth/customer-auth-crypto.js";
-import { canonicalCustomerEmail, CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
 import { validateEnvironment } from "../src/runtime-config.js";
 import { createApiApplication } from "../src/main.js";
 import { AppModule } from "../src/app.module.js";
@@ -24,6 +26,26 @@ test("customer OTP delivery ciphertext is bound to challenge, flow and normalize
 test("customer email canonicalization preserves local-part case and normalizes the domain", () => {
   assert.equal(canonicalCustomerEmail("  Buyer.Name@EXAMPLE.COM  "), "Buyer.Name@example.com");
   assert.equal(canonicalCustomerEmail("ｂｕｙｅｒ＠ＥＸＡＭＰＬＥ．ＣＯＭ"), "buyer@example.com");
+});
+
+test("customer challenge identifiers must have canonical UUID structure", () => {
+  assert.equal(CUSTOMER_CHALLENGE_ID_PATTERN.test(id), true);
+  assert.equal(CUSTOMER_CHALLENGE_ID_PATTERN.test("------------------------------------"), false);
+  assert.equal(CUSTOMER_CHALLENGE_ID_PATTERN.test("41da06c4-b89b-4088-841e-9fb168dca99"), false);
+});
+
+test("customer authentication throttles include their computed Retry-After value", () => {
+  const headers = new Map<string, string>();
+  const response = {
+    setHeader: (name: string, value: string) => headers.set(name, value),
+    type: () => response,
+    status: () => response,
+    json: () => undefined,
+  };
+  const request = { headers: {}, originalUrl: "/v1/customer/auth/challenges" };
+  const host = { switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }) } as unknown as ArgumentsHost;
+  new ApiExceptionFilter().catch(new CustomerAuthRateLimitError(600), host);
+  assert.equal(headers.get("Retry-After"), "600");
 });
 
 test("customer OTP MAC binds the challenge context and keyrings accept at most active and previous keys", () => {

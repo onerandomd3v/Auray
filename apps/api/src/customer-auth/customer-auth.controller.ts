@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Post, Req, Un
 import { Transform } from "class-transformer";
 import { IsEmail, IsString, Matches, MaxLength } from "class-validator";
 import { CustomerAuthBffGuard } from "./customer-auth-bff.guard.js";
-import { canonicalCustomerEmail, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, type CustomerAuthRequest } from "./customer-auth.service.js";
+import { canonicalCustomerEmail, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, type CustomerAuthRequest } from "./customer-auth.service.js";
 
 class ChallengeDto {
   @Transform(({ value }) => typeof value === "string" ? canonicalCustomerEmail(value) : value)
@@ -10,7 +10,7 @@ class ChallengeDto {
 }
 
 class VerifyDto {
-  @IsString() @Matches(/^[0-9a-f-]{36}$/i) challengeId!: string;
+  @IsString() @Matches(CUSTOMER_CHALLENGE_ID_PATTERN) challengeId!: string;
   @IsString() @Matches(/^\d{6}$/) code!: string;
 }
 
