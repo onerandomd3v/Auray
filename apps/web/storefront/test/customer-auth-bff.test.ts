@@ -44,10 +44,12 @@ test("customer challenge BFF pins its route, binds one flow token and returns no
 test("verification keeps bearer and CSRF material in host-only cookies and logout checks CSRF", async () => {
   const env = environment();
   const flowToken = key();
+  const attackerSelectedSession = key();
+  const issuedSessionBearer = key();
   const flowCookie = `__Secure-customer-auth-flow=${flowToken}`;
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const verifyRequest = new Request("http://localhost:3000/api/customer/auth/verify", {
-    method: "POST", headers: { origin: "http://localhost:3000", cookie: flowCookie, "content-type": "application/json" },
+    method: "POST", headers: { origin: "http://localhost:3000", cookie: `${flowCookie}; __Host-customer-session=${attackerSelectedSession}`, "content-type": "application/json" },
     body: JSON.stringify({ challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", code: "003912" }),
   });
   const verified = await handleCustomerAuth(verifyRequest, "verify", {
@@ -55,7 +57,8 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
     fetcher: async (_input, init) => {
       const headers = new Headers(init?.headers);
       assert.equal(headers.get("x-customer-auth-flow"), flowToken);
-      return Response.json({ sessionBearer: key(), csrfToken: key(), expiresAt });
+      assert.equal(headers.has("authorization"), false, "OTP verification does not forward or upgrade a preexisting session credential");
+      return Response.json({ sessionBearer: issuedSessionBearer, csrfToken: key(), expiresAt });
     },
   });
   const verifyPayload = await verified.json();
@@ -70,6 +73,8 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
   const csrf = csrfCookie.split(";", 1)[0]!.split("=", 2)[1]!;
   const session = cookies.find((value) => value.startsWith("__Host-customer-session="))!.split(";", 1)[0]!.split("=", 2)[1]!;
   assert.notEqual(session, flowToken, "verification replaces the browser flow credential with a fresh session bearer");
+  assert.notEqual(session, attackerSelectedSession, "verification overwrites an attacker-selected cookie with the newly issued session bearer");
+  assert.equal(session, issuedSessionBearer);
   assert.notEqual(session, csrf, "the session bearer and readable CSRF token are independent secrets");
   const invalidLogout = new Request("http://localhost:3000/api/customer/auth/session", {
     method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": key() },
