@@ -46,7 +46,7 @@ import { AdminAuthService, hashPassword, matchingTotpStep } from "../src/admin-a
 import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
 import { ProductMediaService } from "../src/catalogue/product-media.service.js";
 import type { ObjectStorage } from "../src/providers/contracts.js";
-import { CustomerAuthRateLimitError, CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError } from "../src/customer-auth/customer-auth.service.js";
 import { decryptDeliveryMaterial, randomToken, signClientIp } from "../src/customer-auth/customer-auth-crypto.js";
 
 async function waitForLockWaiters(pool: Pool, expected: number, pattern: string, timeoutMs = 5_000): Promise<void> {
@@ -238,6 +238,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const customerEmail = `auth-${randomUUID()}@example.test`;
   const customerFlow = randomToken();
   const challengeResponse = await customerAuth.requestCode(customerEmail, customerFlow, customerRequest);
+  assert.deepEqual(Object.keys(challengeResponse).sort(), ["accepted", "challengeId", "retryAfterSeconds"], "challenge responses do not expose the OTP or an identity credential");
   const challengeRow = await pool.query<{ flow_id_hash: string; canonical_email: string; delivery_ciphertext: string; delivery_key_id: string; delivery_outbox_id: string }>(
     "select flow_id_hash,canonical_email,delivery_ciphertext,delivery_key_id,delivery_outbox_id from customer_auth_challenges where id=$1",
     [challengeResponse.challengeId],
@@ -292,26 +293,121 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(await staleDelivery, undefined, "OTP delivery is revalidated after waiting for global capacity");
   const afterStaleReservation = await pool.query<{ scope: string; count: string }>("select scope,sum(request_count)::text as count from customer_auth_rate_limits where scope in ('delivery_15m','delivery_1d') group by scope order by scope");
   assert.deepEqual(afterStaleReservation.rows, beforeStaleReservation.rows, "a stale OTP does not consume delivery capacity");
+
+  const expiringLeaseChallenge = await customerAuth.requestCode(`lease-${randomUUID()}@example.test`, randomToken(), customerRequest);
+  const expiringLeaseRow = await pool.query<{ delivery_outbox_id: string; recipient: string }>("select delivery_outbox_id,canonical_email as recipient from customer_auth_challenges where id=$1", [expiringLeaseChallenge.challengeId]);
+  const expiringOutboxId = expiringLeaseRow.rows[0]!.delivery_outbox_id;
+  await pool.query("update email_outbox set status='processing',attempt_count=1,claimed_until=clock_timestamp()+interval '700 milliseconds' where id=$1", [expiringOutboxId]);
+  const leaseLock = await pool.connect();
+  try {
+    await leaseLock.query("begin");
+    await leaseLock.query("select id from email_outbox where id=$1 for update", [expiringOutboxId]);
+    const pendingExpiredLease = customerAuth.createOtpMessage(expiringLeaseChallenge.challengeId, expiringOutboxId, 1,
+      expiringLeaseRow.rows[0]!.recipient, "orders@example.test", `customer-auth:${expiringLeaseChallenge.challengeId}`);
+    await waitForLockWaiters(pool, 1, "from email_outbox where id=$1 for update");
+    await new Promise((resolve) => setTimeout(resolve, 850));
+    await leaseLock.query("commit");
+    assert.equal(await pendingExpiredLease, undefined, "an expired outbox lease is rejected after waiting on its row lock");
+  } finally {
+    await leaseLock.query("rollback").catch(() => undefined);
+    leaseLock.release();
+  }
+  assert.equal(await customerAuth.verifyCode(challengeResponse.challengeId, otp!, randomToken(), customerRequest), undefined,
+    "a code cannot be verified from a different browser flow");
   const concurrentVerify = await Promise.all([
     customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
     customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest),
   ]);
   assert.equal(concurrentVerify.filter(Boolean).length, 1, "the challenge is consumed once under concurrent verification");
+  assert.equal(await customerAuth.verifyCode(challengeResponse.challengeId, otp!, customerFlow, customerRequest), undefined, "a consumed OTP cannot be replayed");
   const independentDelivery = await pool.query<{ delivery_ciphertext: string | null }>("select delivery_ciphertext from customer_auth_challenges where id=$1", [independentChallenge.challengeId]);
   assert.ok(independentDelivery.rows[0]?.delivery_ciphertext, "verifying one browser flow preserves another flow's pending delivery material");
   const throttledEmail = `throttled-${randomUUID()}@example.test`;
   const throttledFlow = randomToken();
+  const peerCustomerAuth = new CustomerAuthService(pool, customerEnv);
   await customerAuth.requestCode(throttledEmail, throttledFlow, customerRequest);
-  await customerAuth.requestCode(throttledEmail.toLowerCase(), throttledFlow, customerRequest);
+  await peerCustomerAuth.requestCode(throttledEmail.toLowerCase(), throttledFlow, customerRequest);
   await customerAuth.requestCode(throttledEmail.toUpperCase(), throttledFlow, customerRequest);
   await assert.rejects(customerAuth.requestCode(`Throttled-${throttledEmail.slice("throttled-".length)}`, throttledFlow, customerRequest), (error: unknown) => {
     if (!(error instanceof CustomerAuthRateLimitError)) return false;
     const response = error.getResponse();
     return typeof response === "object" && response !== null && "retryAfterSeconds" in response && Number((response as { retryAfterSeconds: unknown }).retryAfterSeconds) > 0;
   }, "email throttles expose a computed delay for the Retry-After header");
+
+  const knownMailboxResponse = await customerAuth.requestCode(customerEmail, randomToken(), customerRequest);
+  const unknownMailboxResponse = await peerCustomerAuth.requestCode(`unverified-${randomUUID()}@example.test`, randomToken(), customerRequest);
+  assert.deepEqual(Object.keys(knownMailboxResponse).sort(), Object.keys(unknownMailboxResponse).sort(), "known and unknown email addresses receive the same challenge response shape");
+  assert.equal(knownMailboxResponse.accepted, unknownMailboxResponse.accepted);
+  const enumerationChallengeIds = [knownMailboxResponse.challengeId, unknownMailboxResponse.challengeId];
+  const enumerationOutboxIds = await pool.query<{ id: string }>("select delivery_outbox_id as id from customer_auth_challenges where id=any($1::uuid[])", [enumerationChallengeIds]);
+  await pool.query("delete from email_outbox where id=any($1::uuid[])", [enumerationOutboxIds.rows.map((row) => row.id)]);
+  await pool.query("delete from customer_auth_challenges where id=any($1::uuid[])", [enumerationChallengeIds]);
+
+  const resendEmail = `resend-${randomUUID()}@example.test`;
+  const resendFlow = randomToken();
+  const firstResendChallenge = await customerAuth.requestCode(resendEmail, resendFlow, customerRequest);
+  const firstResendRow = await pool.query<{ flow_id_hash: string; canonical_email: string; delivery_ciphertext: string }>(
+    "select flow_id_hash,canonical_email,delivery_ciphertext from customer_auth_challenges where id=$1", [firstResendChallenge.challengeId]);
+  const firstResendOtp = decryptDeliveryMaterial(Buffer.from(customerKeys.delivery, "base64url"), firstResendChallenge.challengeId,
+    firstResendRow.rows[0]!.flow_id_hash, firstResendRow.rows[0]!.canonical_email, firstResendRow.rows[0]!.delivery_ciphertext)!;
+  await pool.query("update customer_auth_challenges set created_at=clock_timestamp()-interval '61 seconds',resend_after=clock_timestamp()-interval '1 second' where id=$1", [firstResendChallenge.challengeId]);
+  const concurrentResends = await Promise.all([
+    customerAuth.requestCode(resendEmail, resendFlow, customerRequest),
+    peerCustomerAuth.requestCode(resendEmail, resendFlow, customerRequest),
+  ]);
+  assert.equal(concurrentResends[0]?.challengeId, concurrentResends[1]?.challengeId, "concurrent resends in one flow converge on one replacement challenge");
+  assert.equal(await customerAuth.verifyCode(firstResendChallenge.challengeId, firstResendOtp, resendFlow, customerRequest), undefined,
+    "a successful resend invalidates its predecessor code");
+  const resendState = await pool.query<{ active: string; superseded: string }>(
+    `select count(*) filter(where consumed_at is null and superseded_at is null and expires_at > clock_timestamp())::text as active,
+            count(*) filter(where superseded_at is not null)::text as superseded
+       from customer_auth_challenges where canonical_email=$1 and flow_id_hash=$2`, [resendEmail, createHash("sha256").update(resendFlow).digest("hex")]);
+  assert.deepEqual(resendState.rows[0], { active: "1", superseded: "1" }, "same-flow resend serializes and supersedes only the previous challenge");
+  const resendChallenges = await pool.query<{ id: string; delivery_outbox_id: string }>(
+    "select id,delivery_outbox_id from customer_auth_challenges where canonical_email=$1 and flow_id_hash=$2", [resendEmail, createHash("sha256").update(resendFlow).digest("hex")]);
+  await pool.query("delete from email_outbox where id=any($1::uuid[])", [resendChallenges.rows.map((row) => row.delivery_outbox_id)]);
+  await pool.query("delete from customer_auth_challenges where id=any($1::uuid[])", [resendChallenges.rows.map((row) => row.id)]);
+
+  const expiredEmail = `expired-${randomUUID()}@example.test`;
+  const expiredFlow = randomToken();
+  const expiredChallenge = await customerAuth.requestCode(expiredEmail, expiredFlow, customerRequest);
+  const expiredRow = await pool.query<{ flow_id_hash: string; canonical_email: string; delivery_ciphertext: string; delivery_outbox_id: string }>(
+    "select flow_id_hash,canonical_email,delivery_ciphertext,delivery_outbox_id from customer_auth_challenges where id=$1", [expiredChallenge.challengeId]);
+  const expiredOtp = decryptDeliveryMaterial(Buffer.from(customerKeys.delivery, "base64url"), expiredChallenge.challengeId,
+    expiredRow.rows[0]!.flow_id_hash, expiredRow.rows[0]!.canonical_email, expiredRow.rows[0]!.delivery_ciphertext)!;
+  await pool.query("update customer_auth_challenges set created_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 second' where id=$1", [expiredChallenge.challengeId]);
+  assert.equal(await customerAuth.verifyCode(expiredChallenge.challengeId, expiredOtp, expiredFlow, customerRequest), undefined, "an expired OTP cannot verify or create a session");
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities where canonical_email=$1", [expiredEmail])).rows[0]!.count), 0);
+  await pool.query("delete from email_outbox where id=$1", [expiredRow.rows[0]!.delivery_outbox_id]);
+  await pool.query("delete from customer_auth_challenges where id=$1", [expiredChallenge.challengeId]);
   const verifiedSession = concurrentVerify.find(Boolean)!;
   const sessionState = await customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest);
   assert.equal(sessionState.email, customerEmail);
+
+  const sessionTokenHash = createHash("sha256").update(verifiedSession.sessionBearer).digest("hex");
+  const assertExpiryAfterSessionLockWait = async (expiry: "idle_expires_at" | "absolute_expires_at"): Promise<void> => {
+    const setExpiry = expiry === "idle_expires_at"
+      ? "update customer_sessions set idle_expires_at=clock_timestamp()+interval '700 milliseconds' where token_hash=$1"
+      : "with deadline as (select clock_timestamp()+interval '700 milliseconds' as at) update customer_sessions set idle_expires_at=deadline.at,absolute_expires_at=deadline.at from deadline where token_hash=$1";
+    await pool.query(setExpiry, [sessionTokenHash]);
+    const locker = await pool.connect();
+    try {
+      await locker.query("begin");
+      await locker.query("select id from customer_sessions where token_hash=$1 for update", [sessionTokenHash]);
+      const pendingCheck = customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await locker.query("commit");
+      await assert.rejects(pendingCheck, (error: unknown) => error instanceof CustomerAuthSessionError,
+        `session lookup waiting beyond ${expiry} must reject using live database time`);
+    } finally {
+      await locker.query("rollback").catch(() => undefined);
+      locker.release();
+    }
+  };
+  await assertExpiryAfterSessionLockWait("idle_expires_at");
+  await assertExpiryAfterSessionLockWait("absolute_expires_at");
+  await pool.query("update customer_sessions set idle_expires_at=clock_timestamp()+interval '30 minutes',absolute_expires_at=clock_timestamp()+interval '24 hours' where token_hash=$1", [sessionTokenHash]);
+  assert.equal((await customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest)).authenticated, true);
   await customerAuth.logout(verifiedSession.sessionBearer, verifiedSession.csrfToken, customerRequest);
   await assert.rejects(customerAuth.currentSession(verifiedSession.sessionBearer, customerRequest));
 
@@ -354,19 +450,31 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("update customer_auth_challenges set created_at=clock_timestamp()-interval '31 days',expires_at=clock_timestamp()-interval '1 second',metadata_delete_after=clock_timestamp()-interval '31 days'");
   await pool.query("update customer_sessions set metadata_delete_after=clock_timestamp()-interval '31 days'");
   await pool.query("update customer_identities set verified_at=clock_timestamp()-interval '31 days'");
+  const noOrderIdentityEmail = `no-order-${randomUUID()}@example.test`;
+  await pool.query("insert into customer_identities(canonical_email,verified_at) values($1,clock_timestamp())", [noOrderIdentityEmail]);
   await pool.query("update customer_auth_rate_limits set window_started_at=clock_timestamp()-interval '49 hours'");
+  const expectedCleanup = await pool.query<{ ciphertexts: string; outbox: string; challenges: string; sessions: string; identities: string; rates: string }>(
+    `select
+       (select count(*)::text from customer_auth_challenges where expires_at <= statement_timestamp() and delivery_ciphertext is not null) as ciphertexts,
+       (select count(*)::text from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days' and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id)) as outbox,
+       (select count(*)::text from customer_auth_challenges where metadata_delete_after <= statement_timestamp()) as challenges,
+       (select count(*)::text from customer_sessions where metadata_delete_after <= statement_timestamp()) as sessions,
+       (select count(*)::text from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id and s.metadata_delete_after > statement_timestamp())) as identities,
+       (select count(*)::text from customer_auth_rate_limits where window_started_at < statement_timestamp()-interval '48 hours') as rates`);
   customerEnv.CUSTOMER_AUTH_ENABLED = "false";
   const cleanupCounts = await customerAuth.cleanupExpiredMetadata();
   customerEnv.CUSTOMER_AUTH_ENABLED = "true";
   assert.equal(cleanupCounts.deliveryEventsDeleted, 1, "only the event whose received timestamp also passed retention is deleted");
   const retainedEvent = await pool.query<{ count: string }>("select count(*)::text as count from email_delivery_events where outbox_id=$1", [challenge.delivery_outbox_id]);
   assert.equal(retainedEvent.rows[0]?.count, "1");
-  assert.equal(cleanupCounts.ciphertextsErased, 4);
-  assert.equal(cleanupCounts.outboxRowsDeleted, 5);
-  assert.equal(cleanupCounts.challengesDeleted, 5);
-  assert.equal(cleanupCounts.sessionsDeleted, 1);
-  assert.equal(cleanupCounts.identitiesDeleted, 1);
-  assert.ok(cleanupCounts.rateBucketsDeleted > 0);
+  assert.equal(cleanupCounts.ciphertextsErased, Number(expectedCleanup.rows[0]!.ciphertexts));
+  assert.equal(cleanupCounts.outboxRowsDeleted, Number(expectedCleanup.rows[0]!.outbox));
+  assert.equal(cleanupCounts.challengesDeleted, Number(expectedCleanup.rows[0]!.challenges));
+  assert.equal(cleanupCounts.sessionsDeleted, Number(expectedCleanup.rows[0]!.sessions));
+  assert.equal(cleanupCounts.identitiesDeleted, Number(expectedCleanup.rows[0]!.identities));
+  assert.equal(Number((await pool.query("select count(*)::int as count from customer_identities where canonical_email=$1", [noOrderIdentityEmail])).rows[0]!.count), 0,
+    "an identity with no associated permitted orders is removed once no retained session references it");
+  assert.equal(cleanupCounts.rateBucketsDeleted, Math.min(1000, Number(expectedCleanup.rows[0]!.rates)));
   const revisionColumns = await pool.query<{ table_name: string; column_name: string }>(
     "select table_name,column_name from information_schema.columns where table_schema='public' and column_name='revision' and table_name=any($1::text[])",
     [["product_categories", "products", "product_variants", "variant_stock"]],

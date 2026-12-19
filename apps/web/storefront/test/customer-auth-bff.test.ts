@@ -69,6 +69,14 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
 
   const csrf = csrfCookie.split(";", 1)[0]!.split("=", 2)[1]!;
   const session = cookies.find((value) => value.startsWith("__Host-customer-session="))!.split(";", 1)[0]!.split("=", 2)[1]!;
+  assert.notEqual(session, flowToken, "verification replaces the browser flow credential with a fresh session bearer");
+  assert.notEqual(session, csrf, "the session bearer and readable CSRF token are independent secrets");
+  const invalidLogout = new Request("http://localhost:3000/api/customer/auth/session", {
+    method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": key() },
+  });
+  const rejectedLogout = await handleCustomerAuth(invalidLogout, "logout", { env, fetcher: async () => { assert.fail("invalid CSRF must be rejected before reaching the API"); } });
+  assert.equal(rejectedLogout.status, 403);
+
   const logoutRequest = new Request("http://localhost:3000/api/customer/auth/session", {
     method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": csrf },
   });
@@ -115,10 +123,35 @@ test("production customer-auth transport requires HTTPS even for private Compose
   const env = { ...environment(), NODE_ENV: "production" } as NodeJS.ProcessEnv;
   env.CUSTOMER_API_ORIGIN = "http://api:4000";
   env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "true";
+  env.CUSTOMER_PUBLIC_ORIGIN = "https://shop.example";
   const request = new Request("https://shop.example/api/customer/auth/session", {
-    headers: { cookie: `__Host-customer-session=${key()}` },
+    headers: { cookie: `__Host-customer-session=${key()}`, "cf-connecting-ip": "203.0.113.20" },
   });
-  assert.equal((await handleCustomerAuth(request, "session", { env })).status, 503);
+  let calledUpstream = false;
+  assert.equal((await handleCustomerAuth(request, "session", { env, fetcher: async () => { calledUpstream = true; return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: new Date(Date.now() + 60_000).toISOString() }); } })).status, 503);
+  assert.equal(calledUpstream, false, "private network verification does not authorize cleartext credential forwarding");
+
+  env.CUSTOMER_API_ORIGIN = "https://api.example";
+  const secureResult = await handleCustomerAuth(request, "session", { env, fetcher: async (input) => {
+    assert.equal(String(input), "https://api.example/v1/customer/session");
+    calledUpstream = true;
+    return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  } });
+  assert.equal(secureResult.status, 200);
+  assert.equal(calledUpstream, true);
+});
+
+test("customer logout preserves the session cookie when revocation is unavailable", async () => {
+  const env = environment();
+  const session = key();
+  const csrf = key();
+  const request = new Request("http://localhost:3000/api/customer/auth/session", {
+    method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": csrf },
+  });
+  const result = await handleCustomerAuth(request, "logout", { env, fetcher: async () => Response.json({ error: { code: "INTERNAL_ERROR" } }, { status: 503 }) });
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.getSetCookie().some((value) => value.startsWith("__Host-customer-session=")), false,
+    "a failed revocation leaves the browser able to retry with the original bearer");
 });
 
 test("customer auth BFF bounds streamed JSON before calling the API", async () => {
@@ -144,6 +177,19 @@ test("customer auth BFF rejects malformed challenge identifiers before the API l
   });
   const result = await handleCustomerAuth(request, "verify", { env, fetcher: async () => { throw new Error("invalid identifiers must not reach the API"); } });
   assert.equal(result.status, 422);
+});
+
+test("customer auth BFF rejects malformed challenge identifiers in the API response", async () => {
+  const env = environment();
+  const request = new Request("http://localhost:3000/api/customer/auth/challenges", {
+    method: "POST", headers: { origin: "http://localhost:3000", "content-type": "application/json" }, body: JSON.stringify({ email: "buyer@example.test" }),
+  });
+  const result = await handleCustomerAuth(request, "challenge", {
+    env,
+    fetcher: async () => Response.json({ accepted: true, challengeId: "------------------------------------", retryAfterSeconds: 60 }, { status: 202 }),
+  });
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.getSetCookie().some((value) => value.startsWith("__Secure-customer-auth-flow=")), false);
 });
 
 test("customer auth BFF preserves a bounded API Retry-After header", async () => {

@@ -7,6 +7,7 @@ const CSRF_COOKIE = "__Host-customer-csrf";
 const MAX_BODY_BYTES = 16_384;
 const REQUEST_TIMEOUT_MS = 10_000;
 const FLOW_COOKIE_PATH = "/api/customer/auth";
+const CHALLENGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CustomerAuthBffDependencies = Readonly<{ env?: NodeJS.ProcessEnv; fetcher?: typeof fetch }>;
 
@@ -143,7 +144,7 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     if (parsed instanceof Response) return parsed;
     body = parsed;
     const expected = action === "challenge" ? new Set(["email"]) : new Set(["challengeId", "code"]);
-    if (Object.keys(body).some((key) => !expected.has(key)) || action === "challenge" && (typeof body.email !== "string" || body.email.length > 320) || action === "verify" && (typeof body.challengeId !== "string" || typeof body.code !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.challengeId) || !/^\d{6}$/.test(body.code))) return error(422, "VALIDATION_FAILED");
+    if (Object.keys(body).some((key) => !expected.has(key)) || action === "challenge" && (typeof body.email !== "string" || body.email.length > 320) || action === "verify" && (typeof body.challengeId !== "string" || typeof body.code !== "string" || !CHALLENGE_ID_PATTERN.test(body.challengeId) || !/^\d{6}$/.test(body.code))) return error(422, "VALIDATION_FAILED");
   }
   let upstream: Response;
   try {
@@ -156,7 +157,9 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     const code = typeof record.code === "string" ? record.code : "";
     const status = upstream.status === 429 ? 429 : upstream.status === 401 ? 401 : upstream.status === 422 ? 422 : upstream.status === 403 ? 403 : 503;
     const safeCode = code === "RATE_LIMITED" ? code : status === 401 ? (action === "session" || action === "logout" ? "CUSTOMER_AUTH_REQUIRED" : "CUSTOMER_AUTH_INVALID") : status === 422 ? "VALIDATION_FAILED" : status === 403 ? "CSRF_INVALID" : "CUSTOMER_AUTH_UNAVAILABLE";
-    const cookies = action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : [];
+    // Keep the bearer available for a retry when revocation failed or the API is unavailable.
+    // A 401 means the API has already rejected the session, so those cookies can be cleared.
+    const cookies = action === "logout" && status === 401 ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : [];
     const retryAfter = upstream.headers.get("retry-after");
     const retryHeaders: Record<string, string> = {};
     if (status === 429 && retryAfter && /^[1-9][0-9]{0,4}$/.test(retryAfter) && Number(retryAfter) <= 86_460) retryHeaders["Retry-After"] = retryAfter;
@@ -164,7 +167,7 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
   }
   const data = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
   if (action === "challenge") {
-    if (data.accepted !== true || typeof data.challengeId !== "string" || !/^[0-9a-f-]{36}$/i.test(data.challengeId) || data.retryAfterSeconds !== 60) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
+    if (data.accepted !== true || typeof data.challengeId !== "string" || !CHALLENGE_ID_PATTERN.test(data.challengeId) || data.retryAfterSeconds !== 60) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
     return response(upstream.status, { accepted: true, challengeId: data.challengeId, retryAfterSeconds: 60 }, [cookieHeader(FLOW_COOKIE, flowToken!, 600, true, FLOW_COOKIE_PATH)]);
   }
   if (action === "verify") {

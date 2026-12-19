@@ -90,6 +90,7 @@ test("enabled customer auth requires distinct bounded secrets, a sender and a ca
 
 test("customer auth API remains gated and sensitive headers cover guard and parser errors", async (context) => {
   const previous = process.env.CUSTOMER_AUTH_ENABLED;
+  const previousBffKeys = process.env.CUSTOMER_AUTH_BFF_KEYS;
   process.env.CUSTOMER_AUTH_ENABLED = "false";
   const app = await createApiApplication(AppModule);
   await app.listen(0, "127.0.0.1");
@@ -97,6 +98,8 @@ test("customer auth API remains gated and sensitive headers cover guard and pars
     await app.close();
     if (previous === undefined) delete process.env.CUSTOMER_AUTH_ENABLED;
     else process.env.CUSTOMER_AUTH_ENABLED = previous;
+    if (previousBffKeys === undefined) delete process.env.CUSTOMER_AUTH_BFF_KEYS;
+    else process.env.CUSTOMER_AUTH_BFF_KEYS = previousBffKeys;
   });
   const address = app.getHttpServer().address() as AddressInfo;
   const base = `http://127.0.0.1:${address.port}/v1/customer/auth/challenges`;
@@ -113,4 +116,11 @@ test("customer auth API remains gated and sensitive headers cover guard and pars
   assert.equal(mixedCase.status, 503);
   assert.equal(mixedCase.headers.get("cache-control"), "no-store");
   assert.equal(mixedCase.headers.get("referrer-policy"), "no-referrer");
+
+  process.env.CUSTOMER_AUTH_ENABLED = "true";
+  process.env.CUSTOMER_AUTH_BFF_KEYS = JSON.stringify({ customer: randomBytes(32).toString("base64url") });
+  const adminCredential = await fetch(base, { method: "POST", headers: { "content-type": "application/json", "x-admin-bff-key": randomBytes(32).toString("base64url"), cookie: "__Host-admin-session=opaque" }, body: JSON.stringify({ email }) });
+  assert.equal(adminCredential.status, 401, "Admin credentials do not authenticate to customer routes");
+  const mcpCredential = await fetch(base, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${randomBytes(32).toString("base64url")}` }, body: JSON.stringify({ email }) });
+  assert.equal(mcpCredential.status, 401, "MCP bearer credentials do not authenticate to customer routes");
 });

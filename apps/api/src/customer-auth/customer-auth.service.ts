@@ -290,16 +290,30 @@ export class CustomerAuthService {
   async currentSession(token: string | undefined, request: CustomerAuthRequest): Promise<{ authenticated: true; email: string; expiresAt: string }> {
     await this.requireEnabled(request, false);
     if (!validToken(token)) throw new CustomerAuthSessionError();
-    const result = await this.db().query<{ email: string; absolute_expires_at: Date }>(
-      `update customer_sessions s set last_seen_at=statement_timestamp(),idle_expires_at=least(statement_timestamp()+interval '30 minutes',s.absolute_expires_at),
-          metadata_delete_after=least(statement_timestamp()+interval '30 minutes',s.absolute_expires_at)+interval '30 days'
-         from customer_identities i
-        where s.token_hash=$1 and s.identity_id=i.id and s.revoked_at is null and i.disabled_at is null
-          and s.idle_expires_at > statement_timestamp() and s.absolute_expires_at > statement_timestamp()
-       returning i.canonical_email as email,s.absolute_expires_at`, [hashSecret(token)]);
-    const row = result.rows[0];
-    if (!row) throw new CustomerAuthSessionError();
-    return { authenticated: true, email: row.email, expiresAt: new Date(row.absolute_expires_at).toISOString() };
+    const session = await this.transaction(async (client) => {
+      const locked = await client.query<{ id: string; email: string; idle_expires_at: Date; absolute_expires_at: Date }>(
+        `select s.id,i.canonical_email as email,s.idle_expires_at,s.absolute_expires_at
+           from customer_sessions s join customer_identities i on i.id=s.identity_id
+          where s.token_hash=$1 and s.revoked_at is null and i.disabled_at is null
+          for update of s,i`, [hashSecret(token)]);
+      const row = locked.rows[0];
+      if (!row) return undefined;
+
+      // Check expiry only after the row lock is acquired. statement_timestamp() can predate
+      // a lock wait and would allow an idle session to be refreshed after its real deadline.
+      const databaseTime = await client.query<{ now: Date }>("select clock_timestamp() as now");
+      const now = databaseTime.rows[0]!.now;
+      if (row.idle_expires_at <= now || row.absolute_expires_at <= now) return undefined;
+      const refreshed = await client.query<{ absolute_expires_at: Date }>(
+        `update customer_sessions set last_seen_at=$2,
+            idle_expires_at=least($2::timestamptz+interval '30 minutes',absolute_expires_at),
+            metadata_delete_after=least($2::timestamptz+interval '30 minutes',absolute_expires_at)+interval '30 days'
+          where id=$1 and revoked_at is null returning absolute_expires_at`, [row.id, now]);
+      const absoluteExpiresAt = refreshed.rows[0]?.absolute_expires_at;
+      return absoluteExpiresAt ? { email: row.email, absoluteExpiresAt } : undefined;
+    });
+    if (!session) throw new CustomerAuthSessionError();
+    return { authenticated: true, email: session.email, expiresAt: new Date(session.absoluteExpiresAt).toISOString() };
   }
 
   async logout(token: string | undefined, csrf: string | undefined, request: CustomerAuthRequest): Promise<void> {
@@ -377,7 +391,9 @@ export class CustomerAuthService {
     });
     const outbox = await pool.query(`delete from email_outbox where id in (
       select e.id from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days'
-        and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id) order by e.created_at limit 500)`);
+        and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id)
+        and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id and d.received_at > statement_timestamp()-interval '30 days')
+        order by e.created_at limit 500)`);
     const challenges = await pool.query(`delete from customer_auth_challenges where id in (
       select id from customer_auth_challenges where metadata_delete_after <= statement_timestamp() order by metadata_delete_after limit 500)`);
     const sessions = await pool.query(`delete from customer_sessions where id in (
@@ -388,14 +404,12 @@ export class CustomerAuthService {
     let identitiesDeleted = 0;
     if (grantsTable.rows[0]?.exists) {
       const identities = await pool.query(`delete from customer_identities where id in (
-        select i.id from customer_identities i where i.verified_at <= statement_timestamp()-interval '30 days'
-          and not exists(select 1 from customer_sessions s where s.identity_id=i.id)
+        select i.id from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id)
           and not exists(select 1 from customer_order_access g where g.identity_id=i.id) limit 500)`);
       identitiesDeleted = identities.rowCount ?? 0;
     } else {
       const identities = await pool.query(`delete from customer_identities where id in (
-        select i.id from customer_identities i where i.verified_at <= statement_timestamp()-interval '30 days'
-          and not exists(select 1 from customer_sessions s where s.identity_id=i.id) limit 500)`);
+        select i.id from customer_identities i where not exists(select 1 from customer_sessions s where s.identity_id=i.id) limit 500)`);
       identitiesDeleted = identities.rowCount ?? 0;
     }
     return { ciphertextsErased: erased.rowCount ?? 0, deliveryEventsDeleted: events.rowCount ?? 0, outboxRowsDeleted: outbox.rowCount ?? 0,
@@ -425,12 +439,15 @@ export class CustomerAuthService {
       const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
       if (!challenge.rowCount) return "stale";
       await this.lockSubjects(client, [{ scope: "global", subject: "sendbyte-otp" }]);
+      // Lock the outbox row before checking eligibility. A later statement observes live
+      // database time even when this lock had to wait past the challenge or lease deadline.
+      const outbox = await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
+      if (!outbox.rowCount) return "stale";
       const current = await client.query(
         `select 1 from customer_auth_challenges c join email_outbox e on e.id=c.delivery_outbox_id
-          where c.id=$1 and c.consumed_at is null and c.superseded_at is null and c.expires_at > statement_timestamp()
+          where c.id=$1 and c.consumed_at is null and c.superseded_at is null and c.expires_at > clock_timestamp()
             and c.delivery_ciphertext is not null and e.id=$2 and e.status='processing' and e.attempt_count=$3
-            and e.claimed_until > statement_timestamp() and e.recipient=c.canonical_email and c.canonical_email=$4
-          for update of e`,
+            and e.claimed_until > clock_timestamp() and e.recipient=c.canonical_email and c.canonical_email=$4`,
         [challengeId, outboxId, attempt, recipient],
       );
       if (!current.rowCount) return "stale";
