@@ -19,7 +19,7 @@ export async function createApiApplication(module: Type<unknown> = AppModule): P
   const app = await NestFactory.create<NestExpressApplication>(module, { logger: ["error", "warn"], rawBody: true });
   const mcpRoutes = loadMcpRouteConfiguration(process.env);
   app.use((request: { path?: string; originalUrl?: string }, response: { setHeader(name: string, value: string): void }, next: () => void) => {
-    const requestPath = request.path ?? request.originalUrl?.split("?", 1)[0] ?? "";
+    const requestPath = (request.path ?? request.originalUrl?.split("?", 1)[0] ?? "").toLowerCase();
     if (["/v1/customer/", "/customer/"].some((prefix) => requestPath.startsWith(prefix))) {
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("Pragma", "no-cache");

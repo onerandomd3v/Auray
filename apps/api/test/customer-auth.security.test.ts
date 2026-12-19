@@ -87,4 +87,8 @@ test("customer auth API remains gated and sensitive headers cover guard and pars
   assert.equal(malformed.status, 400);
   assert.equal(malformed.headers.get("cache-control"), "no-store");
   assert.equal(malformed.headers.get("pragma"), "no-cache");
+  const mixedCase = await fetch(`http://127.0.0.1:${address.port}/v1/Customer/auth/challenges`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email }) });
+  assert.equal(mixedCase.status, 503);
+  assert.equal(mixedCase.headers.get("cache-control"), "no-store");
+  assert.equal(mixedCase.headers.get("referrer-policy"), "no-referrer");
 });
