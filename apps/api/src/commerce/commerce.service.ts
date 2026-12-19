@@ -15,6 +15,7 @@ import { DATABASE, type Database } from "../database/database.module.js";
 import { InventoryReservationService, type InventoryTransaction } from "../inventory/inventory-reservation.service.js";
 import { PolicyService, type PolicyAcceptanceInput, type PolicyTransaction } from "../policies/policy.service.js";
 import { createCustomerForOrder, lockAndMatchCustomer } from "../customers/customer-identity.js";
+import { CustomerAuthService, type CustomerAuthRequest } from "../customer-auth/customer-auth.service.js";
 
 const MAX_CART_LINES = 50;
 const MONEY_MAX = BigInt(Number.MAX_SAFE_INTEGER);
@@ -108,6 +109,7 @@ export class CommerceService {
     @Inject(InventoryReservationService) private readonly inventory: InventoryReservationService,
     @Inject(PolicyService) private readonly policies: PolicyService,
     @Inject(DENY_ORDER_OPERATOR_AUTHORIZER) private readonly operatorAuthorizer: OrderOperatorAuthorizer,
+    @Inject(CustomerAuthService) private readonly customerAuth: CustomerAuthService,
   ) {}
 
   /** Cross-process fixed-window abuse limit; identity is hashed and rows expire after two minutes. */
@@ -182,7 +184,7 @@ export class CommerceService {
   }
 
   /** Create one unpaid order, snapshots, and a one-time guest token atomically. */
-  async checkout(idempotencyKey: string, input: CheckoutInput): Promise<
+  async checkout(idempotencyKey: string, input: CheckoutInput, customerSessionToken?: string, customerTransport?: CustomerAuthRequest): Promise<
     | { replay: true; orderReference: string }
     | { replay: false; data: Record<string, unknown> }
   > {
@@ -260,6 +262,16 @@ export class CommerceService {
         matchingRuleVersion: customerMatch.identity.version,
         matchReason: customerMatch.customerId ? "exact_single_match" : customerMatch.reason,
       });
+
+      if (customerTransport) {
+        await this.customerAuth.grantVerifiedCheckout(
+          { query: async <T extends Record<string, unknown>>(text: string, values: unknown[] = []) => ({ rows: await this.query<T>(tx, text, values) }) },
+          customerSessionToken,
+          order.id,
+          input.customer.email,
+          customerTransport,
+        );
+      }
 
       for (const line of itemSnapshots) {
         await this.query(tx,

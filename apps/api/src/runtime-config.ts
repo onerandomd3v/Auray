@@ -198,8 +198,18 @@ export function validateEnvironment(env: NodeJS.ProcessEnv): RuntimeConfig {
     throw new Error("MCP_ENABLED must be exactly true or false.");
   if (env.CUSTOMER_AUTH_ENABLED !== undefined && env.CUSTOMER_AUTH_ENABLED !== "true" && env.CUSTOMER_AUTH_ENABLED !== "false")
     throw new Error("CUSTOMER_AUTH_ENABLED must be exactly true or false.");
+  if (env.CUSTOMER_ORDER_ACCESS_ENABLED !== undefined && env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true" && env.CUSTOMER_ORDER_ACCESS_ENABLED !== "false")
+    throw new Error("CUSTOMER_ORDER_ACCESS_ENABLED must be exactly true or false.");
   if (env.CUSTOMER_AUTH_ENABLED === "true" && !validCustomerAuthConfiguration(env))
     throw new Error("Customer authentication requires valid separate BFF, OTP, delivery-encryption, rate-limit and client-IP keys plus an exact storefront origin.");
+  if (env.CUSTOMER_ORDER_ACCESS_ENABLED === "true") {
+    const cursorKey = env.CUSTOMER_ORDER_CURSOR_HMAC_KEY;
+    const decodedCursorKey = cursorKey && /^[A-Za-z0-9_-]{43}$/.test(cursorKey) ? Buffer.from(cursorKey, "base64url") : undefined;
+    const customerSecrets = [env.CUSTOMER_OTP_HMAC_KEYS, env.CUSTOMER_DELIVERY_ENCRYPTION_KEYS, env.CUSTOMER_RATE_LIMIT_HMAC_KEYS, env.CUSTOMER_AUTH_BFF_KEYS]
+      .flatMap((ring) => { try { return Object.values(JSON.parse(ring ?? "{}") as Record<string, unknown>); } catch { return []; } });
+    if (env.CUSTOMER_AUTH_ENABLED !== "true" || !decodedCursorKey || decodedCursorKey.length !== 32 || decodedCursorKey.toString("base64url") !== cursorKey || customerSecrets.includes(cursorKey) || env.CUSTOMER_CLIENT_IP_HMAC_KEY === cursorKey)
+      throw new Error("Customer order access requires enabled customer authentication and a separate 32-byte cursor key.");
+  }
   const mcpRoutes = loadMcpRouteConfiguration(env);
   const mcpEnabled = mcpRoutes !== null;
   if (mcpRoutes) {

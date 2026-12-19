@@ -1,0 +1,2 @@
+ALTER TABLE "customer_auth_rate_limits" DROP CONSTRAINT "customer_auth_rate_limits_scope_check";--> statement-breakpoint
+ALTER TABLE "customer_auth_rate_limits" ADD CONSTRAINT "customer_auth_rate_limits_scope_check" CHECK ("customer_auth_rate_limits"."scope" in ('challenge_email_15m', 'challenge_email_1d', 'challenge_ip_15m', 'verify_email_15m', 'verify_ip_15m', 'delivery_15m', 'delivery_1d', 'claim_ip_15m'));

@@ -6,6 +6,8 @@ import { api } from "../../../lib/api";
 import { placeOrder, startPayment, checkPayment, type PaymentCheck, type PlaceOrderInput, type PlaceOrderResult } from "../../../lib/checkout/place-order";
 import { CHECKOUT_COOKIE, decodeSession, encodeSession, establishReceiptCookie, establishReceiptCookieIfMissing, sessionCookieOptions } from "../../../lib/checkout/session";
 
+const CUSTOMER_SESSION_COOKIE = "__Host-customer-session";
+
 export type { PaymentCheck } from "../../../lib/checkout/place-order";
 
 /** Only a secure hosted-payment URL is followed. */
@@ -38,6 +40,11 @@ export async function placeOrderAction(input: PlaceOrderInput): Promise<PlaceOrd
     },
     isAllowedCheckoutUrl,
     edgeIp && isIP(edgeIp) !== 0 ? edgeIp : undefined,
+    {
+      session: jar.get(CUSTOMER_SESSION_COOKIE)?.value,
+      bffKey: process.env.CUSTOMER_AUTH_BFF_KEY,
+      bffKeyId: process.env.CUSTOMER_AUTH_BFF_KEY_ID,
+    },
   );
 }
 

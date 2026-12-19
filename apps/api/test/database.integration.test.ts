@@ -187,7 +187,10 @@ async function rewindCustomerAuthMigration(client: PoolClient, hashes: string[])
   await client.query("delete from email_delivery_events using email_outbox where email_delivery_events.outbox_id=email_outbox.id and email_outbox.event_type='customer.auth.otp'");
   await client.query("delete from email_outbox where event_type='customer.auth.otp'");
   await client.query("drop function if exists auray_customer_auth_delivery_event_retention()");
+  await client.query("drop trigger if exists customer_order_access_lifecycle on customer_order_access");
+  await client.query("drop function if exists auray_customer_order_access_lifecycle()");
   await client.query("create trigger email_delivery_events_append_only before update or delete on email_delivery_events for each row execute function auray_reject_immutable_mutation()");
+  await client.query("drop table if exists customer_order_access");
   await client.query("drop table if exists customer_sessions, customer_auth_challenges, customer_auth_rate_limits, customer_identities");
   await client.query("drop index if exists email_outbox_customer_auth_cleanup_idx");
   await client.query("delete from drizzle.__drizzle_migrations where hash = any($1::text[])", [hashes]);
@@ -924,10 +927,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const mcpAuthorizationBasisMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0035_aberrant_zombie.sql", import.meta.url))).digest("hex");
   const customerAuthMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0036_customer_auth.sql", import.meta.url))).digest("hex");
   const customerAuthCleanupMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0037_customer_auth_cleanup.sql", import.meta.url))).digest("hex");
+  const customerOrderAccessMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url))).digest("hex");
+  const customerClaimRateLimitMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0039_customer_claim_rate_limit_scope.sql", import.meta.url))).digest("hex");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
-    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash]);
+    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
     // Rewind the following MCP migrations too, so Drizzle can replay 0029 onward
@@ -942,6 +947,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     businessSettingsMigrationClient.release();
   }
   await migrate(db, { migrationsFolder });
+  const orderAccessDefinition = await pool.query<{ checkNames: string[]; foreignKeys: string[]; indexNames: string[]; timestampDefault: string | null; triggerCount: number }>(
+    `select
+       (select to_json(array_agg(conname order by conname)) from pg_constraint where conrelid='customer_order_access'::regclass and contype='c') as "checkNames",
+       (select to_json(array_agg(conname order by conname)) from pg_constraint where conrelid='customer_order_access'::regclass and contype='f') as "foreignKeys",
+       (select to_json(array_agg(indexname order by indexname)) from pg_indexes where tablename='customer_order_access') as "indexNames",
+       (select column_default from information_schema.columns where table_name='customer_order_access' and column_name='granted_at') as "timestampDefault",
+       (select count(*)::int from pg_trigger where tgrelid='customer_order_access'::regclass and not tgisinternal) as "triggerCount"`);
+  assert.match(orderAccessDefinition.rows[0]!.checkNames.join(" "), /source_provenance/);
+  assert.equal(orderAccessDefinition.rows[0]!.foreignKeys.length, 3, "identity, order and token provenance use restrictive foreign keys");
+  assert.match(orderAccessDefinition.rows[0]!.indexNames.join(" "), /active_order_uq/);
+  assert.match(orderAccessDefinition.rows[0]!.timestampDefault ?? "", /now\(\)/);
+  assert.equal(orderAccessDefinition.rows[0]!.triggerCount, 1, "grant rows permit only audited one-way revocation and cannot be deleted");
+  const claimScopeConstraint = await pool.query<{ definition: string }>(
+    "select pg_get_constraintdef(oid) as definition from pg_constraint where conrelid='customer_auth_rate_limits'::regclass and conname='customer_auth_rate_limits_scope_check'");
+  assert.match(claimScopeConstraint.rows[0]!.definition, /claim_ip_15m/);
   assert.equal(Number((await pool.query("select count(*)::int as count from store_settings")).rows[0]!.count), 1,
     "forward migrations preserve pre-existing owner settings");
   assert.equal(Number((await pool.query("select low_stock_threshold from store_settings where id=1")).rows[0]!.low_stock_threshold), 5,

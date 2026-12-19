@@ -29,6 +29,9 @@
       "name": "Guest orders"
     },
     {
+      "name": "Customer orders"
+    },
+    {
       "name": "Payments"
     },
     {
@@ -36,6 +39,48 @@
     }
   ],
   "paths": {
+    "/customer/orders": {
+      "get": {
+        "tags": ["Customer orders"],
+        "operationId": "listCustomerOrders",
+        "security": [{"CustomerBffTransport": [], "CustomerSession": []}],
+        "parameters": [
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}},
+          {"name": "cursor", "in": "query", "schema": {"type": "string", "maxLength": 1024}}
+        ],
+        "responses": {
+          "200": {"description": "Orders granted to the active customer identity. Private, no-store response."},
+          "401": {"description": "Customer session required"},
+          "503": {"description": "Customer order access is disabled"}
+        }
+      }
+    },
+    "/customer/orders/{orderReference}": {
+      "get": {
+        "tags": ["Customer orders"],
+        "operationId": "getCustomerOrder",
+        "security": [{"CustomerBffTransport": [], "CustomerSession": []}],
+        "parameters": [{"name": "orderReference", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,40}$"}}],
+        "responses": {
+          "200": {"description": "Allowlisted order and item snapshot for an active grant. Private, no-store response."},
+          "404": {"description": "Order not found or not authorized"},
+          "503": {"description": "Customer order access is disabled"}
+        }
+      }
+    },
+    "/customer/orders/{orderReference}/claim": {
+      "post": {
+        "tags": ["Customer orders"],
+        "operationId": "claimGuestOrder",
+        "security": [{"CustomerBffTransport": [], "CustomerSession": [], "CustomerCsrf": [], "GuestOrderProof": []}],
+        "parameters": [{"name": "orderReference", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,40}$"}}],
+        "responses": {
+          "204": {"description": "Order claim created or idempotently confirmed"},
+          "404": {"description": "Claim denied without disclosing the failed predicate"},
+          "503": {"description": "Customer order access is disabled"}
+        }
+      }
+    },
     "/catalog/categories": {
       "get": {
         "tags": [
@@ -607,6 +652,10 @@
   },
   "components": {
     "securitySchemes": {
+      "CustomerBffTransport": {"type": "apiKey", "in": "header", "name": "X-Customer-BFF-Key", "description": "Dedicated server-to-server Storefront credential. Not customer authorization."},
+      "CustomerSession": {"type": "http", "scheme": "bearer", "bearerFormat": "opaque", "description": "Active verified customer session forwarded only by the Storefront BFF."},
+      "CustomerCsrf": {"type": "apiKey", "in": "header", "name": "X-CSRF-Token"},
+      "GuestOrderProof": {"type": "apiKey", "in": "header", "name": "X-Guest-Order-Token", "description": "Existing per-order guest receipt proof forwarded server-to-server for the matching order only."},
       "GuestOrderToken": {
         "type": "http",
         "scheme": "bearer",
