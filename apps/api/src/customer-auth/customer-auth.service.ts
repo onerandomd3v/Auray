@@ -4,12 +4,13 @@ import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
 import { ProviderError } from "../providers/contracts.js";
-import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSecret, parseCustomerKeyring, randomToken, safeEqualHex, verifyClientIpSignature } from "./customer-auth-crypto.js";
+import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSecret, parseCustomerBffKeyring, parseCustomerKeyring, randomToken, safeEqualHex, verifyClientIpSignature } from "./customer-auth-crypto.js";
 
 const RESEND_SECONDS = 60;
 const MAX_ACTIVE_CHALLENGES = 3;
 const OTP_PROCESSING_LEASE_SECONDS = 60;
 export const CUSTOMER_CHALLENGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const CUSTOMER_ORDER_REFERENCE_PATTERN = /^[A-Za-z0-9-]{1,40}$/;
 const DELIVERY_HARD_LIMIT_15M = 100;
 const DELIVERY_HARD_LIMIT_1D = 1_000;
 const MIN_OTP_SEND_WINDOW_SECONDS = 35;
@@ -18,6 +19,49 @@ type Environment = NodeJS.ProcessEnv;
 export const CUSTOMER_AUTH_ENV = Symbol("CUSTOMER_AUTH_ENV");
 export interface CustomerAuthRequest { headers: Record<string, string | string[] | undefined>; }
 export interface CustomerAuthSessionResult { sessionBearer: string; csrfToken: string; expiresAt: string; }
+function customerPaymentStatus(value: unknown): string {
+  switch (value) {
+    case "created": case "pending": return "pending";
+    case "succeeded": return "paid";
+    case "failed": case "cancelled": case "disputed": case "underpaid": case "on_hold": return value;
+    default: return "pending";
+  }
+}
+
+function customerDeliveryEstimate(country: unknown, state: unknown, paymentStatus: string): string | null {
+  if (paymentStatus !== "paid") return null;
+  if (country === "NG" && typeof state === "string") {
+    return state.trim().toLocaleLowerCase("en-US") === "lagos"
+      ? "Lagos: 4–5 working days"
+      : "elsewhere in Nigeria: 5–7 working days";
+  }
+  if (typeof country === "string" && /^[A-Z]{2}$/.test(country) && country !== "NG") return "international: 7–10 working days";
+  return "Delivery timing will be confirmed by support.";
+}
+
+export type CustomerOrderCursorPayload = { v: 1; identityId: string; createdAt: string; orderId: string };
+function cursorKey(env: Environment): Buffer { return secretKey(env, "CUSTOMER_ORDER_CURSOR_HMAC_KEY"); }
+export function signCustomerOrderCursor(payload: CustomerOrderCursorPayload, env: Environment): string {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = createHmac("sha256", cursorKey(env)).update(encoded).digest("base64url");
+  return `${encoded}.${signature}`;
+}
+export function readCustomerOrderCursor(value: string | undefined, identityId: string, env: Environment): CustomerOrderCursorPayload | undefined {
+  if (!value) return undefined;
+  if (value.length > 1024) throw new CustomerAuthSessionError();
+  const [encoded, signature, extra] = value.split(".");
+  if (!encoded || !signature || extra !== undefined) throw new CustomerAuthSessionError();
+  const expected = createHmac("sha256", cursorKey(env)).update(encoded).digest("hex");
+  let supplied: string;
+  try { supplied = Buffer.from(signature, "base64url").toString("hex"); } catch { throw new CustomerAuthSessionError(); }
+  if (!safeEqualHex(expected, supplied)) throw new CustomerAuthSessionError();
+  let payload: unknown;
+  try { payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")); } catch { throw new CustomerAuthSessionError(); }
+  if (typeof payload !== "object" || payload === null) throw new CustomerAuthSessionError();
+  const candidate = payload as Record<string, unknown>;
+  if (candidate.v !== 1 || candidate.identityId !== identityId || typeof candidate.createdAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(candidate.createdAt) || typeof candidate.orderId !== "string" || !/^[0-9a-f-]{36}$/i.test(candidate.orderId)) throw new CustomerAuthSessionError();
+  return candidate as CustomerOrderCursorPayload;
+}
 
 function header(request: CustomerAuthRequest, name: string): string | undefined {
   const value = request.headers[name];
@@ -56,6 +100,48 @@ function secretKey(env: Environment, name: string): Buffer {
 
 function validToken(value: string | undefined): value is string {
   return !!value && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+/** Minimal adapter lets commerce authorize a customer on its existing transaction connection. */
+export interface CustomerSessionQueryAdapter {
+  query<T extends Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: T[] }>;
+}
+
+export interface LockedCustomerSession { sessionId: string; identityId: string; email: string; }
+
+export async function lockAndRefreshCustomerSession(
+  client: CustomerSessionQueryAdapter,
+  token: string | undefined,
+  csrf?: string,
+): Promise<LockedCustomerSession | undefined> {
+  if (!validToken(token) || (csrf !== undefined && !validToken(csrf))) return undefined;
+  const locked = await client.query<{ session_id: string; identity_id: string; email: string; csrf_token_hash: string; idle_expires_at: Date; absolute_expires_at: Date; normalizer_version: number }>(
+    `select s.id as session_id,s.identity_id,i.canonical_email as email,s.csrf_token_hash,
+            s.idle_expires_at,s.absolute_expires_at,i.normalizer_version
+       from customer_sessions s join customer_identities i on i.id=s.identity_id
+      where s.token_hash=$1 and s.revoked_at is null and i.disabled_at is null
+      for update of s,i`, [hashSecret(token)]);
+  const row = locked.rows[0];
+  if (!row || row.normalizer_version !== 1 || (csrf !== undefined && row.csrf_token_hash !== hashSecret(csrf))) return undefined;
+  const nowResult = await client.query<{ now: Date }>("select clock_timestamp() as now");
+  const now = nowResult.rows[0]?.now;
+  if (!now || row.idle_expires_at <= now || row.absolute_expires_at <= now) return undefined;
+  const refreshed = await client.query<{ id: string }>(
+    `update customer_sessions set last_seen_at=$2,
+       idle_expires_at=least($2::timestamptz+interval '30 minutes',absolute_expires_at),
+       metadata_delete_after=least($2::timestamptz+interval '30 minutes',absolute_expires_at)+interval '30 days'
+     where id=$1 and revoked_at is null returning id`, [row.session_id, now]);
+  return refreshed.rows.length ? { sessionId: row.session_id, identityId: row.identity_id, email: row.email } : undefined;
+}
+
+async function customerSessionRemainsLive(client: CustomerSessionQueryAdapter, sessionId: string): Promise<boolean> {
+  const result = await client.query<{ live: boolean }>(
+    `select exists(
+       select 1 from customer_sessions s join customer_identities i on i.id=s.identity_id
+        where s.id=$1 and s.revoked_at is null and i.disabled_at is null and i.normalizer_version=1
+          and s.idle_expires_at>clock_timestamp() and s.absolute_expires_at>clock_timestamp()
+     ) as live`, [sessionId]);
+  return result.rows[0]?.live === true;
 }
 
 function clientIp(request: CustomerAuthRequest, env: Environment): string {
@@ -299,29 +385,154 @@ export class CustomerAuthService {
     await this.requireEnabled(request, false);
     if (!validToken(token)) throw new CustomerAuthSessionError();
     const session = await this.transaction(async (client) => {
-      const locked = await client.query<{ id: string; email: string; idle_expires_at: Date; absolute_expires_at: Date }>(
-        `select s.id,i.canonical_email as email,s.idle_expires_at,s.absolute_expires_at
-           from customer_sessions s join customer_identities i on i.id=s.identity_id
-          where s.token_hash=$1 and s.revoked_at is null and i.disabled_at is null
-          for update of s,i`, [hashSecret(token)]);
-      const row = locked.rows[0];
-      if (!row) return undefined;
-
-      // Check expiry only after the row lock is acquired. statement_timestamp() can predate
-      // a lock wait and would allow an idle session to be refreshed after its real deadline.
-      const databaseTime = await client.query<{ now: Date }>("select clock_timestamp() as now");
-      const now = databaseTime.rows[0]!.now;
-      if (row.idle_expires_at <= now || row.absolute_expires_at <= now) return undefined;
-      const refreshed = await client.query<{ absolute_expires_at: Date }>(
-        `update customer_sessions set last_seen_at=$2,
-            idle_expires_at=least($2::timestamptz+interval '30 minutes',absolute_expires_at),
-            metadata_delete_after=least($2::timestamptz+interval '30 minutes',absolute_expires_at)+interval '30 days'
-          where id=$1 and revoked_at is null returning absolute_expires_at`, [row.id, now]);
-      const absoluteExpiresAt = refreshed.rows[0]?.absolute_expires_at;
-      return absoluteExpiresAt ? { email: row.email, absoluteExpiresAt } : undefined;
+      const authorized = await lockAndRefreshCustomerSession(client, token);
+      if (!authorized) return undefined;
+      const result = await client.query<{ absolute_expires_at: Date }>("select absolute_expires_at from customer_sessions where id=$1", [authorized.sessionId]);
+      return result.rows[0] ? { email: authorized.email, absoluteExpiresAt: result.rows[0].absolute_expires_at } : undefined;
     });
     if (!session) throw new CustomerAuthSessionError();
     return { authenticated: true, email: session.email, expiresAt: new Date(session.absoluteExpiresAt).toISOString() };
+  }
+
+  /** Creates a verified-checkout grant only inside the caller's order-creation transaction. */
+  async grantVerifiedCheckout(
+    client: CustomerSessionQueryAdapter,
+    token: string | undefined,
+    orderId: string,
+    checkoutEmail: string,
+    transport: CustomerAuthRequest,
+  ): Promise<boolean> {
+    if (this.env.CUSTOMER_AUTH_ENABLED !== "true" || this.env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true" || !validToken(token)) return false;
+    const keyId = header(transport, "x-customer-bff-key-id");
+    const supplied = header(transport, "x-customer-bff-key");
+    const key = keyId ? parseCustomerBffKeyring(this.env.CUSTOMER_AUTH_BFF_KEYS).get(keyId) : undefined;
+    const decoded = supplied && /^[A-Za-z0-9_-]{43}$/.test(supplied) ? Buffer.from(supplied, "base64url") : undefined;
+    if (!key || !decoded || decoded.length !== 32 || decoded.toString("base64url") !== supplied || !safeEqualHex(key.toString("hex"), decoded.toString("hex"))) return false;
+    const session = await lockAndRefreshCustomerSession(client, token);
+    if (!session || session.email !== canonicalCustomerEmail(checkoutEmail)) return false;
+    const identity = await client.query<{ normalizer_version: number; disabled_at: Date | null }>(
+      "select normalizer_version,disabled_at from customer_identities where id=$1",
+      [session.identityId],
+    );
+    if (identity.rows[0]?.normalizer_version !== 1 || identity.rows[0].disabled_at) return false;
+    const granted = await client.query<{ id: string }>(
+      `insert into customer_order_access(identity_id,order_id,grant_source)
+       values($1,$2,'verified_checkout') on conflict do nothing returning id`,
+      [session.identityId, orderId],
+    );
+    if (granted.rows[0]) await client.query(
+      `insert into audit_events(action,entity_type,entity_id,details)
+       values('customer_order_access.granted','customer_order_access',$1,jsonb_build_object('grantSource','verified_checkout'))`,
+      [granted.rows[0].id],
+    );
+    return true;
+  }
+
+  async claimOrder(reference: string, token: string | undefined, csrf: string | undefined, guestToken: string | undefined, request: CustomerAuthRequest): Promise<void> {
+    if (this.env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true") throw new ServiceUnavailableException();
+    const { ip } = await this.requireEnabled(request);
+    if (!CUSTOMER_ORDER_REFERENCE_PATTERN.test(reference) || !validToken(token) || !validToken(csrf) || !guestToken || guestToken.length > 512) throw new CustomerAuthSessionError();
+    const denied = await this.transaction(async (client) => {
+      await this.lockSubjects(client, [{ scope: "ip", subject: ip }]);
+      const claimLimit = await this.consumeLimit(client, "claim_ip_15m", ip, 15 * 60, 10);
+      if (!claimLimit.allowed) return true;
+      const session = await lockAndRefreshCustomerSession(client, token, csrf);
+      if (!session) return true;
+      const order = await client.query<{ id: string; customer_email: string }>(
+        `select id,customer_email from orders where order_reference=$1 for update`, [reference]);
+      const target = order.rows[0];
+      if (!target || canonicalCustomerEmail(target.customer_email) !== session.email) return true;
+      const proof = await client.query<{ id: string }>(
+        `select id from guest_order_tokens where order_id=$1 and token_hash=$2 and revoked_at is null and expires_at>clock_timestamp() for update`,
+        [target.id, hashSecret(guestToken)]);
+      if (!proof.rows[0]) return true;
+      if (!await customerSessionRemainsLive(client, session.sessionId)) return true;
+      const existing = await client.query<{ identity_id: string }>(
+        `select identity_id from customer_order_access where order_id=$1 and revoked_at is null for update`, [target.id]);
+      const stillValid = await client.query<{ valid: boolean }>(
+        `select exists(select 1 from guest_order_tokens where id=$1 and order_id=$2 and token_hash=$3
+          and revoked_at is null and expires_at>clock_timestamp()) as valid`,
+        [proof.rows[0].id, target.id, hashSecret(guestToken)]);
+      if (!stillValid.rows[0]?.valid || !await customerSessionRemainsLive(client, session.sessionId)) return true;
+      if (existing.rows[0]) return existing.rows[0].identity_id !== session.identityId;
+      const inserted = await client.query<{ id: string }>(
+        `insert into customer_order_access(identity_id,order_id,grant_source,source_guest_token_id)
+         values($1,$2,'guest_claim',$3) on conflict do nothing returning id`, [session.identityId, target.id, proof.rows[0].id]);
+      if (inserted.rows[0]) await client.query(
+        `insert into audit_events(action,entity_type,entity_id,details)
+         values('customer_order_access.granted','customer_order_access',$1,jsonb_build_object('grantSource','guest_claim'))`,
+        [inserted.rows[0].id],
+      );
+      return inserted.rows.length !== 1;
+    });
+    if (denied) throw new CustomerAuthSessionError();
+  }
+
+  async listCustomerOrders(token: string | undefined, cursorValue: string | undefined, limitValue: string | undefined, request: CustomerAuthRequest) {
+    if (this.env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true") throw new ServiceUnavailableException();
+    await this.requireEnabled(request, false);
+    if (!validToken(token)) throw new CustomerAuthSessionError();
+    const limit = limitValue === undefined ? 20 : /^\d{1,2}$/.test(limitValue) ? Number(limitValue) : NaN;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new CustomerAuthSessionError();
+    return this.transaction(async (client) => {
+      const session = await lockAndRefreshCustomerSession(client, token);
+      if (!session) throw new CustomerAuthSessionError();
+      const cursor = readCustomerOrderCursor(cursorValue, session.identityId, this.env);
+      const rows = cursor
+        ? await client.query<Record<string, unknown>>(
+          `select o.id,o.order_reference as reference,
+             to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
+             o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
+             count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
+             coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus"
+           from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
+          where a.identity_id=$1 and a.revoked_at is null and (o.created_at,o.id)<($2::timestamptz,$3::uuid)
+          group by a.id,o.id order by o.created_at desc,o.id desc limit $4`,
+          [session.identityId,cursor.createdAt,cursor.orderId,limit+1])
+        : await client.query<Record<string, unknown>>(
+          `select o.id,o.order_reference as reference,
+             to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
+             o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
+             count(oi.id)::int as "itemCount",o.product_total_kobo::text as "productTotalKobo",
+             coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus"
+           from customer_order_access a join orders o on o.id=a.order_id left join order_items oi on oi.order_id=o.id
+          where a.identity_id=$1 and a.revoked_at is null group by a.id,o.id
+          order by o.created_at desc,o.id desc limit $2`, [session.identityId,limit+1]);
+      const hasMore = rows.rows.length > limit;
+      const selected = rows.rows.slice(0,limit);
+      const items = selected.map((row) => ({
+        reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus,
+        fulfilmentStatus: row.fulfilmentStatus, itemCount: row.itemCount,
+        productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" },
+        productPayment: { status: customerPaymentStatus(row.paymentStatus) },
+      }));
+      const last = selected.at(-1);
+      return { items, nextCursor: hasMore && last ? signCustomerOrderCursor({ v: 1, identityId: session.identityId, createdAt: String(last.createdAt), orderId: String(last.id) }, this.env) : null };
+    });
+  }
+
+  async getCustomerOrder(reference: string, token: string | undefined, request: CustomerAuthRequest) {
+    if (this.env.CUSTOMER_ORDER_ACCESS_ENABLED !== "true") throw new ServiceUnavailableException();
+    await this.requireEnabled(request, false);
+    if (!validToken(token) || !CUSTOMER_ORDER_REFERENCE_PATTERN.test(reference)) throw new CustomerAuthSessionError();
+    return this.transaction(async (client) => {
+      const session = await lockAndRefreshCustomerSession(client, token);
+      if (!session) throw new CustomerAuthSessionError();
+      const result = await client.query<Record<string, unknown>>(
+        `select o.id,o.order_reference as reference,
+           to_char(o.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "createdAt",
+           o.order_status as "orderStatus",o.fulfilment_status as "fulfilmentStatus",
+           o.product_total_kobo::text as "productTotalKobo",o.delivery_address->>'country' as country,o.delivery_address->>'state' as state,
+           coalesce((select pa.status from payment_attempts pa where pa.order_id=o.id and pa.provider='bachs' order by pa.created_at desc,pa.id desc limit 1),'created') as "paymentStatus",
+           coalesce((select jsonb_agg(jsonb_build_object('name',oi.product_name_snapshot,'sku',oi.sku_snapshot,'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,'unitPriceKobo',oi.unit_price_kobo::text,'lineTotalKobo',oi.line_total_kobo::text) order by oi.id) from order_items oi where oi.order_id=o.id),'[]'::jsonb) as items
+         from customer_order_access a join orders o on o.id=a.order_id
+        where a.identity_id=$1 and a.revoked_at is null and o.order_reference=$2 limit 1`, [session.identityId,reference]);
+      const row = result.rows[0];
+      if (!row) throw new CustomerAuthSessionError();
+      return { reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
+        productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" }, productPayment: { status: customerPaymentStatus(row.paymentStatus) },
+        deliveryEstimate: customerDeliveryEstimate(row.country, row.state, customerPaymentStatus(row.paymentStatus)), items: row.items };
+    });
   }
 
   async logout(token: string | undefined, csrf: string | undefined, request: CustomerAuthRequest): Promise<void> {

@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { DatabaseModule } from "../database/database.module.js";
+import { CustomerAuthModule } from "../customer-auth/customer-auth.module.js";
 import { AdminAuthModule } from "../admin-auth/admin-auth.module.js";
 import { InventoryModule } from "../inventory/inventory.module.js";
 import { PoliciesModule } from "../policies/policies.module.js";
@@ -16,7 +17,7 @@ import { AdminOrdersController } from "./admin-orders.controller.js";
 import { AdminOrdersService } from "./admin-orders.service.js";
 
 @Module({
-  imports: [DatabaseModule, AdminAuthModule, InventoryModule, PoliciesModule, ProvidersModule],
+  imports: [DatabaseModule, AdminAuthModule, CustomerAuthModule, InventoryModule, PoliciesModule, ProvidersModule],
   controllers: [CheckoutController, PaymentController, RefundController, AdminFulfilmentController, AdminOrdersController],
   providers: [
     CommerceService,

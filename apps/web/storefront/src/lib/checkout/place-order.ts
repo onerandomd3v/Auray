@@ -68,6 +68,7 @@ export async function placeOrder(
   saveSession: (session: CheckoutSession) => void,
   isAllowedCheckoutUrl: (url: string) => boolean,
   clientIp?: string,
+  customer?: { session?: string; bffKey?: string; bffKeyId?: string },
 ): Promise<PlaceOrderResult> {
   const items = sanitizeBag(input?.lines).map(({ variantId, quantity }) => ({ variantId, quantity }));
   if (items.length === 0) return { kind: "unavailable" };
@@ -86,7 +87,7 @@ export async function placeOrder(
     created = await api.createCheckout(
       { items, customer: details, acceptedPolicyVersionId: input.acceptedPolicyVersionId, policyAccepted: true },
       input.idempotencyKey,
-      { clientIp },
+      { clientIp, customerSession: customer?.session, customerBffKey: customer?.bffKey, customerBffKeyId: customer?.bffKeyId },
     );
   } catch (error) {
     return mapCheckoutError(api, error);

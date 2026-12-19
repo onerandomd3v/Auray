@@ -144,7 +144,14 @@ export class CheckoutController {
       response.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
       throw new HttpException({ code: "RATE_LIMITED" }, HttpStatus.TOO_MANY_REQUESTS);
     }
-    const result = await this.commerce.checkout(key, body);
+    const customerSession = request.headers["x-customer-session"];
+    const transport: Request = {
+      headers: {
+        "x-customer-bff-key-id": request.headers["x-customer-bff-key-id"],
+        "x-customer-bff-key": request.headers["x-customer-bff-key"],
+      },
+    };
+    const result = await this.commerce.checkout(key, body, typeof customerSession === "string" ? customerSession : undefined, transport);
     if (result.replay) {
       response.status(200);
       return { data: { orderReference: result.orderReference, recovery: { method: "support" as const } } };

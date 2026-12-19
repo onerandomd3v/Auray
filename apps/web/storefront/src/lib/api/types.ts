@@ -158,7 +158,7 @@ export interface StorefrontApi {
    * `clientIp` is the shopper's address (from the edge), forwarded so the API rate-limits per shopper
    * rather than per storefront server.
    */
-  createCheckout(request: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string }): Promise<CheckoutCreated | CheckoutReplay>;
+  createCheckout(request: CheckoutRequest, idempotencyKey: string, options?: { clientIp?: string; customerSession?: string; customerBffKey?: string; customerBffKeyId?: string }): Promise<CheckoutCreated | CheckoutReplay>;
   /** Starts or resumes the order's single Bachs payment attempt. Safe to repeat with the same token. */
   initiatePayment(orderReference: string, paymentInitiationToken: string): Promise<PaymentInitiation>;
   getGuestOrder(orderReference: string, guestAccessToken: string): Promise<GuestOrder>;
