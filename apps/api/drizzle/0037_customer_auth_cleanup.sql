@@ -8,6 +8,7 @@ BEGIN
         WHERE id = OLD.outbox_id
           AND event_type = 'customer.auth.otp'
           AND created_at <= clock_timestamp() - interval '30 days'
+          AND OLD.received_at <= clock_timestamp() - interval '30 days'
      ) THEN
     RETURN OLD;
   END IF;

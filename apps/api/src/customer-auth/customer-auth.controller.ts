@@ -1,9 +1,11 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Post, Req, UnauthorizedException, UseGuards, ValidationPipe } from "@nestjs/common";
+import { Transform } from "class-transformer";
 import { IsEmail, IsString, Matches, MaxLength } from "class-validator";
 import { CustomerAuthBffGuard } from "./customer-auth-bff.guard.js";
-import { CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, type CustomerAuthRequest } from "./customer-auth.service.js";
+import { canonicalCustomerEmail, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, type CustomerAuthRequest } from "./customer-auth.service.js";
 
 class ChallengeDto {
+  @Transform(({ value }) => typeof value === "string" ? canonicalCustomerEmail(value) : value)
   @IsEmail() @MaxLength(320) email!: string;
 }
 

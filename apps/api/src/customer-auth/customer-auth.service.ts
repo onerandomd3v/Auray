@@ -3,6 +3,7 @@ import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import type { Pool, PoolClient } from "pg";
 import { DATABASE_POOL } from "../database/readiness.js";
+import { ProviderError } from "../providers/contracts.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, hashSecret, parseCustomerKeyring, randomToken, safeEqualHex, verifyClientIpSignature } from "./customer-auth-crypto.js";
 
 const RESEND_SECONDS = 60;
@@ -21,7 +22,14 @@ function header(request: CustomerAuthRequest, name: string): string | undefined 
 }
 
 export function canonicalCustomerEmail(value: string): string {
-  return value.trim().normalize("NFKC").toLowerCase();
+  const normalized = value.trim().normalize("NFKC");
+  const separator = normalized.lastIndexOf("@");
+  if (separator <= 0 || separator === normalized.length - 1) return normalized;
+  return `${normalized.slice(0, separator)}@${normalized.slice(separator + 1).toLowerCase()}`;
+}
+
+function emailRateLimitSubject(email: string): string {
+  return email.toLowerCase();
 }
 
 function apiOriginMatches(request: CustomerAuthRequest, env: Environment): boolean {
@@ -95,26 +103,35 @@ export class CustomerAuthService {
   }
 
   private async consumeLimit(client: PoolClient, scope: string, subject: string, seconds: number, maximum: number): Promise<boolean> {
+    await this.incrementLimit(client, scope, subject);
+    return (await this.countLimit(client, scope, subject, seconds)) <= maximum;
+  }
+
+  private async incrementLimit(client: PoolClient, scope: string, subject: string): Promise<void> {
     const hashes = this.subjectHashes(scope, subject);
     for (const entry of hashes) {
       await client.query(
         `insert into customer_auth_rate_limits(scope, subject_key_hash, window_started_at, request_count)
-         values ($1, $2, date_trunc('minute',clock_timestamp()), 1) on conflict (scope, subject_key_hash, window_started_at)
+         values ($1, $2, date_trunc('minute',statement_timestamp()), 1) on conflict (scope, subject_key_hash, window_started_at)
          do update set request_count=customer_auth_rate_limits.request_count+1`,
         [scope, entry.hash],
       );
     }
+  }
+
+  private async countLimit(client: PoolClient, scope: string, subject: string, seconds: number): Promise<number> {
+    const hashes = this.subjectHashes(scope, subject);
     const counts = await client.query<{ count: string }>(
       `select coalesce(max(total),0)::text as count from (
          select subject_key_hash, sum(request_count) as total
            from customer_auth_rate_limits
           where scope=$1 and subject_key_hash=any($2::varchar[])
-            and window_started_at >= date_trunc('minute',clock_timestamp()-($3::double precision * interval '1 second'))
+            and window_started_at >= date_trunc('minute',statement_timestamp()-($3::double precision * interval '1 second'))
           group by subject_key_hash
        ) counters`,
       [scope, hashes.map((entry) => entry.hash), seconds],
     );
-    return Number(counts.rows[0]?.count ?? 0) <= maximum;
+    return Number(counts.rows[0]?.count ?? 0);
   }
 
   private async limitResult(client: PoolClient, email: string | null, ip: string, mode: "challenge" | "verify"): Promise<boolean> {
@@ -125,14 +142,14 @@ export class CustomerAuthService {
     if (email && mode === "challenge") scopes.push("challenge_email_1d");
     await this.lockSubjects(client, [
       { scope: "ip", subject: ip },
-      ...(email ? [{ scope: "email", subject: email }] : []),
+      ...(email ? [{ scope: "email", subject: emailRateLimitSubject(email) }] : []),
     ]);
     const checks: Array<[string, string, number, number]> = mode === "challenge"
       ? [["challenge_ip_15m", ip, 15 * 60, 20], ...(email ? [["challenge_email_15m", email, 15 * 60, 3] as [string, string, number, number], ["challenge_email_1d", email, 24 * 60 * 60, 10] as [string, string, number, number]] : [])]
       : [["verify_ip_15m", ip, 15 * 60, 20], ...(email ? [["verify_email_15m", email, 15 * 60, 10] as [string, string, number, number]] : [])];
     const results: boolean[] = [];
     for (const [scope, subject, windowSeconds, maximum] of checks) results.push(await this.consumeLimit(client, scope, subject, windowSeconds, maximum));
-    await client.query("delete from customer_auth_rate_limits where window_started_at < clock_timestamp() - interval '48 hours'");
+    await client.query("delete from customer_auth_rate_limits where window_started_at < statement_timestamp() - interval '48 hours'");
     return results.every(Boolean);
   }
 
@@ -151,7 +168,7 @@ export class CustomerAuthService {
     const activeMacKey = otpRing.keys.get(otpRing.activeKeyId)!;
     const activeDeliveryKey = deliveryRing.keys.get(deliveryRing.activeKeyId)!;
     const allowed = await this.transaction(async (client) => {
-      await this.lockSubjects(client, [{ scope: "email", subject: email }, { scope: "ip", subject: ip }]);
+      await this.lockSubjects(client, [{ scope: "email", subject: emailRateLimitSubject(email) }, { scope: "ip", subject: ip }]);
       const limitsOk = await this.limitResult(client, email, ip, "challenge");
       const current = await client.query<{ id: string; resend_blocked: boolean; attempt_count: number }>(
         `select id, resend_after > clock_timestamp() as resend_blocked, attempt_count from customer_auth_challenges
@@ -160,6 +177,7 @@ export class CustomerAuthService {
       const previous = current.rows[0];
       if (!limitsOk) return { accepted: false as const, challengeId: previous?.id };
       if (previous?.resend_blocked) return { accepted: true as const, challengeId: previous.id };
+      if (previous && previous.attempt_count >= 5) return { accepted: false as const, challengeId: undefined };
       const activeCount = await client.query<{ count: string }>(
         `select count(*)::text as count from customer_auth_challenges
           where canonical_email=$1 and consumed_at is null and superseded_at is null and expires_at > clock_timestamp()`, [email]);
@@ -207,7 +225,7 @@ export class CustomerAuthService {
         [challengeId, flowHash],
       );
       const emailForLock = lookup.rows[0]?.canonical_email;
-      await this.lockSubjects(client, [{ scope: "ip", subject: ip }, ...(emailForLock ? [{ scope: "email", subject: emailForLock }] : [])]);
+      await this.lockSubjects(client, [{ scope: "ip", subject: ip }, ...(emailForLock ? [{ scope: "email", subject: emailRateLimitSubject(emailForLock) }] : [])]);
       const ipAllowed = await this.consumeLimit(client, "verify_ip_15m", ip, 15 * 60, 20);
       const emailAllowed = emailForLock
         ? await this.consumeLimit(client, "verify_email_15m", emailForLock, 15 * 60, 10)
@@ -234,7 +252,6 @@ export class CustomerAuthService {
           where customer_identities.disabled_at is null returning id`, [challenge.canonical_email]);
       const identityId = identity.rows[0]?.id;
       if (!identityId) return { session: undefined, rateLimited: false };
-      await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where canonical_email=$1 and id<>$2 and consumed_at is null", [challenge.canonical_email, challenge.id]);
       const session = await client.query<{ expires_at: Date }>(
         `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,last_seen_at,idle_expires_at,absolute_expires_at,metadata_delete_after)
          values($1,$2,$3,clock_timestamp(),clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '24 hours',clock_timestamp()+interval '30 days 30 minutes')
@@ -249,10 +266,11 @@ export class CustomerAuthService {
     await this.requireEnabled(request, false);
     if (!validToken(token)) throw new CustomerAuthSessionError();
     const result = await this.db().query<{ email: string; absolute_expires_at: Date }>(
-      `update customer_sessions s set last_seen_at=clock_timestamp(),idle_expires_at=least(clock_timestamp()+interval '30 minutes',s.absolute_expires_at)
+      `update customer_sessions s set last_seen_at=statement_timestamp(),idle_expires_at=least(statement_timestamp()+interval '30 minutes',s.absolute_expires_at),
+          metadata_delete_after=least(statement_timestamp()+interval '30 minutes',s.absolute_expires_at)+interval '30 days'
          from customer_identities i
         where s.token_hash=$1 and s.identity_id=i.id and s.revoked_at is null and i.disabled_at is null
-          and s.idle_expires_at > clock_timestamp() and s.absolute_expires_at > clock_timestamp()
+          and s.idle_expires_at > statement_timestamp() and s.absolute_expires_at > statement_timestamp()
        returning i.canonical_email as email,s.absolute_expires_at`, [hashSecret(token)]);
     const row = result.rows[0];
     if (!row) throw new CustomerAuthSessionError();
@@ -299,39 +317,50 @@ export class CustomerAuthService {
       maxAttempts: 1 as const,
     };
     if (recipient !== message.to) return undefined;
-    return await this.reserveDeliveryCapacity() ? message : undefined;
+    const stillClaimed = await this.db().query(
+      `select 1 from customer_auth_challenges c join email_outbox e on e.id=c.delivery_outbox_id
+        where c.id=$1 and c.consumed_at is null and c.superseded_at is null and c.expires_at > statement_timestamp()
+          and c.delivery_ciphertext is not null and e.id=$2 and e.status='processing' and e.attempt_count=$3
+          and e.claimed_until > statement_timestamp() and e.recipient=c.canonical_email and c.canonical_email=$4`,
+      [challengeId, outboxId, attempt, recipient],
+    );
+    if (!stillClaimed.rowCount) return undefined;
+    if (!(await this.reserveDeliveryCapacity())) throw new ProviderError("SendByte", "retryable", true, "otp_capacity");
+    return message;
   }
 
   async cleanupExpiredMetadata(): Promise<{ ciphertextsErased: number; deliveryEventsDeleted: number; outboxRowsDeleted: number; challengesDeleted: number; sessionsDeleted: number; identitiesDeleted: number; rateBucketsDeleted: number }> {
+    if (this.env.CUSTOMER_AUTH_ENABLED !== "true") return { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 };
     const pool = this.db();
-    const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at <= clock_timestamp() and delivery_ciphertext is not null limit 500)
+    const erased = await pool.query(`with victims as (select ctid from customer_auth_challenges where expires_at <= statement_timestamp() and delivery_ciphertext is not null limit 500)
       update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where ctid in(select ctid from victims)`);
     const events = await this.transaction(async (client) => {
       await client.query("select set_config('auray.customer_auth_retention','on',true)");
       return client.query(`delete from email_delivery_events where id in (
         select d.id from email_delivery_events d join email_outbox e on e.id=d.outbox_id
-         where e.event_type='customer.auth.otp' and e.created_at <= clock_timestamp()-interval '30 days' limit 500)`);
+         where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days'
+           and d.received_at <= statement_timestamp()-interval '30 days' limit 500)`);
     });
     const outbox = await pool.query(`delete from email_outbox where id in (
-      select e.id from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= clock_timestamp()-interval '30 days'
+      select e.id from email_outbox e where e.event_type='customer.auth.otp' and e.created_at <= statement_timestamp()-interval '30 days'
         and not exists(select 1 from email_delivery_events d where d.outbox_id=e.id) order by e.created_at limit 500)`);
     const challenges = await pool.query(`delete from customer_auth_challenges where id in (
-      select id from customer_auth_challenges where metadata_delete_after <= clock_timestamp() order by metadata_delete_after limit 500)`);
+      select id from customer_auth_challenges where metadata_delete_after <= statement_timestamp() order by metadata_delete_after limit 500)`);
     const sessions = await pool.query(`delete from customer_sessions where id in (
-      select id from customer_sessions where metadata_delete_after <= clock_timestamp() order by metadata_delete_after limit 500)`);
+      select id from customer_sessions where metadata_delete_after <= statement_timestamp() order by metadata_delete_after limit 500)`);
     const rates = await pool.query(`delete from customer_auth_rate_limits where ctid in (
-      select ctid from customer_auth_rate_limits where window_started_at < clock_timestamp()-interval '48 hours' limit 1000)`);
+      select ctid from customer_auth_rate_limits where window_started_at < statement_timestamp()-interval '48 hours' limit 1000)`);
     const grantsTable = await pool.query<{ exists: boolean }>("select to_regclass('public.customer_order_access') is not null as exists");
     let identitiesDeleted = 0;
     if (grantsTable.rows[0]?.exists) {
       const identities = await pool.query(`delete from customer_identities where id in (
-        select i.id from customer_identities i where i.verified_at <= clock_timestamp()-interval '30 days'
+        select i.id from customer_identities i where i.verified_at <= statement_timestamp()-interval '30 days'
           and not exists(select 1 from customer_sessions s where s.identity_id=i.id)
           and not exists(select 1 from customer_order_access g where g.identity_id=i.id) limit 500)`);
       identitiesDeleted = identities.rowCount ?? 0;
     } else {
       const identities = await pool.query(`delete from customer_identities where id in (
-        select i.id from customer_identities i where i.verified_at <= clock_timestamp()-interval '30 days'
+        select i.id from customer_identities i where i.verified_at <= statement_timestamp()-interval '30 days'
           and not exists(select 1 from customer_sessions s where s.identity_id=i.id) limit 500)`);
       identitiesDeleted = identities.rowCount ?? 0;
     }
@@ -345,41 +374,55 @@ export class CustomerAuthService {
     if (!Number.isInteger(limit15m) || limit15m < 1 || limit15m > DELIVERY_HARD_LIMIT_15M || !Number.isInteger(limitDaily) || limitDaily < 1 || limitDaily > DELIVERY_HARD_LIMIT_1D) throw new ServiceUnavailableException();
     return this.transaction(async (client) => {
       await this.lockSubjects(client, [{ scope: "global", subject: "sendbyte-otp" }]);
-      const fifteenOk = await this.consumeLimit(client, "delivery_15m", "global", 15 * 60, limit15m);
-      const dayOk = await this.consumeLimit(client, "delivery_1d", "global", 24 * 60 * 60, limitDaily);
-      return fifteenOk && dayOk;
+      const fifteenCount = await this.countLimit(client, "delivery_15m", "global", 15 * 60);
+      const dayCount = await this.countLimit(client, "delivery_1d", "global", 24 * 60 * 60);
+      if (fifteenCount >= limit15m || dayCount >= limitDaily) return false;
+      await this.incrementLimit(client, "delivery_15m", "global");
+      await this.incrementLimit(client, "delivery_1d", "global");
+      return true;
     });
   }
 
   async finishOtpOutbox(outboxId: string, challengeId: string, attempt: number, providerMessageId: string): Promise<void> {
     await this.transaction(async (client) => {
-      const completed = await client.query("update email_outbox set status='sent',delivery_status='sent',provider_message_id=$3,claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2 and claimed_until > clock_timestamp()", [outboxId, attempt, providerMessageId]);
+      const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
+      if (!challenge.rowCount) return;
+      await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
+      const completed = await client.query("update email_outbox set status='sent',delivery_status='sent',provider_message_id=coalesce(provider_message_id,$3),claimed_until=null,last_error_code=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [outboxId, attempt, providerMessageId]);
       if (completed.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
     });
   }
 
   async cancelOtpOutbox(outboxId: string, challengeId: string, attempt: number): Promise<void> {
     await this.transaction(async (client) => {
-      const cancelled = await client.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [outboxId, attempt]);
+      const challenge = await client.query("select id from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update", [challengeId, outboxId]);
+      if (!challenge.rowCount) return;
+      await client.query("select id from email_outbox where id=$1 for update", [outboxId]);
+      const cancelled = await client.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2 and claimed_until > clock_timestamp()", [outboxId, attempt]);
       if (cancelled.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
     });
   }
 
   async retryOtpOutbox(outboxId: string, challengeId: string, attempt: number, delaySeconds: number, errorCode: string): Promise<boolean> {
     return this.transaction(async (client) => {
-      const current = await client.query<{ valid: boolean }>(
-        `select exists(select 1 from customer_auth_challenges c join email_outbox e on e.id=c.delivery_outbox_id
-          where c.id=$2 and c.consumed_at is null and c.superseded_at is null and c.expires_at > clock_timestamp()
-            and c.delivery_ciphertext is not null and e.id=$1 and e.status='processing' and e.attempt_count=$3) as valid`,
-        [outboxId, challengeId, attempt],
+      const challenge = await client.query<{ valid: boolean }>(
+        `select id,consumed_at is null and superseded_at is null and expires_at > statement_timestamp() and delivery_ciphertext is not null as valid
+           from customer_auth_challenges where id=$1 and delivery_outbox_id=$2 for update`,
+        [challengeId, outboxId],
       );
-      if (!current.rows[0]?.valid) {
-        const cancelled = await client.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2", [outboxId, attempt]);
+      const outbox = await client.query<{ valid: boolean }>(
+        `select status='processing' and attempt_count=$2 and claimed_until > statement_timestamp() as valid
+           from email_outbox where id=$1 for update`,
+        [outboxId, attempt],
+      );
+      if (!outbox.rows[0]?.valid) return false;
+      if (!challenge.rows[0]?.valid) {
+        const cancelled = await client.query("update email_outbox set status='cancelled',claimed_until=null,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2 and claimed_until > clock_timestamp()", [outboxId, attempt]);
         if (cancelled.rowCount) await client.query("update customer_auth_challenges set delivery_ciphertext=null,delivery_key_id=null where id=$1 and delivery_outbox_id=$2", [challengeId, outboxId]);
         return false;
       }
       const retried = await client.query(`update email_outbox set status='pending',claimed_until=null,available_at=clock_timestamp()+($3::int * interval '1 second'),
-        last_error_code=$4,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2`, [outboxId, attempt, delaySeconds, errorCode]);
+        last_error_code=$4,updated_at=clock_timestamp() where id=$1 and status='processing' and attempt_count=$2 and claimed_until > clock_timestamp()`, [outboxId, attempt, delaySeconds, errorCode]);
       return !!retried.rowCount;
     });
   }

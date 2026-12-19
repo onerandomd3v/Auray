@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, parseCustomerBffKeyring, parseCustomerKeyring } from "../src/customer-auth/customer-auth-crypto.js";
-import { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
 import { validateEnvironment } from "../src/runtime-config.js";
 import { createApiApplication } from "../src/main.js";
 import { AppModule } from "../src/app.module.js";
@@ -21,6 +21,11 @@ test("customer OTP delivery ciphertext is bound to challenge, flow and normalize
   assert.equal(decryptDeliveryMaterial(key, "9ac051c5-e819-4566-bbb5-6076d4b9f2dc", flow, email, encrypted), undefined);
 });
 
+test("customer email canonicalization preserves local-part case and normalizes the domain", () => {
+  assert.equal(canonicalCustomerEmail("  Buyer.Name@EXAMPLE.COM  "), "Buyer.Name@example.com");
+  assert.equal(canonicalCustomerEmail("ｂｕｙｅｒ＠ＥＸＡＭＰＬＥ．ＣＯＭ"), "buyer@example.com");
+});
+
 test("customer OTP MAC binds the challenge context and keyrings accept at most active and previous keys", () => {
   const mac = createOtpMac(key, id, flow, email, "004201");
   assert.notEqual(mac, createOtpMac(key, id, flow, email, "004202"));
@@ -36,6 +41,7 @@ test("customer auth is default-off and disabled API requests fail before databas
   const service = new CustomerAuthService(undefined, { CUSTOMER_AUTH_ENABLED: "false" });
   await assert.rejects(service.requestCode(email, "ab".repeat(32), { headers: {} }), (error: unknown) =>
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 503);
+  assert.deepEqual(await service.cleanupExpiredMetadata(), { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0 });
   assert.throws(() => validateEnvironment({ CUSTOMER_AUTH_ENABLED: "enabled" }), /CUSTOMER_AUTH_ENABLED/);
 });
 

@@ -73,6 +73,7 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
     method: "DELETE", headers: { origin: "http://localhost:3000", cookie: `__Host-customer-session=${session}; __Host-customer-csrf=${csrf}`, "x-csrf-token": csrf },
   });
   const loggedOut = await handleCustomerAuth(logoutRequest, "logout", { env, fetcher: async (_input, init) => {
+    assert.equal(String(_input), "http://localhost:4000/v1/customer/session");
     const headers = new Headers(init?.headers);
     assert.equal(headers.get("authorization"), `Bearer ${session}`);
     assert.equal(headers.get("x-csrf-token"), csrf);
@@ -80,6 +81,24 @@ test("verification keeps bearer and CSRF material in host-only cookies and logou
   } });
   assert.equal(loggedOut.status, 204);
   assert.equal(loggedOut.headers.getSetCookie().filter((value) => /Max-Age=0/.test(value)).length, 2);
+});
+
+test("session reads use the registered customer session route", async () => {
+  const env = environment();
+  const session = key();
+  const request = new Request("http://localhost:3000/api/customer/auth/session", {
+    headers: { cookie: `__Host-customer-session=${session}` },
+  });
+  const result = await handleCustomerAuth(request, "session", {
+    env,
+    fetcher: async (input, init) => {
+      assert.equal(String(input), "http://localhost:4000/v1/customer/session");
+      assert.equal(init?.method, "GET");
+      assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${session}`);
+      return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    },
+  });
+  assert.equal(result.status, 200);
 });
 
 test("customer auth BFF remains unavailable by default and rejects cross-origin mutation", async () => {
@@ -90,6 +109,16 @@ test("customer auth BFF remains unavailable by default and rejects cross-origin 
   env.CUSTOMER_AUTH_ENABLED = "true";
   const crossOrigin = new Request("http://localhost:3000/api/customer/auth/challenges", { method: "POST", headers: { origin: "https://attacker.test", "content-type": "application/json" }, body: "{}" });
   assert.equal((await handleCustomerAuth(crossOrigin, "challenge", { env })).status, 403);
+});
+
+test("production customer-auth transport requires HTTPS even for private Compose origins", async () => {
+  const env = { ...environment(), NODE_ENV: "production" } as NodeJS.ProcessEnv;
+  env.CUSTOMER_API_ORIGIN = "http://api:4000";
+  env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED = "true";
+  const request = new Request("https://shop.example/api/customer/auth/session", {
+    headers: { cookie: `__Host-customer-session=${key()}` },
+  });
+  assert.equal((await handleCustomerAuth(request, "session", { env })).status, 503);
 });
 
 test("customer auth BFF bounds streamed JSON before calling the API", async () => {

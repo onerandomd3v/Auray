@@ -42,8 +42,7 @@ function privateHeaders(request: Request, env: NodeJS.ProcessEnv, method: string
   let parsedApi: URL;
   try {
     parsedApi = new URL(apiOrigin ?? "");
-    const privateComposeOrigin = apiOrigin === "http://api:4000" && env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED === "true";
-    if (parsedApi.origin !== apiOrigin || parsedApi.username || parsedApi.password || parsedApi.search || parsedApi.hash || parsedApi.pathname !== "/" || production && parsedApi.protocol !== "https:" && !privateComposeOrigin) throw new Error();
+    if (parsedApi.origin !== apiOrigin || parsedApi.username || parsedApi.password || parsedApi.search || parsedApi.hash || parsedApi.pathname !== "/" || production && parsedApi.protocol !== "https:") throw new Error();
   } catch { return error(503, "CUSTOMER_AUTH_UNAVAILABLE"); }
   if (env.CUSTOMER_AUTH_ENABLED !== "true" || !publicOrigin || !decodeKey(env.CUSTOMER_AUTH_BFF_KEY) || !decodeKey(env.CUSTOMER_CLIENT_IP_HMAC_KEY)) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
   if (production && env.CUSTOMER_AUTH_API_TRANSPORT_VERIFIED !== "true") return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
@@ -119,7 +118,7 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
   const headers = privateHeaders(request, env, method);
   if (headers instanceof Response) return headers;
   const apiOrigin = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL!;
-  const path = action === "challenge" ? "/v1/customer/auth/challenges" : action === "verify" ? "/v1/customer/auth/verify" : "/v1/customer/auth/session";
+  const path = action === "challenge" ? "/v1/customer/auth/challenges" : action === "verify" ? "/v1/customer/auth/verify" : "/v1/customer/session";
   const sessionToken = cookie(request, SESSION_COOKIE);
   if (action === "session" || action === "logout") {
     if (!sessionToken) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } }, action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : []);
