@@ -784,7 +784,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const shortExpires = new Date(Date.now() + 700);
   await pool.query(
     `insert into customer_sessions(identity_id,token_hash,csrf_token_hash,idle_expires_at,absolute_expires_at,metadata_delete_after)
-     values((select id from customer_identities where canonical_email=$1),$2,$3,$4,$4,$4+interval '30 days')`,
+     values((select id from customer_identities where canonical_email=$1),$2,$3,$4::timestamptz,$4::timestamptz,$4::timestamptz+interval '30 days')`,
     [customerEmail, createHash("sha256").update(shortBearer).digest("hex"), createHash("sha256").update(shortCsrf).digest("hex"), shortExpires],
   );
   const orderLocker = await pool.connect();
