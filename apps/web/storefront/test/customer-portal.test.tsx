@@ -236,7 +236,7 @@ test("background refresh preserves an OTP challenge and takes ownership from sta
       ? Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding })
       : Response.json({ authenticated: false }, { status: 401 });
     if (url === "/api/customer/auth/challenges") return Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 });
-    if (url === "/api/customer/auth/verify") return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding });
+    if (url === "/api/customer/auth/verify") { document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`; return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding }); }
     if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: "opaque.cursor" });
     if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") {
       nextCalls++;
@@ -257,6 +257,7 @@ test("background refresh preserves an OTP challenge and takes ownership from sta
   assert.ok(testing.screen.getByRole("textbox", { name: "Six-digit verification code" }), "background checks leave the challenge mounted");
 
   signedIn = true;
+  testing.fireEvent.change(testing.screen.getByRole("textbox", { name: "Six-digit verification code" }), { target: { value: "123456" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Verify email" }));
   await settle();
   assert.ok(testing.screen.getByRole("button", { name: "Load more orders" }));
