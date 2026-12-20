@@ -661,6 +661,28 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   };
   const claimedOrder = await createAccessOrder(customerEmail, "claimed");
   const claimedProof = await addGuestProof(claimedOrder.id);
+  const snapshotCategory = (await pool.query<{ id: string }>(
+    "insert into product_categories(slug,name) values($1,'Customer portal test') returning id",
+    [`cod500-portal-${randomUUID()}`],
+  )).rows[0]!.id;
+  for (let index = 1; index <= 4; index += 1) {
+    const product = (await pool.query<{ id: string }>(
+      "insert into products(category_id,slug,name,status) values($1,$2,$3,'published') returning id",
+      [snapshotCategory, `cod500-portal-${randomUUID()}`, `Catalogue product ${index}`],
+    )).rows[0]!.id;
+    const variant = (await pool.query<{ id: string }>(
+      "insert into product_variants(product_id,sku,size,color,price_kobo) values($1,$2,'M','Black',625) returning id",
+      [product, `COD500-${randomUUID()}`],
+    )).rows[0]!.id;
+    const snapshotName = `Purchased item ${index}`;
+    await pool.query(
+      `insert into order_items(order_id,product_id,variant_id,product_name_snapshot,sku_snapshot,size_snapshot,color_snapshot,
+          unit_price_kobo,quantity,line_total_kobo)
+       values($1,$2,$3,$4,$5,'M','Black',625,1,625)`,
+      [claimedOrder.id, product, variant, snapshotName, `SNAP-${index}-${randomUUID()}`],
+    );
+    await pool.query("update products set name=$2 where id=$1", [product, `Renamed catalogue product ${index}`]);
+  }
   const duplicateBearer = randomToken();
   const duplicateCsrf = randomToken();
   await pool.query(
@@ -796,8 +818,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     "the reconciled fixture must satisfy shared canonical capture eligibility");
   assert.equal((await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "paid",
     "a later unsuccessful payment attempt cannot mask a reconciled capture");
-  assert.equal((await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "50", customerRequest)).items.find((item) => item.reference === claimedOrder.reference)?.productPayment.status, "paid",
+  const capturedDetail = await customerAuth.getCustomerOrder(claimedOrder.reference, verifiedSession.sessionBearer, customerRequest);
+  assert.equal(capturedDetail.deliveryEstimate, "Lagos: 4–5 working days",
+    "detail only exposes the authoritative estimate after a reconciled payment capture");
+  const snapshotRows = (await pool.query<{ product_name_snapshot: string }>(
+    "select product_name_snapshot from order_items where order_id=$1 order by id limit 3", [claimedOrder.id],
+  )).rows.map((row) => row.product_name_snapshot);
+  const customerList = await customerAuth.listCustomerOrders(verifiedSession.sessionBearer, undefined, "50", customerRequest);
+  const capturedSummary = customerList.items.find((item) => item.reference === claimedOrder.reference)!;
+  assert.equal(capturedSummary.productPayment.status, "paid",
     "customer order list uses the same authoritative capture projection as detail");
+  assert.equal(capturedSummary.itemCount, 4, "history reports the total number of immutable order lines");
+  assert.deepEqual(capturedSummary.productSummary, snapshotRows.map((name) => ({ name, quantity: 1 })),
+    "history uses at most three purchase snapshots even after catalogue names change");
+  assert.equal(capturedSummary.deliveryEstimate, "Lagos: 4–5 working days",
+    "history uses the same authoritative payment-gated estimate as detail");
 
   const unsupportedSuccessOrder = await createAccessOrder(customerEmail, "unreconciled-success");
   await grantCheckout(unsupportedSuccessOrder.id, customerEmail);
@@ -813,6 +848,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     [unsupportedPayment, `customer-unreconciled-${randomUUID()}`, `customer-session-${randomUUID()}`]);
   assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "on_hold",
     "a succeeded status without canonical reconciliation evidence remains under review");
+  assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).deliveryEstimate, null,
+    "an unconfirmed payment cannot expose a destination delivery estimate");
   await pool.query("update payment_attempts set status='underpaid',provider_amount_paid='10.00' where id=$1", [unsupportedPayment]);
   assert.equal((await customerAuth.getCustomerOrder(unsupportedSuccessOrder.reference, verifiedSession.sessionBearer, customerRequest)).productPayment.status, "underpaid",
     "underpayment review state takes precedence over an unsupported success");

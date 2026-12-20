@@ -12,14 +12,15 @@ type Params = { params: Promise<{ reference: string }> };
 
 /** The private receipt page never receives the guest token during server rendering. */
 export default async function ReceiptPage({ params }: Params) {
-  const raw = decodeURIComponent((await params).reference);
+  const raw = (await params).reference;
   const reference = isOrderReference(raw) ? raw : "";
+  const customerPortalEnabled = process.env.CUSTOMER_AUTH_ENABLED === "true" && process.env.CUSTOMER_ORDER_ACCESS_ENABLED === "true";
   const store = await api()
     .getStoreInfo()
     .catch(() => null);
   return (
     <div className="mx-auto max-w-4xl px-5 pb-32 pt-14 sm:px-8 sm:pt-20 print:max-w-none print:p-0">
-      <ReceiptView reference={reference} store={store ? { storeName: store.storeName, supportEmail: store.supportEmail } : null} />
+      <ReceiptView reference={reference} store={store ? { storeName: store.storeName, supportEmail: store.supportEmail } : null} customerPortalEnabled={customerPortalEnabled} />
     </div>
   );
 }

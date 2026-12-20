@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { BookmarkIcon, SearchIcon } from "../ui/icons";
 import { Logo } from "../ui/logo";
-import type { NavLink } from "../../lib/navigation";
+import { customerOrdersLink, type NavLink } from "../../lib/navigation";
 import { BagLink } from "./bag-link";
 import { HeaderFrame } from "./header-frame";
 import { MobileMenu } from "./mobile-menu";
 
-type SiteHeaderProps = { shop: NavLink[]; help: NavLink[] };
+type SiteHeaderProps = { shop: NavLink[]; help: NavLink[]; customerOrdersEnabled?: boolean };
 
 // No display utility here, so callers can choose `inline-flex` or `hidden sm:inline-flex` without clashes.
 const utility = "eyebrow link-draw min-h-11 items-center whitespace-nowrap";
@@ -19,20 +19,22 @@ const icon = "relative inline-flex size-11 items-center justify-center transitio
  * Desktop: shop navigation · wordmark · Search, saved pieces, bag.
  * Mobile: menu and search icons · wordmark · saved and bag icons (two 44px targets on each side).
  */
-export function SiteHeader({ shop, help }: SiteHeaderProps) {
+export function SiteHeader({ shop, help, customerOrdersEnabled = false }: SiteHeaderProps) {
+  const desktopShop = customerOrdersEnabled ? [...shop, customerOrdersLink] : shop;
+  const customerHelp = customerOrdersEnabled ? [...help, customerOrdersLink] : help;
   return (
     <HeaderFrame>
       <div className="mx-auto grid h-16 max-w-page grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 px-3 sm:px-6 lg:h-20 lg:gap-6 lg:px-12">
         <div className="flex items-center">
           <div className="flex items-center lg:hidden">
-            <MobileMenu shop={shop} help={help} />
+            <MobileMenu shop={shop} help={customerHelp} />
             <Link href="/shop#search" className={icon} aria-label="Search">
               <SearchIcon />
             </Link>
           </div>
           <nav aria-label="Main" className="hidden lg:block">
             <ul className="flex items-center gap-7">
-              {shop.map((link) => (
+              {desktopShop.map((link) => (
                 <li key={link.href}>
                   <Link href={link.href} className={`${utility} inline-flex`}>
                     {link.label}

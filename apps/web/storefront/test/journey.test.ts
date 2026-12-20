@@ -98,19 +98,21 @@ test("journey: stock that sells out before checkout sends the shopper back to th
 
 test("private pages are never cached, indexed or referred, and the public pages are", async () => {
   const rules = await nextConfig.headers!();
-  for (const source of ["/checkout", "/checkout/:path*", "/receipt/:path*"]) {
+  for (const source of ["/checkout", "/checkout/:path*", "/receipt/:path*", "/orders", "/orders/:path*"]) {
     const rule = rules.find((r) => r.source === source);
     assert.ok(rule, `${source} has private headers`);
     const h = Object.fromEntries(rule.headers.map((x) => [x.key, x.value]));
     assert.match(h["Cache-Control"], /no-store/);
     assert.equal(h["Referrer-Policy"], "no-referrer");
     assert.match(h["X-Robots-Tag"], /noindex/);
+    assert.match(h["X-Robots-Tag"], /noarchive/);
+    assert.equal(h.Pragma, "no-cache");
   }
   assert.ok(!rules.some((r) => r.source.startsWith("/shop") || r.source.startsWith("/products") || r.source === "/policies"), "public pages stay cacheable");
 
   // Each private page also opts out of static rendering and declares noindex and no-referrer itself.
   const page = (path: string) => readFileSync(new URL(`../src/app/(site)/${path}`, import.meta.url), "utf8");
-  for (const path of ["checkout/page.tsx", "checkout/return/page.tsx", "receipt/[reference]/page.tsx"]) {
+  for (const path of ["checkout/page.tsx", "checkout/return/page.tsx", "receipt/[reference]/page.tsx", "orders/page.tsx", "orders/[reference]/page.tsx"]) {
     const source = page(path);
     assert.match(source, /export const dynamic = "force-dynamic"/, `${path} is dynamic`);
     assert.match(source, /index: false/, `${path} is noindex`);

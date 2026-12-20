@@ -19,6 +19,7 @@ export async function SiteShell({ children }: { children: ReactNode }) {
       .catch(() => null),
   ]);
   const shop = shopLinks(categories);
+  const customerOrdersEnabled = process.env.CUSTOMER_AUTH_ENABLED === "true" && process.env.CUSTOMER_ORDER_ACCESS_ENABLED === "true";
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -29,7 +30,7 @@ export async function SiteShell({ children }: { children: ReactNode }) {
         Skip to content
       </a>
       <DeliveryAnnouncement />
-      <SiteHeader shop={shop} help={helpLinks} />
+      <SiteHeader shop={shop} help={helpLinks} customerOrdersEnabled={customerOrdersEnabled} />
       <main id="main" tabIndex={-1} className="flex-1 focus:outline-none">
         {children}
       </main>

@@ -21,6 +21,7 @@ apps/web/admin/playwright-report/
 *.sqlite3
 __pycache__/
 .archify/
+/output/playwright/
 
 # Local TLS material used by the production-like Compose stack
 /infra/local-tls/
