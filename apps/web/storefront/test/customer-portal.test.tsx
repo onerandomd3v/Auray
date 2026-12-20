@@ -224,6 +224,52 @@ test("first-page network failures recover through the visible retry action", asy
   assert.equal(listAttempts, 2);
 });
 
+test("background refresh preserves an OTP challenge and takes ownership from stale pagination", async () => {
+  const binding = "b".repeat(43);
+  document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`;
+  let signedIn = false;
+  let releaseNextPage!: (response: Response) => void;
+  let nextCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "/api/customer/auth/session") return signedIn
+      ? Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding })
+      : Response.json({ authenticated: false }, { status: 401 });
+    if (url === "/api/customer/auth/challenges") return Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 });
+    if (url === "/api/customer/auth/verify") return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding });
+    if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: "opaque.cursor" });
+    if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") {
+      nextCalls++;
+      if (nextCalls === 1) return new Promise<Response>((resolve) => { releaseNextPage = resolve; });
+      return Response.json({ items: [], nextCursor: null });
+    }
+    return Response.json({}, { status: 404 });
+  };
+  const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
+  testing.render(<CustomerOrderHistory />);
+  await settle();
+  const email = testing.screen.getByRole("textbox", { name: "Email address" });
+  testing.fireEvent.change(email, { target: { value: "buyer@example.test" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Send a sign-in code" }));
+  await settle();
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  assert.ok(testing.screen.getByRole("textbox", { name: "Six-digit verification code" }), "background checks leave the challenge mounted");
+
+  signedIn = true;
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Verify email" }));
+  await settle();
+  assert.ok(testing.screen.getByRole("button", { name: "Load more orders" }));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Load more orders" }));
+  await settle();
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  releaseNextPage(Response.json({}, { status: 503 }));
+  await settle();
+  assert.equal(testing.screen.queryByText(/couldn't load the next page/), null, "a superseded page failure cannot overwrite the refreshed view");
+  assert.ok(testing.screen.getByRole("button", { name: "Load more orders" }), "refresh releases pagination loading ownership");
+});
+
 test("a replaced browser session discards stale orders and reloads under the replacement identity", async () => {
   const bindingA = "a".repeat(43), bindingB = "b".repeat(43);
   const csrfA = "c".repeat(43), csrfB = "d".repeat(43);
@@ -273,4 +319,30 @@ test("sign out from a stale account view refreshes the replacement session inste
   await settle();
   assert.equal(deletes, 0);
   assert.ok(testing.screen.getByText("Signed in as b@example.test"));
+});
+
+test("successful logout completes when a same-session background refresh races it", async () => {
+  const binding = "b".repeat(43);
+  const csrf = "c".repeat(43);
+  document.cookie = `__Host-customer-csrf=${csrf}; Path=/; Secure; SameSite=Lax`;
+  let releaseLogout!: (response: Response) => void;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === "/api/customer/auth/session" && init?.method === "DELETE") return new Promise<Response>((resolve) => { releaseLogout = resolve; });
+    if (url === "/api/customer/auth/session") return document.cookie.includes(csrf)
+      ? Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding })
+      : Response.json({ authenticated: false }, { status: 401 });
+    return Response.json({ items: [orderSummary], nextCursor: null });
+  };
+  const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
+  testing.render(<CustomerOrderHistory />);
+  await settle();
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Sign out" }));
+  await settle();
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  releaseLogout(new Response(null, { status: 204 }));
+  await settle();
+  assert.ok(testing.screen.getByRole("heading", { name: "Sign in to view your orders" }));
+  assert.equal(document.cookie.includes(csrf), false);
 });

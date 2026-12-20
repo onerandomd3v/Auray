@@ -17,17 +17,22 @@ export function CustomerOrderHistory() {
   const [error, setError] = useState("");
   const [logoutError, setLogoutError] = useState(false);
   const generation = useRef(0);
+  const signedOut = view.kind === "signed-out";
+  const signedOutRef = useRef(signedOut);
+  signedOutRef.current = signedOut;
 
-  const checkSession = useCallback(async function checkSession(expectedBinding?: string, retryCount = 0): Promise<void> {
+  const checkSession = useCallback(async function checkSession(expectedBinding?: string, retryCount = 0, background = false): Promise<void> {
     const requestId = ++generation.current;
-    setView({ kind: "checking" }); setError(""); setLogoutError(false);
+    setBusy(false);
+    if (!background || !signedOutRef.current) setView({ kind: "checking" });
+    setError(""); setLogoutError(false);
     let authenticatedSession: CustomerSessionSnapshot | undefined;
     try {
       const sessionResult = await customerSessionRequest(expectedBinding);
       if (requestId !== generation.current) return;
       if (!sessionResult.ok) {
         if (sessionResult.code === CUSTOMER_SESSION_CHANGED && retryCount < 1) { await checkSession(undefined, retryCount + 1); return; }
-        setView(sessionResult.response.status === 401 || sessionResult.code === CUSTOMER_SESSION_CHANGED ? { kind: "signed-out" } : { kind: "unavailable" });
+        if (!background || !signedOutRef.current) setView(sessionResult.response.status === 401 || sessionResult.code === CUSTOMER_SESSION_CHANGED ? { kind: "signed-out" } : { kind: "unavailable" });
         return;
       }
       const session = sessionResult.data;
@@ -47,7 +52,7 @@ export function CustomerOrderHistory() {
       if (authenticatedSession && customerSessionIsCurrent(authenticatedSession)) {
         setError("We couldn't load your orders. Please try again.");
         setView({ kind: "orders", session: authenticatedSession, items: [], cursor: null });
-      } else setView({ kind: "unavailable" });
+      } else if (!background || !signedOutRef.current) setView({ kind: "unavailable" });
     }
   }, []);
 
@@ -55,10 +60,10 @@ export function CustomerOrderHistory() {
 
   useEffect(() => {
     void checkSession();
-    const sync = () => { if (document.visibilityState === "visible") void checkSession(); };
+    const sync = () => { if (document.visibilityState === "visible") void checkSession(undefined, 0, true); };
     window.addEventListener("focus", sync);
     document.addEventListener("visibilitychange", sync);
-    const onSessionChanged = () => { void checkSession(); };
+    const onSessionChanged = () => { void checkSession(undefined, 0, true); };
     window.addEventListener("auray:customer-session-changed", onSessionChanged);
     return () => {
       generation.current += 1;
@@ -84,7 +89,7 @@ export function CustomerOrderHistory() {
       }
       if (!Array.isArray(page.data.items) || !(page.data.nextCursor === null || typeof page.data.nextCursor === "string")) { setError("We couldn't load the next page. Your current orders are still here."); return; }
       setView({ ...view, items: [...view.items, ...page.data.items], cursor: page.data.nextCursor });
-    } catch { setError("We couldn't load the next page. Your current orders are still here."); }
+    } catch { if (requestId === generation.current) setError("We couldn't load the next page. Your current orders are still here."); }
     finally { if (requestId === generation.current) setBusy(false); }
   };
 
@@ -96,13 +101,18 @@ export function CustomerOrderHistory() {
     setBusy(true); setLogoutError(false);
     try {
       const result = await customerRequest<undefined>("/api/customer/auth/session", { method: "DELETE", headers: customerSessionHeaders(session, { "x-csrf-token": session.csrfToken }) });
-      if (requestId !== generation.current) return;
-      if (!customerSessionIsCurrent(session) || !result.ok && result.code === CUSTOMER_SESSION_CHANGED) { await checkSession(); return; }
       if (result.ok || result.response.status === 401) {
+        if (!customerSessionIsCurrent(session)) { if (requestId === generation.current) await checkSession(); return; }
+        // A same-session background refresh may have superseded this request. A confirmed
+        // logout still wins for that identity, while a replacement session remains untouched.
+        generation.current += 1;
         clearCustomerCsrfIfMatches(session.csrfToken);
-        setView({ kind: "signed-out" }); setLogoutError(false);
+        setBusy(false); setView({ kind: "signed-out" }); setLogoutError(false);
         window.dispatchEvent(new Event("auray:customer-session-changed"));
-      } else setLogoutError(true);
+      } else if (requestId === generation.current) {
+        if (!customerSessionIsCurrent(session) || result.code === CUSTOMER_SESSION_CHANGED) { await checkSession(); return; }
+        setLogoutError(true);
+      }
     } catch { if (requestId === generation.current) setLogoutError(true); }
     finally { if (requestId === generation.current) setBusy(false); }
   };

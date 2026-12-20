@@ -81,14 +81,23 @@ export function ReceiptView({ reference, store, customerPortalEnabled = false }:
   };
 
   const claimAfterVerification = async (verification: CustomerVerificationResponse, email: string) => {
-    const session = await customerSessionRequest(verification.sessionBinding);
+    let session;
+    try { session = await customerSessionRequest(verification.sessionBinding); }
+    catch { throw new Error("We couldn't confirm your sign-in. Continue to retry without entering another code."); }
     if (!session.ok) {
-      setClaimFlow(false);
-      throw new Error(session.code === "CUSTOMER_SESSION_CHANGED" ? "Your sign-in changed. Verify your email again before linking this order." : "We couldn't confirm your sign-in. Verify your email again before linking this order.");
+      if (session.code === "CUSTOMER_SESSION_CHANGED" || session.response.status === 401) {
+        const message = "Your sign-in changed. Verify your email again before linking this order.";
+        setClaimError(message);
+        setClaimFlow(false);
+        throw new Error(message);
+      }
+      throw new Error("We couldn't confirm your sign-in. Continue to retry without entering another code.");
     }
     if (session.data.email.trim().toLowerCase() !== email.trim().toLowerCase()) {
+      const message = "The verified account changed. Verify the checkout email again before linking this order.";
+      setClaimError(message);
       setClaimFlow(false);
-      throw new Error("The verified account changed. Verify the checkout email again before linking this order.");
+      throw new Error(message);
     }
     const claimed = await claim(session.data);
     if (!claimed) throw new Error("We couldn't link this order just now. Continue to retry without entering another code.");

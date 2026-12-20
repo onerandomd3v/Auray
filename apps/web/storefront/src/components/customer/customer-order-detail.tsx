@@ -17,9 +17,12 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
-  const load = useCallback(async (session?: CustomerSessionSnapshot, expectedBinding?: string, retry = 0) => {
+  const signedOutRef = useRef(state.kind === "signed-out");
+  signedOutRef.current = state.kind === "signed-out";
+  const load = useCallback(async (session?: CustomerSessionSnapshot, expectedBinding?: string, retry = 0, background = false) => {
     const requestId = ++generation.current;
-    setState({ kind: "loading" });
+    setBusy(false);
+    if (!background || !signedOutRef.current) setState({ kind: "loading" });
     setError("");
     try {
       let activeSession = session;
@@ -28,7 +31,7 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
         if (requestId !== generation.current) return;
         if (!check.ok) {
           if (check.code === CUSTOMER_SESSION_CHANGED && retry < 1) { await load(undefined, undefined, retry + 1); return; }
-          setState(check.response.status === 401 || check.code === CUSTOMER_SESSION_CHANGED ? { kind: "signed-out", version: requestId } : { kind: "error" }); return;
+          if (!background || !signedOutRef.current) setState(check.response.status === 401 || check.code === CUSTOMER_SESSION_CHANGED ? { kind: "signed-out", version: requestId } : { kind: "error" }); return;
         }
         activeSession = check.data;
       }
@@ -49,15 +52,16 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
         setState({ kind: "error" }); return;
       }
       setState({ kind: "unavailable", session: activeSession });
-    } catch (reason) { if (requestId === generation.current) { if (reason instanceof Error && reason.name === "CustomerSessionChangedError") await load(); else setState({ kind: "error" }); } }
+    } catch (reason) { if (requestId === generation.current) { if (reason instanceof Error && reason.name === "CustomerSessionChangedError") await load(); else if (!background || !signedOutRef.current) setState({ kind: "error" }); } }
   }, [reference]);
 
   useEffect(() => {
     void load().catch(() => setState({ kind: "error" }));
-    const sync = () => { if (document.visibilityState === "visible") void load(); };
+    const sync = () => { if (document.visibilityState === "visible") void load(undefined, undefined, 0, true); };
     window.addEventListener("focus", sync); document.addEventListener("visibilitychange", sync);
-    window.addEventListener("auray:customer-session-changed", sync);
-    return () => { generation.current += 1; window.removeEventListener("focus", sync); document.removeEventListener("visibilitychange", sync); window.removeEventListener("auray:customer-session-changed", sync); };
+    const onSessionChanged = () => { void load(undefined, undefined, 0, true); };
+    window.addEventListener("auray:customer-session-changed", onSessionChanged);
+    return () => { generation.current += 1; window.removeEventListener("focus", sync); document.removeEventListener("visibilitychange", sync); window.removeEventListener("auray:customer-session-changed", onSessionChanged); };
   }, [load]);
 
   if (state.kind === "loading") return <div aria-busy="true" className="flex flex-col gap-5"><span className="sr-only">Loading order details</span><Skeleton className="h-12 w-64" /><Skeleton className="h-32" /><Skeleton className="h-56" /></div>;
