@@ -3,7 +3,7 @@ import type { FulfilmentStatus, OrderStatus, PaymentStatus } from "../components
 export const CUSTOMER_PAGE_SIZE = 20;
 
 export type CustomerPaymentStatus = Exclude<PaymentStatus, "created" | "succeeded"> | "paid";
-export type CustomerVerificationResponse = { authenticated: true; expiresAt: string };
+export type CustomerVerificationResponse = { authenticated: true; expiresAt: string; sessionBinding: string };
 export type CustomerChallengeResponse = { accepted: true; challengeId: string; retryAfterSeconds: 60 };
 export type CustomerOrderSummary = {
   reference: string;
@@ -13,8 +13,8 @@ export type CustomerOrderSummary = {
   itemCount: number;
   productTotal: { amountKobo: string; currency: "NGN" };
   productPayment: { status: CustomerPaymentStatus };
-  productSummary: Array<{ name: string; quantity: number }>;
-  deliveryEstimate: string | null;
+  productSummary?: Array<{ name: string; quantity: number }>;
+  deliveryEstimate?: string | null;
 };
 export type CustomerOrderItem = {
   name: string;
@@ -29,16 +29,25 @@ export type CustomerOrderSummaryBase = Omit<CustomerOrderSummary, "itemCount" | 
   itemCount?: number;
   productSummary?: CustomerOrderSummary["productSummary"];
 };
-export type CustomerOrder = Omit<CustomerOrderSummaryBase, "productSummary"> & { items: CustomerOrderItem[] };
+export type CustomerOrder = Omit<CustomerOrderSummaryBase, "productSummary" | "deliveryEstimate"> & { deliveryEstimate: string | null; items: CustomerOrderItem[] };
 export type CustomerOrderListResponse = { items: CustomerOrderSummary[]; nextCursor: string | null };
 export type CustomerOrderDetailResponse = { data: CustomerOrder };
-export type CustomerSession = { authenticated: true; email: string; expiresAt: string };
+export type CustomerSession = { authenticated: true; email: string; expiresAt: string; sessionBinding: string };
+export type CustomerSessionSnapshot = CustomerSession & { csrfToken: string };
+
+export const CUSTOMER_SESSION_BINDING_HEADER = "x-customer-session-binding";
+export const CUSTOMER_SESSION_CHANGED = "CUSTOMER_SESSION_CHANGED";
+
+export class CustomerSessionChangedError extends Error {
+  constructor() { super("Your sign-in changed. Please check your account and try again."); this.name = "CustomerSessionChangedError"; }
+}
 
 export function isCustomerOrderReference(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9-]{1,40}$/.test(value);
 }
 
-export function customerDeliveryEstimateLabel(status: CustomerPaymentStatus, estimate: string | null): string {
+export function customerDeliveryEstimateLabel(status: CustomerPaymentStatus, estimate: string | null | undefined): string {
+  if (estimate === undefined) return "Delivery estimate unavailable from this version. View order details for an estimate.";
   if (status !== "paid") return "An estimate is available after product payment is confirmed.";
   return estimate ?? "Delivery timing will be confirmed by support.";
 }
@@ -81,19 +90,58 @@ export async function customerRequest<T>(path: string, init: RequestInit = {}): 
   } catch {
     throw new Error("The request could not be completed. Check your connection and try again.");
   }
+  const method = (init.method ?? "GET").toUpperCase();
+  if (response.status === 204) {
+    const allowsNoContent = method === "DELETE" && path === "/api/customer/auth/session"
+      || method === "POST" && /^\/api\/receipt\/[A-Za-z0-9-]{1,40}\/claim$/.test(path);
+    if (!allowsNoContent) throw new Error("The server response could not be read. Please try again.");
+    return { ok: true, data: undefined as T, response };
+  }
   let payload: unknown;
-  try { payload = response.status === 204 ? undefined : await response.json(); } catch { payload = undefined; }
+  try { payload = await response.json(); } catch {
+    if (response.ok) throw new Error("The server response could not be read. Please try again.");
+    payload = undefined;
+  }
   if (!response.ok) {
     const root = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
     const error = typeof root.error === "object" && root.error !== null ? root.error as Record<string, unknown> : {};
     return { ok: false, response, code: typeof error.code === "string" ? error.code : "CUSTOMER_AUTH_UNAVAILABLE" };
   }
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) throw new Error("The server response could not be read. Please try again.");
   return { ok: true, data: payload as T, response };
 }
 
 export function csrfToken(): string | null {
   const match = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-customer-csrf="));
   return match ? decodeURIComponent(match.slice("__Host-customer-csrf=".length)) : null;
+}
+
+export async function customerSessionRequest(expectedBinding?: string): Promise<{ ok: true; data: CustomerSessionSnapshot; response: Response } | { ok: false; response: Response; code: string }> {
+  const csrfSnapshot = csrfToken();
+  const result = await customerRequest<CustomerSession>("/api/customer/auth/session", {
+    headers: expectedBinding ? { [CUSTOMER_SESSION_BINDING_HEADER]: expectedBinding } : {},
+  });
+  if (csrfToken() !== csrfSnapshot) throw new CustomerSessionChangedError();
+  if (!result.ok) return result;
+  if (result.data.authenticated !== true || typeof result.data.email !== "string" || typeof result.data.expiresAt !== "string"
+    || typeof result.data.sessionBinding !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(result.data.sessionBinding)) {
+    throw new Error("The server response could not be read. Please try again.");
+  }
+  if (!csrfSnapshot || csrfToken() !== csrfSnapshot || expectedBinding && result.data.sessionBinding !== expectedBinding) throw new CustomerSessionChangedError();
+  return { ok: true, data: { ...result.data, csrfToken: csrfSnapshot }, response: result.response };
+}
+
+export function customerSessionIsCurrent(session: CustomerSessionSnapshot): boolean {
+  return csrfToken() === session.csrfToken;
+}
+
+export function customerSessionHeaders(session: CustomerSessionSnapshot, extra: Record<string, string> = {}): Record<string, string> {
+  return { [CUSTOMER_SESSION_BINDING_HEADER]: session.sessionBinding, ...extra };
+}
+
+export function clearCustomerCsrfIfMatches(expected: string): void {
+  if (csrfToken() !== expected) return;
+  document.cookie = "__Host-customer-csrf=; Path=/; Max-Age=0; Secure; SameSite=Strict";
 }
 
 export function friendlyCustomerError(code: string, response?: Response): string {

@@ -41,6 +41,15 @@ function decodeKey(value: string | undefined): Buffer | undefined {
   return bytes.length === 32 && bytes.toString("base64url") === value ? bytes : undefined;
 }
 
+function sessionBinding(csrfToken: string, env: NodeJS.ProcessEnv): string {
+  return createHmac("sha256", decodeKey(env.CUSTOMER_AUTH_BFF_KEY)!)
+    .update(`auray-customer-session-binding-v1\0${csrfToken}`).digest("base64url");
+}
+
+function hasSessionBinding(request: Request, csrfToken: string, env: NodeJS.ProcessEnv): boolean {
+  return request.headers.get("x-customer-session-binding") === sessionBinding(csrfToken, env);
+}
+
 function cookie(request: Request, name: string): string | undefined {
   const value = request.headers.get("cookie")?.split(";").map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
   return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
@@ -100,10 +109,6 @@ function cookieHeader(name: string, value: string, maxAge: number, httpOnly: boo
   return `${name}=${value}; Path=${path}; Max-Age=${maxAge}; Secure; SameSite=${sameSite}${httpOnly ? "; HttpOnly" : ""}`;
 }
 
-function clearCookie(name: string, httpOnly: boolean, path = "/", sameSite: "Strict" | "Lax" = "Strict"): string {
-  return cookieHeader(name, "", 0, httpOnly, path, sameSite);
-}
-
 async function readObject(request: Request): Promise<Record<string, unknown> | Response> {
   if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return error(415, "CONTENT_TYPE_UNSUPPORTED");
   const length = Number(request.headers.get("content-length") ?? "0");
@@ -142,7 +147,11 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
   const path = action === "challenge" ? "/v1/customer/auth/challenges" : action === "verify" ? "/v1/customer/auth/verify" : "/v1/customer/session";
   const sessionToken = cookie(request, SESSION_COOKIE);
   if (action === "session" || action === "logout") {
-    if (!sessionToken) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } }, action === "logout" ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : []);
+    if (!sessionToken) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } });
+    const csrf = cookie(request, CSRF_COOKIE);
+    if (!csrf) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } });
+    if (request.headers.has("x-customer-session-binding") && !hasSessionBinding(request, csrf, env)) return error(409, "CUSTOMER_SESSION_CHANGED");
+    if (action === "logout" && !hasSessionBinding(request, csrf, env)) return error(409, "CUSTOMER_SESSION_CHANGED");
     headers.set("authorization", `Bearer ${sessionToken}`);
   }
   if (action === "logout") {
@@ -177,12 +186,11 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     const status = upstream.status === 429 ? 429 : upstream.status === 401 ? 401 : upstream.status === 422 ? 422 : upstream.status === 403 ? 403 : 503;
     const safeCode = code === "RATE_LIMITED" ? code : status === 401 ? (action === "session" || action === "logout" ? "CUSTOMER_AUTH_REQUIRED" : "CUSTOMER_AUTH_INVALID") : status === 422 ? "VALIDATION_FAILED" : status === 403 ? "CSRF_INVALID" : "CUSTOMER_AUTH_UNAVAILABLE";
     // Keep the bearer available for a retry when revocation failed or the API is unavailable.
-    // A 401 means the API has already rejected the session, so those cookies can be cleared.
-    const cookies = action === "logout" && status === 401 ? [clearCookie(SESSION_COOKIE, true, "/", "Lax"), clearCookie(CSRF_COOKIE, false)] : [];
+    // Do not clear cookies on an asynchronous response because a newer tab may have replaced them.
     const retryAfter = upstream.headers.get("retry-after");
     const retryHeaders: Record<string, string> = {};
     if (status === 429 && retryAfter && /^[1-9][0-9]{0,4}$/.test(retryAfter) && Number(retryAfter) <= 86_460) retryHeaders["Retry-After"] = retryAfter;
-    return response(status, { error: { code: safeCode, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, cookies, retryHeaders);
+    return response(status, { error: { code: safeCode, message: status === 429 ? "Too many requests. Wait a moment and try again." : "The sign-in request could not be completed." } }, [], retryHeaders);
   }
   const data = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
   if (action === "challenge") {
@@ -193,16 +201,15 @@ export async function handleCustomerAuth(request: Request, action: "challenge" |
     if (typeof data.sessionBearer !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.sessionBearer) || typeof data.csrfToken !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.csrfToken) || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt))) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
     const sessionMaxAge = Math.min(86_400, Math.floor((Date.parse(data.expiresAt) - Date.now()) / 1000));
     if (sessionMaxAge <= 0) return error(503, "CUSTOMER_AUTH_UNAVAILABLE");
-    return response(200, { authenticated: true, expiresAt: data.expiresAt }, [cookieHeader(SESSION_COOKIE, data.sessionBearer, sessionMaxAge, true, "/", "Lax"), cookieHeader(CSRF_COOKIE, data.csrfToken, sessionMaxAge, false), clearCookie(FLOW_COOKIE, true, FLOW_COOKIE_PATH)]);
+    return response(200, { authenticated: true, expiresAt: data.expiresAt, sessionBinding: sessionBinding(data.csrfToken, env) }, [cookieHeader(SESSION_COOKIE, data.sessionBearer, sessionMaxAge, true, "/", "Lax"), cookieHeader(CSRF_COOKIE, data.csrfToken, sessionMaxAge, false)]);
   }
   if (action === "session") {
-    if (data.authenticated !== true || typeof data.email !== "string" || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt))) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } }, [clearCookie(SESSION_COOKIE, true), clearCookie(CSRF_COOKIE, false)]);
-    return response(200, { authenticated: true, email: data.email, expiresAt: data.expiresAt });
+    if (data.authenticated !== true || typeof data.email !== "string" || typeof data.expiresAt !== "string" || !Number.isFinite(Date.parse(data.expiresAt))) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } });
+    const csrf = cookie(request, CSRF_COOKIE);
+    if (!csrf) return response(401, { error: { code: "CUSTOMER_AUTH_REQUIRED", message: "Sign in again to continue." } });
+    return response(200, { authenticated: true, email: data.email, expiresAt: data.expiresAt, sessionBinding: sessionBinding(csrf, env) });
   }
-  const logoutHeaders = new Headers(privateHeadersResponseHeaders);
-  logoutHeaders.append("Set-Cookie", clearCookie(SESSION_COOKIE, true, "/", "Lax"));
-  logoutHeaders.append("Set-Cookie", clearCookie(CSRF_COOKIE, false));
-  return new Response(null, { status: 204, headers: logoutHeaders });
+  return new Response(null, { status: 204, headers: privateHeadersResponseHeaders });
 }
 
 const ORDER_REFERENCE_PATTERN = /^[A-Za-z0-9-]{1,40}$/;
@@ -235,7 +242,7 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
   const itemCount = value.itemCount;
   if (productSummary !== undefined && (!Array.isArray(productSummary) || productSummary.length > 3 || !productSummary.every((item) => isRecord(item) && typeof item.name === "string" && item.name.length <= 240 && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1))
     || itemCount !== undefined && (typeof itemCount !== "number" || !Number.isInteger(itemCount) || itemCount < 0)
-    || !(deliveryEstimate === null || typeof deliveryEstimate === "string" && deliveryEstimate.length <= 120)) return undefined;
+    || deliveryEstimate !== undefined && !(deliveryEstimate === null || typeof deliveryEstimate === "string" && deliveryEstimate.length <= 120)) return undefined;
   return {
     reference: value.reference, createdAt: value.createdAt, orderStatus: value.orderStatus as OrderStatus,
     fulfilmentStatus: value.fulfilmentStatus as FulfilmentStatus,
@@ -243,7 +250,7 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
     productTotal: { amountKobo: String(value.productTotal.amountKobo), currency: "NGN" },
     productPayment: { status: value.productPayment.status as CustomerPaymentStatus },
     ...(Array.isArray(productSummary) ? { productSummary: productSummary.map((item) => ({ name: (item as { name: string }).name, quantity: (item as { quantity: number }).quantity })) } : {}),
-    deliveryEstimate: deliveryEstimate as string | null,
+    ...(deliveryEstimate !== undefined ? { deliveryEstimate: deliveryEstimate as string | null } : {}),
   };
 }
 
@@ -251,13 +258,13 @@ function safeCustomerOrderResponse(action: "list" | "detail", payload: unknown):
   if (action === "list") {
     if (!isRecord(payload) || !Array.isArray(payload.items) || !(payload.nextCursor === null || typeof payload.nextCursor === "string" && payload.nextCursor.length <= 1024)) return undefined;
     const items = payload.items.map(safeCustomerOrderSummary);
-    if (items.some((item) => item === undefined || item.itemCount === undefined || item.productSummary === undefined)) return undefined;
+    if (items.some((item) => item === undefined || item.itemCount === undefined)) return undefined;
     return { items: items as CustomerOrderSummary[], nextCursor: payload.nextCursor } satisfies CustomerOrderListResponse;
   }
   if (!isRecord(payload) || !isRecord(payload.data)) return undefined;
   const summary = safeCustomerOrderSummary(payload.data);
   const items = payload.data.items;
-  if (!summary || !Array.isArray(items)) return undefined;
+  if (!summary || summary.deliveryEstimate === undefined || !Array.isArray(items)) return undefined;
   const safeItems = items.map(safeCustomerOrderItem);
   if (safeItems.some((item) => item === undefined)) return undefined;
   const detailSummary = { ...summary };
@@ -281,6 +288,8 @@ export async function handleCustomerOrderRequest(
   const apiOrigin = env.CUSTOMER_API_ORIGIN ?? env.AURAY_API_URL!;
   const session = cookie(request, SESSION_COOKIE);
   if (!session) return error(401, "CUSTOMER_AUTH_REQUIRED");
+  const csrf = cookie(request, CSRF_COOKIE);
+  if (!csrf || !hasSessionBinding(request, csrf, env)) return error(409, "CUSTOMER_SESSION_CHANGED");
   headers.set("authorization", `Bearer ${session}`);
   let path: string;
   if (action === "list") {
@@ -298,7 +307,6 @@ export async function handleCustomerOrderRequest(
     path = action === "claim" ? `/v1/customer/orders/${encodeURIComponent(reference)}/claim` : `/v1/customer/orders/${encodeURIComponent(reference)}`;
   }
   if (action === "claim") {
-    const csrf = cookie(request, CSRF_COOKIE);
     if (!csrf || request.headers.get("x-csrf-token") !== csrf) return error(403, "CSRF_INVALID");
     headers.set("x-csrf-token", csrf);
     const receiptCookie = cookie(request, `auray_receipt_${reference}`);

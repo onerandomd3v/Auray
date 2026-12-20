@@ -11,7 +11,7 @@ import { EmptyState } from "../ui/empty-state";
 import { Skeleton } from "../ui/skeleton";
 import { OrderReceipt } from "./order-receipt";
 import { CustomerAuthFlow } from "../customer/customer-auth-flow";
-import { customerRequest, friendlyCustomerError, type CustomerSession } from "../../lib/customer-portal";
+import { customerRequest, customerSessionHeaders, customerSessionIsCurrent, customerSessionRequest, friendlyCustomerError, type CustomerSessionSnapshot, type CustomerVerificationResponse } from "../../lib/customer-portal";
 
 type State = { kind: "loading" } | { kind: "loaded"; load: GuestOrderLoad };
 
@@ -48,31 +48,50 @@ export function ReceiptView({ reference, store, customerPortalEnabled = false }:
     await refreshReceipt(reference, token.current, (load) => setState({ kind: "loaded", load }), setRefreshing);
   };
 
-  const claim = async (sessionToken?: string) => {
-    const csrfPair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-customer-csrf="));
-    const csrf = csrfPair ? decodeURIComponent(csrfPair.slice("__Host-customer-csrf=".length)) : null;
-    if (!csrf) { setClaimError("Sign in again before trying to link this order."); return; }
+  const claim = async (session: CustomerSessionSnapshot): Promise<boolean> => {
+    if (!customerSessionIsCurrent(session)) throw new Error("Your sign-in changed. Please verify your email again before linking this order.");
     setClaimBusy(true); setClaimError(""); setClaimMessage("");
-    const headers: Record<string, string> = { "x-csrf-token": csrf };
+    const headers: Record<string, string> = customerSessionHeaders(session, { "x-csrf-token": session.csrfToken });
     if (token.current) headers.authorization = `Bearer ${token.current}`;
     try {
       const result = await customerRequest<unknown>(`/api/receipt/${encodeURIComponent(reference)}/claim`, { method: "POST", headers });
+      if (!customerSessionIsCurrent(session)) throw new Error("Your sign-in changed. Please verify your email again before linking this order.");
       if (!result.ok) {
-        if (result.response.status === 401 && !sessionToken) { setClaimFlow(true); setClaimMessage("Sign in with the verified email used at checkout to continue. The order is linked only when its receipt proof and email both match."); return; }
+        if (result.code === "CUSTOMER_SESSION_CHANGED") throw new Error("Your sign-in changed. Please verify your email again before linking this order.");
         setClaimError([404, 409, 422].includes(result.response.status) ? "This order could not be linked with the available proof and verified email. Its receipt proof may have expired, or the order may already be linked to another verified email. If you have already linked it, sign in to My Orders. A reference or email alone cannot restore expired receipt proof." : friendlyCustomerError(result.code, result.response));
-        return;
+        return false;
       }
       setClaimFlow(false); setClaimMessage("This order is now available in My Orders on devices where you sign in with this verified email.");
+      window.dispatchEvent(new Event("auray:customer-session-changed"));
+      return true;
     } catch (reason) { setClaimError(reason instanceof Error ? reason.message : "We couldn't link this order just now."); }
     finally { setClaimBusy(false); }
+    return false;
   };
 
   const beginClaim = async () => {
-    const session = await customerRequest<CustomerSession>("/api/customer/auth/session").catch(() => null);
+    const session = await customerSessionRequest().catch(() => null);
     if (!session) { setClaimError("We couldn't check your sign-in just now. Please try again."); return; }
     if (!session.ok && session.response.status !== 401) { setClaimError("We couldn't check your sign-in just now. Please try again."); return; }
     if (!session.ok) { setClaimFlow(true); setClaimError(""); setClaimMessage("Sign in with the verified email used at checkout to continue. The order is linked only when its receipt proof and email both match."); return; }
-    await claim();
+    try {
+      if (!customerSessionIsCurrent(session.data)) throw new Error("Your sign-in changed. Please try again.");
+      await claim(session.data);
+    } catch (reason) { setClaimError(reason instanceof Error ? reason.message : "We couldn't link this order just now."); }
+  };
+
+  const claimAfterVerification = async (verification: CustomerVerificationResponse, email: string) => {
+    const session = await customerSessionRequest(verification.sessionBinding);
+    if (!session.ok) {
+      setClaimFlow(false);
+      throw new Error(session.code === "CUSTOMER_SESSION_CHANGED" ? "Your sign-in changed. Verify your email again before linking this order." : "We couldn't confirm your sign-in. Verify your email again before linking this order.");
+    }
+    if (session.data.email.trim().toLowerCase() !== email.trim().toLowerCase()) {
+      setClaimFlow(false);
+      throw new Error("The verified account changed. Verify the checkout email again before linking this order.");
+    }
+    const claimed = await claim(session.data);
+    if (!claimed) throw new Error("We couldn't link this order just now. Continue to retry without entering another code.");
   };
 
   if (state.kind === "loading") {
@@ -163,7 +182,7 @@ export function ReceiptView({ reference, store, customerPortalEnabled = false }:
           <p className="mt-2 max-w-2xl text-small text-text-muted">You can optionally verify the email used at checkout and link this paid order to your verified email. Your private receipt remains available either way.</p>
           {claimMessage ? <Alert tone="success" className="mt-4">{claimMessage}</Alert> : null}
           {claimError ? <Alert tone="danger" className="mt-4">{claimError}</Alert> : null}
-          {claimFlow ? <div className="mt-5 max-w-xl"><CustomerAuthFlow compact heading="Verify your email to continue" onAuthenticated={async () => { await claim("verified"); }} /></div> : <Button className="mt-5" variant="secondary" loading={claimBusy} onClick={() => void beginClaim()}>Verify email and link order</Button>}
+          {claimFlow ? <div className="mt-5 max-w-xl"><CustomerAuthFlow compact heading="Verify your email to continue" onAuthenticated={claimAfterVerification} /></div> : <Button className="mt-5" variant="secondary" loading={claimBusy} onClick={() => void beginClaim()}>Verify email and link order</Button>}
           <p className="mt-3 text-caption text-text-muted">Claiming is optional. It requires the verified checkout email and valid private receipt proof. Already-linked or expired unclaimed orders cannot be reassigned here.</p>
         </section>
       ) : null}

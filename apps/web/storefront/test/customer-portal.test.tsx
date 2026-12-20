@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setupDom, settle, testing } from "./dom-setup";
 import { customerReceiptHtml } from "../src/lib/customer-receipt";
-import { customerDeliveryEstimateLabel, customerStatusLabel, formatCustomerDate, formatNgnKobo, isCustomerOrderReference, safeCustomerDestination, type CustomerOrder } from "../src/lib/customer-portal";
+import { customerDeliveryEstimateLabel, customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, isCustomerOrderReference, safeCustomerDestination, type CustomerOrder } from "../src/lib/customer-portal";
 import { createMockApi, MOCK_GUEST_TOKEN } from "./support/mock-api/api";
 
 setupDom("https://localhost:3000/orders");
@@ -55,7 +55,7 @@ test("passwordless form requests a code, enforces six digits and verifies via fi
   globalThis.fetch = async (input, init) => {
     const url = String(input); requests.push({ url, init });
     if (url === "/api/customer/auth/challenges") return Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 });
-    if (url === "/api/customer/auth/verify") { document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`; return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z" }); }
+    if (url === "/api/customer/auth/verify") { document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`; return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: "b".repeat(43) }); }
     return Response.json({}, { status: 404 });
   };
   const { CustomerAuthFlow } = await import("../src/components/customer/customer-auth-flow");
@@ -72,7 +72,7 @@ test("passwordless form requests a code, enforces six digits and verifies via fi
   testing.fireEvent.change(code, { target: { value: "012345" } });
   testing.fireEvent.submit(code.closest("form")!);
   await settle();
-  assert.deepEqual(verification, { authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z" });
+  assert.deepEqual(verification, { authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: "b".repeat(43) });
   assert.equal("email" in (verification as Record<string, unknown>), false, "verification success does not pretend to be a session response");
   assert.deepEqual(requests.map((request) => request.url), ["/api/customer/auth/challenges", "/api/customer/auth/verify"]);
   assert.equal(JSON.parse(String(requests[0].init?.body)).email, "buyer@example.test");
@@ -97,17 +97,56 @@ test("invalid or expired one-time codes receive a generic retry message", async 
   assert.doesNotMatch(testing.screen.getByRole("alert").textContent ?? "", /private detail/);
 });
 
+test("an authenticated callback can be retried without submitting the consumed code again", async () => {
+  let verifies = 0;
+  let callbacks = 0;
+  globalThis.fetch = async (input) => String(input) === "/api/customer/auth/challenges"
+    ? Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 })
+    : (verifies++, Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: "b".repeat(43) }));
+  const { CustomerAuthFlow } = await import("../src/components/customer/customer-auth-flow");
+  testing.render(<CustomerAuthFlow onAuthenticated={async () => { if (++callbacks === 1) throw new Error("Orders are temporarily unavailable."); }} />);
+  testing.fireEvent.change(testing.screen.getByLabelText(/^Email address/), { target: { value: "buyer@example.test" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Send a sign-in code" }));
+  await settle();
+  const code = testing.screen.getByLabelText(/^Six-digit verification code/) as HTMLInputElement;
+  testing.fireEvent.change(code, { target: { value: "123456" } });
+  testing.fireEvent.submit(code.closest("form")!);
+  await settle();
+  assert.ok(testing.screen.getAllByRole("alert").some((alert) => /email is verified/.test(alert.textContent ?? "")));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Continue" }));
+  await settle();
+  assert.equal(verifies, 1);
+  assert.equal(callbacks, 2);
+});
+
+test("unreadable successful JSON is a recoverable failure while scoped 204 responses remain valid", async () => {
+  globalThis.fetch = async () => new Response("not-json", { status: 200 });
+  await assert.rejects(customerRequest("/api/customer/orders"), /response could not be read/);
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  assert.equal((await customerRequest("/api/customer/auth/session", { method: "DELETE" })).ok, true);
+  assert.equal((await customerRequest("/api/receipt/AUR-123/claim", { method: "POST" })).ok, true);
+  await assert.rejects(customerRequest("/api/customer/orders"), /response could not be read/);
+});
+
 test("paid guest receipt can be optionally claimed after email verification without exposing its proof", async () => {
   const guestApi = createMockApi({ resolveImage: (key) => `/test-media/${key}.webp` });
   const guestOrder = await guestApi.getGuestOrder("AUR-MOCK-PAID", MOCK_GUEST_TOKEN);
   const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const binding = "b".repeat(43);
+  let claimAttempts = 0;
+  document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`;
   globalThis.fetch = async (input, init) => {
     const url = String(input); requests.push({ url, init });
     if (url === "/api/receipt/AUR-MOCK-PAID") return Response.json({ status: "ok", order: guestOrder });
-    if (url === "/api/customer/auth/session" && init?.method !== "DELETE") return Response.json({ error: { code: "CUSTOMER_AUTH_REQUIRED" } }, { status: 401 });
+    if (url === "/api/customer/auth/session" && init?.method !== "DELETE") {
+      if (new Headers(init?.headers).get("x-customer-session-binding") === binding) return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding });
+      return Response.json({ error: { code: "CUSTOMER_AUTH_REQUIRED" } }, { status: 401 });
+    }
     if (url === "/api/customer/auth/challenges") return Response.json({ accepted: true, challengeId: "41da06c4-b89b-4088-841e-9fb168dca988", retryAfterSeconds: 60 }, { status: 202 });
-    if (url === "/api/customer/auth/verify") { document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`; return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z" }); }
-    if (url === "/api/receipt/AUR-MOCK-PAID/claim") return new Response(null, { status: 204 });
+    if (url === "/api/customer/auth/verify") { return Response.json({ authenticated: true, expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding }); }
+    if (url === "/api/receipt/AUR-MOCK-PAID/claim") return ++claimAttempts === 1
+      ? Response.json({ error: { code: "CUSTOMER_AUTH_UNAVAILABLE" } }, { status: 503 })
+      : new Response(null, { status: 204 });
     return Response.json({}, { status: 404 });
   };
   document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`;
@@ -125,6 +164,9 @@ test("paid guest receipt can be optionally claimed after email verification with
   testing.fireEvent.change(code, { target: { value: "123456" } });
   testing.fireEvent.submit(code.closest("form")!);
   await settle();
+  assert.ok(testing.screen.getAllByRole("alert").some((alert) => /email is verified/.test(alert.textContent ?? "")));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Continue" }));
+  await settle();
   assert.match(testing.screen.getByRole("status").textContent ?? "", /now available in My Orders/);
   const receiptRead = requests.find((request) => request.url === "/api/receipt/AUR-MOCK-PAID")!;
   assert.equal(new Headers(receiptRead.init?.headers).get("authorization"), `Bearer ${MOCK_GUEST_TOKEN}`);
@@ -133,13 +175,16 @@ test("paid guest receipt can be optionally claimed after email verification with
   assert.equal(claim.init?.body, undefined, "receipt proof is forwarded in the authorization header only");
   assert.equal(claim.url.includes(MOCK_GUEST_TOKEN), false);
   assert.equal(claim.init?.method, "POST");
+  assert.equal(claimAttempts, 2, "the recoverable claim failure retries without asking for a second OTP");
 });
 
 test("order history reads one bounded page and requests the next opaque cursor on demand", async () => {
+  const binding = "b".repeat(43);
+  document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`;
   const urls: string[] = [];
   globalThis.fetch = async (input) => {
     const url = String(input); urls.push(url);
-    if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
+    if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding });
     if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: "opaque.cursor" });
     if (url === "/api/customer/orders?limit=20&cursor=opaque.cursor") return Response.json({ items: [{ ...orderSummary, reference: "AUR-456", itemCount: 2 }], nextCursor: null });
     return Response.json({}, { status: 404 });
@@ -159,10 +204,12 @@ test("order history reads one bounded page and requests the next opaque cursor o
 });
 
 test("first-page network failures recover through the visible retry action", async () => {
+  const binding = "b".repeat(43);
+  document.cookie = `__Host-customer-csrf=${"c".repeat(43)}; Path=/; Secure; SameSite=Lax`;
   let listAttempts = 0;
   globalThis.fetch = async (input) => {
     const url = String(input);
-    if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z" });
+    if (url === "/api/customer/auth/session") return Response.json({ authenticated: true, email: "buyer@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: binding });
     if (url === "/api/customer/orders?limit=20" && ++listAttempts === 1) throw new Error("offline");
     if (url === "/api/customer/orders?limit=20") return Response.json({ items: [orderSummary], nextCursor: null });
     return Response.json({}, { status: 404 });
@@ -175,4 +222,55 @@ test("first-page network failures recover through the visible retry action", asy
   await settle();
   assert.ok(testing.screen.getByRole("heading", { name: "Order AUR-123" }));
   assert.equal(listAttempts, 2);
+});
+
+test("a replaced browser session discards stale orders and reloads under the replacement identity", async () => {
+  const bindingA = "a".repeat(43), bindingB = "b".repeat(43);
+  const csrfA = "c".repeat(43), csrfB = "d".repeat(43);
+  document.cookie = `__Host-customer-csrf=${csrfA}; Path=/; Secure; SameSite=Lax`;
+  let releaseFirstPage!: (response: Response) => void;
+  let listCalls = 0;
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === "/api/customer/auth/session") {
+      const isA = document.cookie.includes(csrfA);
+      return Response.json({ authenticated: true, email: isA ? "a@example.test" : "b@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: isA ? bindingA : bindingB });
+    }
+    if (url === "/api/customer/orders?limit=20" && ++listCalls === 1) return new Promise<Response>((resolve) => { releaseFirstPage = resolve; });
+    return Response.json({ items: [{ ...orderSummary, reference: "AUR-456" }], nextCursor: null });
+  };
+  const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
+  testing.render(<CustomerOrderHistory />);
+  await settle();
+  document.cookie = `__Host-customer-csrf=${csrfB}; Path=/; Secure; SameSite=Lax`;
+  releaseFirstPage(Response.json({ items: [orderSummary], nextCursor: null }));
+  await settle();
+  assert.ok(testing.screen.getByText("Signed in as b@example.test"));
+  assert.ok(testing.screen.getByRole("heading", { name: "Order AUR-456" }));
+  assert.equal(testing.screen.queryByRole("heading", { name: "Order AUR-123" }), null);
+});
+
+test("sign out from a stale account view refreshes the replacement session instead of logging it out", async () => {
+  const bindingA = "a".repeat(43), bindingB = "b".repeat(43);
+  const csrfA = "c".repeat(43), csrfB = "d".repeat(43);
+  document.cookie = `__Host-customer-csrf=${csrfA}; Path=/; Secure; SameSite=Lax`;
+  let deletes = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === "/api/customer/auth/session" && init?.method === "DELETE") { deletes++; return new Response(null, { status: 204 }); }
+    if (url === "/api/customer/auth/session") {
+      const isA = document.cookie.includes(csrfA);
+      return Response.json({ authenticated: true, email: isA ? "a@example.test" : "b@example.test", expiresAt: "2026-12-20T00:00:00.000Z", sessionBinding: isA ? bindingA : bindingB });
+    }
+    return Response.json({ items: [{ ...orderSummary, reference: "AUR-456" }], nextCursor: null });
+  };
+  const { CustomerOrderHistory } = await import("../src/components/customer/customer-order-history");
+  testing.render(<CustomerOrderHistory />);
+  await settle();
+  assert.ok(testing.screen.getByText("Signed in as a@example.test"));
+  document.cookie = `__Host-customer-csrf=${csrfB}; Path=/; Secure; SameSite=Lax`;
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Sign out" }));
+  await settle();
+  assert.equal(deletes, 0);
+  assert.ok(testing.screen.getByText("Signed in as b@example.test"));
 });

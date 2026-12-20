@@ -1,47 +1,67 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { CustomerAuthFlow } from "./customer-auth-flow";
-import { customerDeliveryEstimateLabel, customerRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, type CustomerOrderDetailResponse, type CustomerOrder, type CustomerSession } from "../../lib/customer-portal";
+import { clearCustomerCsrfIfMatches, customerDeliveryEstimateLabel, customerRequest, customerSessionHeaders, customerSessionIsCurrent, customerSessionRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, CUSTOMER_SESSION_CHANGED, type CustomerOrderDetailResponse, type CustomerOrder, type CustomerSessionSnapshot } from "../../lib/customer-portal";
 import { customerReceiptHtml } from "../../lib/customer-receipt";
 
-type State = { kind: "loading" } | { kind: "signed-out" } | { kind: "loaded"; session: CustomerSession; order: CustomerOrder } | { kind: "unavailable"; session: CustomerSession } | { kind: "error" };
+type State = { kind: "loading" } | { kind: "signed-out"; version: number } | { kind: "loaded"; session: CustomerSessionSnapshot; order: CustomerOrder } | { kind: "unavailable"; session: CustomerSessionSnapshot } | { kind: "error" };
 
 export function CustomerOrderDetail({ reference }: { reference: string }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const load = useCallback(async (session?: CustomerSession) => {
+  const generation = useRef(0);
+  const load = useCallback(async (session?: CustomerSessionSnapshot, expectedBinding?: string, retry = 0) => {
+    const requestId = ++generation.current;
+    setState({ kind: "loading" });
     setError("");
     try {
       let activeSession = session;
       if (!activeSession) {
-        const check = await customerRequest<CustomerSession>("/api/customer/auth/session");
-        if (!check.ok) { setState(check.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+        const check = await customerSessionRequest(expectedBinding);
+        if (requestId !== generation.current) return;
+        if (!check.ok) {
+          if (check.code === CUSTOMER_SESSION_CHANGED && retry < 1) { await load(undefined, undefined, retry + 1); return; }
+          setState(check.response.status === 401 || check.code === CUSTOMER_SESSION_CHANGED ? { kind: "signed-out", version: requestId } : { kind: "error" }); return;
+        }
         activeSession = check.data;
       }
-      const result = await customerRequest<CustomerOrderDetailResponse>(`/api/customer/orders/${encodeURIComponent(reference)}`);
+      if (!customerSessionIsCurrent(activeSession)) { await load(); return; }
+      const result = await customerRequest<CustomerOrderDetailResponse>(`/api/customer/orders/${encodeURIComponent(reference)}`, { headers: customerSessionHeaders(activeSession) });
+      if (requestId !== generation.current) return;
+      if (!customerSessionIsCurrent(activeSession) || !result.ok && result.code === CUSTOMER_SESSION_CHANGED) { await load(); return; }
       if (result.ok) { setState({ kind: "loaded", session: activeSession, order: result.data.data }); return; }
-      if (result.response.status === 401) { setState({ kind: "signed-out" }); return; }
+      if (result.response.status === 401) { setState({ kind: "signed-out", version: requestId }); return; }
       if (result.response.status === 404) {
-        const sessionCheck = await customerRequest<CustomerSession>("/api/customer/auth/session");
-        if (!sessionCheck.ok) { setState(sessionCheck.response.status === 401 ? { kind: "signed-out" } : { kind: "error" }); return; }
+        const sessionCheck = await customerSessionRequest(activeSession.sessionBinding);
+        if (requestId !== generation.current) return;
+        if (!sessionCheck.ok) {
+          if (sessionCheck.code === CUSTOMER_SESSION_CHANGED) { await load(); return; }
+          setState(sessionCheck.response.status === 401 ? { kind: "signed-out", version: requestId } : { kind: "error" }); return;
+        }
       } else {
         setState({ kind: "error" }); return;
       }
       setState({ kind: "unavailable", session: activeSession });
-    } catch { setState({ kind: "error" }); }
+    } catch (reason) { if (requestId === generation.current) { if (reason instanceof Error && reason.name === "CustomerSessionChangedError") await load(); else setState({ kind: "error" }); } }
   }, [reference]);
 
-  useEffect(() => { void load().catch(() => setState({ kind: "error" })); }, [load]);
+  useEffect(() => {
+    void load().catch(() => setState({ kind: "error" }));
+    const sync = () => { if (document.visibilityState === "visible") void load(); };
+    window.addEventListener("focus", sync); document.addEventListener("visibilitychange", sync);
+    window.addEventListener("auray:customer-session-changed", sync);
+    return () => { generation.current += 1; window.removeEventListener("focus", sync); document.removeEventListener("visibilitychange", sync); window.removeEventListener("auray:customer-session-changed", sync); };
+  }, [load]);
 
   if (state.kind === "loading") return <div aria-busy="true" className="flex flex-col gap-5"><span className="sr-only">Loading order details</span><Skeleton className="h-12 w-64" /><Skeleton className="h-32" /><Skeleton className="h-56" /></div>;
-  if (state.kind === "signed-out") return <div className="max-w-xl"><CustomerAuthFlow heading="Sign in to view this order" destination={`/orders/${reference}`} onAuthenticated={async () => { await load(); }} /></div>;
+  if (state.kind === "signed-out") return <div className="max-w-xl"><CustomerAuthFlow key={state.version} heading="Sign in to view this order" destination={`/orders/${reference}`} onAuthenticated={async (verification) => { await load(undefined, verification.sessionBinding); }} /></div>;
   if (state.kind === "error") return <div className="flex flex-col gap-5"><Alert tone="danger" title="Order details are temporarily unavailable" action={<Button size="sm" variant="secondary" onClick={() => { setState({ kind: "loading" }); void load().catch(() => setState({ kind: "error" })); }}>Try again</Button>}>We couldn't check your sign-in or load this order. Please try again in a moment.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
   if (state.kind === "unavailable") return <div className="flex flex-col gap-6"><Alert tone="danger" title="This order isn't available to this account">A matching email or order reference alone does not grant access. An eligible historical guest order must be claimed from its valid private receipt using the verified checkout email. Expired unclaimed receipt proof cannot be restored here.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
 
@@ -54,12 +74,14 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
     document.body.appendChild(link); link.click(); link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   const logout = async () => {
-    const csrf = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith("__Host-customer-csrf="))?.slice("__Host-customer-csrf=".length);
-    if (!csrf) { setError("Sign out could not be completed. Please try again."); return; }
+    const session = state.session;
+    if (!customerSessionIsCurrent(session)) { await load(); return; }
     setBusy(true); setError("");
     try {
-      const result = await customerRequest<undefined>("/api/customer/auth/session", { method: "DELETE", headers: { "x-csrf-token": decodeURIComponent(csrf) } });
-      if (result.ok || result.response.status === 401) setState({ kind: "signed-out" }); else setError("Sign out could not be completed. Please try again.");
+      const result = await customerRequest<undefined>("/api/customer/auth/session", { method: "DELETE", headers: customerSessionHeaders(session, { "x-csrf-token": session.csrfToken }) });
+      if (!customerSessionIsCurrent(session) || !result.ok && result.code === CUSTOMER_SESSION_CHANGED) { await load(); return; }
+      if (result.ok || result.response.status === 401) { clearCustomerCsrfIfMatches(session.csrfToken); window.dispatchEvent(new Event("auray:customer-session-changed")); setState({ kind: "signed-out", version: generation.current + 1 }); }
+      else setError("Sign out could not be completed. Please try again.");
     } catch { setError("Sign out could not be completed. Please try again."); }
     finally { setBusy(false); }
   };
