@@ -5,6 +5,7 @@ Use the [environment configuration guide](env-guide.md) for the current environm
 For owner-reviewed transition of products already assigned directly to primary categories, follow [Category hierarchy rollout](category-hierarchy-rollout.md). Deployment does not automatically reassign category data.
 
 ## Target topology
+
 One client-provided VPS with Docker Compose and Caddy serving independently deployable storefront, admin and API; PostgreSQL privately networked. Cloudflare proxies DNS and fronts the three application origins; R2 serves authorized product media. Never expose PostgreSQL or app internal ports publicly.
 
 ### Checkout shopper-IP signing key
@@ -16,6 +17,7 @@ For rotation, first deploy the API with both old and new keys while the old key 
 Checkout address reference-data provenance and update checks are described in [Geographic reference data](geographic-data.md).
 
 ## Environments
+
 Local dev, CI, and production. No permanent staging infrastructure required; use isolated integration tests and Bachs/SendByte sandbox. No production credentials in PRs or CI logs.
 
 ## Temporary cloud staging
@@ -55,12 +57,15 @@ The Admin BFF supports an explicitly verified HTTPS transport for cross-provider
 Required production configuration for the storefront: `NEXT_PUBLIC_SITE_URL` set to the public storefront origin. It is inlined at build time, so set it in the image build environment; without it, social preview URLs point at localhost.
 
 ## Releases
-Build immutable tagged images, require green PR checks, review Drizzle migration SQL, take a verified backup before risky production migrations, deploy only affected services, and smoke-test storefront, admin auth, API health, Bachs and SendByte integration configuration. Never automatically deploy from unreviewed PR code.
+
+Build immutable tagged images, require green PR checks, review Drizzle migration SQL, and take a verified backup before production migrations. Before any migration write, verify that the API runtime `DATABASE_URL` and migration job `DATABASE_MIGRATION_URL` reach the same intended database. Credentials and roles may differ, but confirm the database name and provider instance/project/branch rather than relying on Compose interpolation or database health. If target identity cannot be established, stop before running the migration. Then deploy only affected services and smoke-test storefront, Admin authentication, API health, and Bachs and SendByte integration configuration. Never automatically deploy from unreviewed PR code.
 
 ## Backups
+
 Daily encrypted PostgreSQL backups to storage separate from VPS; initial retention: seven daily and four weekly copies. Use the reviewed scripts and isolated restore procedure in [`infra/backup/README.md`](../infra/backup/README.md). Verify restore before launch and periodically; document RPO/RTO after infrastructure inspection. Back up media as required separately (R2 is storage, not by itself a backup strategy). Monitor backup failures, disk capacity, HTTP availability and reconciliation backlog.
 
 ## Incidents
+
 - Webhook delivery failed during outage: reconcile pending Bachs attempts, idempotently apply verified receipts, never charge twice.
 - Reservation timed out: check provider payment/checkout state before stock release; late money and unavailable stock go to review.
 - Deployment rollback: roll back to previously working container image; DB schema migrations may need forward-fix or tested restore, not blind rollback.
@@ -123,6 +128,7 @@ Migration backfill and the reconciler place in-flight records from the previous 
 ## Customer profile rollout
 
 Follow the staged migration, API drain, dry-run, bounded batch, reconciliation, and read-enable procedure in [Customer records and owner API](customer-management.md). Migration `0028_customer_records` only expands the schema; it does not populate customers. Keep `CUSTOMERS_READS_ENABLED` unset or false during backfill, and set it to `true` only after the final sweep confirms every placed order is linked and historical snapshots are unchanged. The backfill is a separately authorized, one-shot operator procedure required during the applicable customer migration rollout; it may be run in production only as part of that rollout. Do not invoke it automatically at API startup, from a migration, or during unrelated deployment operations. Rehearse on isolated synthetic PostgreSQL data, and do not run it as part of automated test suites.
+
 # MCP foundation deployment prerequisites
 
 The MCP server is opt-in and remains unavailable until `MCP_ENABLED=true`. While disabled, MCP-specific settings are ignored by API startup and no MCP/OAuth routes are mounted. When enabled, the OAuth issuer must use a path namespace separate from `/mcp`, `/v1`, `/health`, `/ready`, and `/.well-known`; for example, use `/oauth`. Before enabling it on a deployment:
@@ -136,6 +142,7 @@ The MCP server is opt-in and remains unavailable until `MCP_ENABLED=true`. While
 - For any separately approved future activation, stage `MCP_EXTERNAL_WRITES_ENABLED=true` with only reviewed capability names in `MCP_WRITE_CAPABILITIES`, then enable owner access and the owner write gate through authenticated Admin. Consent offers only scopes for currently enabled capabilities. Keep refund initiation excluded. To stop writes, disable the owner write gate in Admin first, which invalidates unexecuted actions. Then set `MCP_EXTERNAL_WRITES_ENABLED=false` and remove the capability allowlist during the normal deployment process. Preserve action/audit records for investigation. Do not delete idempotency rows or retry uncertain actions as rollback.
 
 These checks document safe defaults and recovery for a future, separately authorized deployment. They do not establish production/client interoperability. Verify the actual proxy, TLS, secret delivery, database migration and owner authorization configuration as part of any deployment that enables MCP; local tests and source review do not establish those deployment facts.
+
 # Managing conversational execution authority
 
 Granting `actions:delegate` is a per-integration owner decision made in the existing OAuth consent screen, with fresh password/TOTP verification. It is separate from read access and mutation scopes, and requires at least one business mutation permission. Existing read-only integrations do not receive it automatically. The authenticated MCP management page can reduce scopes or revoke the integration; removing the delegation scope increments the grant version and invalidates unexecuted actions. Keep deployment allowlisting, the owner write gate and emergency disable unchanged. A client confirmation prompt is not a server-verifiable approval artifact, so review the delegated trust implications before granting this scope.

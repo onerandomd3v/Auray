@@ -3,6 +3,7 @@
 Fashion-commerce platform developed by CodedDevs Technology LTD.
 
 ## Applications
+
 - `apps/web/storefront` — independent Next.js public storefront (port 3000)
 - `apps/web/admin` — independent Next.js owner dashboard (port 3001)
 - `apps/api` — NestJS REST API (port 4000)
@@ -27,7 +28,7 @@ pnpm --filter @auray/api db:migrate
 pnpm --filter @auray/api policy:activate-initial
 ```
 
-`db:migrate` uses `DATABASE_MIGRATION_URL` when set and otherwise uses `DATABASE_URL`; policy activation uses `DATABASE_URL`. Verify each points to the intended development database before running its command. The activation command publishes the pinned policy from `docs/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [environment configuration guide](docs/env-guide.md) for the full variable reference and production checklist, and the [development guide](docs/development.md) for database creation, owner bootstrap, and the local workflow.
+`db:migrate` uses `DATABASE_MIGRATION_URL` when set and otherwise uses `DATABASE_URL`; policy activation uses `DATABASE_URL`. Before migration, verify the runtime and migration URLs both reach the intended development database, even if their credentials differ. Verify the policy command's `DATABASE_URL` separately. The activation command publishes the pinned policy from `docs/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [environment configuration guide](docs/env-guide.md) for the full variable reference and production checklist, and the [development guide](docs/development.md) for database creation, owner bootstrap, and the local workflow.
 
 Storefront and Admin use the NestJS API at runtime. Configure their server-side API origins and, for Admin, the authenticated BFF settings in the app-specific `.env.example` files. Automated suites retain synthetic fixtures under app test directories; no runtime flag enables mock commerce or owner data.
 
