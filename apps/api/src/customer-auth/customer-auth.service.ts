@@ -24,7 +24,7 @@ export const CUSTOMER_AUTH_ENV = Symbol("CUSTOMER_AUTH_ENV");
 export interface CustomerAuthRequest { headers: Record<string, string | string[] | undefined>; }
 export interface CustomerAuthSessionResult { sessionBearer: string; csrfToken: string; expiresAt: string; }
 
-export function customerRefundProjection(isNgNCard: boolean, capturedKobo: string, confirmedKobo: string, requestStatus: unknown) {
+export function customerRefundProjection(isNgNCard: boolean, capturedKobo: string, confirmedKobo: string, requestStatus: unknown, requestedKobo: unknown) {
   if (!isNgNCard) return { status: "manual_support", amountConfirmedKobo: "0", estimatedArrival: null, request: null };
   if (!/^\d+$/.test(capturedKobo) || !/^\d+$/.test(confirmedKobo)) return { status: "confirming", amountConfirmedKobo: "0", estimatedArrival: null, request: null };
   const captured = BigInt(capturedKobo);
@@ -32,11 +32,12 @@ export function customerRefundProjection(isNgNCard: boolean, capturedKobo: strin
   if (confirmed > captured) return { status: "confirming", amountConfirmedKobo: "0", estimatedArrival: null, request: null };
   const amountConfirmedKobo = confirmed.toString();
   const estimatedArrival = confirmed > 0n ? "5–7 working days" as const : null;
-  const request = requestStatus === "requested" || requestStatus === "pending" ? { status: "pending" as const }
-    : requestStatus === "ambiguous" ? { status: "confirming" as const }
-      : requestStatus === "failed" || requestStatus === "cancelled" ? { status: "not_completed" as const } : null;
-  if (request?.status === "confirming") return { status: confirmed > 0n ? "partially_refunded" : "confirming", amountConfirmedKobo, estimatedArrival, request };
-  if (request?.status === "pending") return { status: confirmed >= captured && captured > 0n ? "confirming" : confirmed > 0n ? "partially_refunded" : "pending", amountConfirmedKobo, estimatedArrival, request };
+  const requestAmount = typeof requestedKobo === "string" && /^\d+$/.test(requestedKobo) ? requestedKobo : null;
+  const request = requestStatus === "requested" || requestStatus === "pending" ? { status: "pending" as const, amountRequestedKobo: requestAmount }
+    : requestStatus === "ambiguous" ? { status: "confirming" as const, amountRequestedKobo: requestAmount }
+      : requestStatus === "failed" || requestStatus === "cancelled" ? { status: "not_completed" as const, amountRequestedKobo: null } : null;
+  if (request?.status === "confirming") return { status: confirmed > 0n ? "partially_refunded" : "confirming", amountConfirmedKobo, estimatedArrival, request: { ...request, amountRequestedKobo: confirmed >= captured && captured > 0n ? null : request.amountRequestedKobo } };
+  if (request?.status === "pending") return { status: confirmed >= captured && captured > 0n ? "confirming" : confirmed > 0n ? "partially_refunded" : "pending", amountConfirmedKobo, estimatedArrival, request: { ...request, amountRequestedKobo: confirmed >= captured && captured > 0n ? null : request.amountRequestedKobo } };
   if (requestStatus === "succeeded" && confirmed === 0n) return { status: "confirming", amountConfirmedKobo, estimatedArrival: null, request: null };
   const status = confirmed === 0n ? (request?.status === "not_completed" ? "not_completed" : "not_refunded")
     : confirmed >= captured && captured > 0n ? "refunded" : "partially_refunded";
@@ -537,7 +538,7 @@ export class CustomerAuthService {
               payment_state.status as "paymentStatus",o.delivery_address->>'country' as country,o.delivery_address->>'state' as state,
               coalesce(financial.confirmed_refund_kobo,'0') as "confirmedRefundKobo",
               financial.captured_kobo as "capturedKobo",
-              latest_refund.status as "refundRequestStatus",
+              latest_refund.status as "refundRequestStatus",latest_refund.amount_kobo as "refundRequestedKobo",
               card_payment.is_card as "isNgNCard",
              coalesce((select jsonb_agg(jsonb_build_object('name',snapshot.product_name_snapshot,'quantity',snapshot.quantity) order by snapshot.id)
                  from (select oi2.id,oi2.product_name_snapshot,oi2.quantity from order_items oi2 where oi2.order_id=o.id order by oi2.id limit 3) snapshot),'[]'::jsonb) as "productSummary"
@@ -549,7 +550,7 @@ export class CustomerAuthService {
                from (${financialFactsSql}) fact where fact."orderId"=o.id
            ) financial on true
            left join lateral (
-             select rr.status from payment_attempts pa join refund_requests rr on rr.payment_attempt_id=pa.id
+             select rr.status,rr.amount_kobo::text as amount_kobo from payment_attempts pa join refund_requests rr on rr.payment_attempt_id=pa.id
               where pa.order_id=o.id order by rr.requested_at desc,rr.id desc limit 1
            ) latest_refund on true
            left join lateral (
@@ -557,7 +558,7 @@ export class CustomerAuthService {
                and pa.provider_currency='NGN' and pa.provider_payment_method in ('NGN_CARD','card')) as is_card
            ) card_payment on true
           where a.id=any($1::uuid[]) and a.identity_id=$2 and a.revoked_at is null
-          group by a.id,o.id,payment_state.status,financial.confirmed_refund_kobo,financial.captured_kobo,latest_refund.status,card_payment.is_card order by o.created_at desc,o.id desc`,
+          group by a.id,o.id,payment_state.status,financial.confirmed_refund_kobo,financial.captured_kobo,latest_refund.status,latest_refund.amount_kobo,card_payment.is_card order by o.created_at desc,o.id desc`,
           [selectedGrants.map((grant) => grant.id),session.identityId])
         : { rows: [] as Record<string, unknown>[] };
       if (!await customerSessionRemainsLive(client, session.sessionId)) throw new CustomerAuthSessionError();
@@ -568,7 +569,7 @@ export class CustomerAuthService {
         productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" },
         originalPayment: /^[1-9]\d*$/.test(String(row.capturedKobo ?? "0")) ? { amountKobo: String(row.capturedKobo), currency: "NGN" } : null,
         productPayment: { status: customerPaymentStatus(row.paymentStatus) },
-        refund: customerRefundProjection(row.isNgNCard === true, String(row.capturedKobo ?? "0"), String(row.confirmedRefundKobo ?? "0"), row.refundRequestStatus),
+        refund: customerRefundProjection(row.isNgNCard === true, String(row.capturedKobo ?? "0"), String(row.confirmedRefundKobo ?? "0"), row.refundRequestStatus, row.refundRequestedKobo),
         productSummary: row.productSummary,
         deliveryEstimate: customerDeliveryEstimate(row.country, row.state, customerPaymentStatus(row.paymentStatus)),
       }));
@@ -597,7 +598,7 @@ export class CustomerAuthService {
             payment_state.status as "paymentStatus",
             coalesce(financial.confirmed_refund_kobo,'0') as "confirmedRefundKobo",
             financial.captured_kobo as "capturedKobo",
-            latest_refund.status as "refundRequestStatus",
+            latest_refund.status as "refundRequestStatus",latest_refund.amount_kobo as "refundRequestedKobo",
             card_payment.is_card as "isNgNCard",
            coalesce((select jsonb_agg(jsonb_build_object('name',oi.product_name_snapshot,'sku',oi.sku_snapshot,'size',oi.size_snapshot,'color',oi.color_snapshot,'quantity',oi.quantity,'unitPriceKobo',oi.unit_price_kobo::text,'lineTotalKobo',oi.line_total_kobo::text) order by oi.id) from order_items oi where oi.order_id=o.id),'[]'::jsonb) as items
          from customer_order_access a join orders o on o.id=a.order_id
@@ -608,7 +609,7 @@ export class CustomerAuthService {
              from (${financialFactsSql}) fact where fact."orderId"=o.id
          ) financial on true
          left join lateral (
-           select rr.status from payment_attempts pa join refund_requests rr on rr.payment_attempt_id=pa.id
+           select rr.status,rr.amount_kobo::text as amount_kobo from payment_attempts pa join refund_requests rr on rr.payment_attempt_id=pa.id
             where pa.order_id=o.id order by rr.requested_at desc,rr.id desc limit 1
          ) latest_refund on true
          left join lateral (
@@ -621,7 +622,7 @@ export class CustomerAuthService {
       return { reference: row.reference, createdAt: row.createdAt, orderStatus: row.orderStatus, fulfilmentStatus: row.fulfilmentStatus,
         productTotal: { amountKobo: row.productTotalKobo, currency: "NGN" }, productPayment: { status: customerPaymentStatus(row.paymentStatus) },
         originalPayment: /^[1-9]\d*$/.test(String(row.capturedKobo ?? "0")) ? { amountKobo: String(row.capturedKobo), currency: "NGN" } : null,
-        refund: customerRefundProjection(row.isNgNCard === true, String(row.capturedKobo ?? "0"), String(row.confirmedRefundKobo ?? "0"), row.refundRequestStatus),
+        refund: customerRefundProjection(row.isNgNCard === true, String(row.capturedKobo ?? "0"), String(row.confirmedRefundKobo ?? "0"), row.refundRequestStatus, row.refundRequestedKobo),
         deliveryEstimate: customerDeliveryEstimate(row.country, row.state, customerPaymentStatus(row.paymentStatus)), items: row.items };
     });
   }

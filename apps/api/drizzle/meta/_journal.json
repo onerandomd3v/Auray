@@ -281,6 +281,13 @@
       "when": 1797682226662,
       "tag": "0039_customer_claim_rate_limit_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797864639222,
+      "tag": "0040_refund_fee_policy_version",
+      "breakpoints": true
     }
   ]
 }

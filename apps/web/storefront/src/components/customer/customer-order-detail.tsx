@@ -121,13 +121,13 @@ export function CustomerOrderDetail({ reference, supportEmail, whatsappUrl }: { 
       <section aria-labelledby="refund-title" className="border-t border-border pt-6">
         <h2 id="refund-title" className="font-display text-title text-text">Product refund</h2>
         {order.refund?.status === "manual_support" ? <p className="mt-3 text-small text-text-muted">Refund requests for this payment method are handled manually through customer support. No repayment is shown as confirmed here.</p> : <>
-          <p className="mt-3 text-small text-text">{customerRefundStatusLabel(order.refund?.status ?? "not_refunded")}</p>
+          <p className="mt-3 text-small text-text">{order.refund ? customerRefundStatusLabel(order.refund.status) : "Refund status unavailable"}</p>
           {order.refund && BigInt(order.refund.amountConfirmedKobo) > 0n ? <p className="mt-2 text-small text-text">Provider-confirmed refund amount {formatNgnKobo(order.refund.amountConfirmedKobo)}</p> : null}
-          {order.refund?.request?.status === "pending" ? <p className="mt-2 text-caption text-text-muted">A refund request is being processed. Its requested amount is not confirmed as returned.</p> : null}
-          {order.refund?.request?.status === "confirming" ? <p className="mt-2 text-caption text-text-muted">We&apos;re confirming the provider outcome. No additional refund amount is confirmed yet.</p> : null}
+          {order.refund?.request?.status === "pending" ? <p className="mt-2 text-caption text-text-muted">A refund request is being processed{order.refund.request.amountRequestedKobo ? ` for ${formatNgnKobo(order.refund.request.amountRequestedKobo)}` : ""}. This amount is requested, not confirmed as returned.</p> : null}
+          {order.refund?.request?.status === "confirming" ? <p className="mt-2 text-caption text-text-muted">We&apos;re confirming the provider outcome{order.refund.request.amountRequestedKobo ? ` for ${formatNgnKobo(order.refund.request.amountRequestedKobo)}` : ""}. No additional refund amount is confirmed yet.</p> : null}
           {order.refund?.request?.status === "not_completed" ? <p className="mt-2 text-caption text-text-muted">A refund request was not completed. Contact support if you need help.</p> : null}
           {order.refund?.estimatedArrival ? <p className="mt-2 text-caption text-text-muted">After Bachs sends a card refund, banks usually take {order.refund.estimatedArrival} to show it. This is an estimate, not a promise.</p> : null}
-          <p className="mt-2 text-caption text-text-muted">For eligible NGN card refunds, no additional refund processing fee is deducted from the customer.</p>
+          <p className="mt-2 text-caption text-text-muted">For new eligible NGN card refunds, no additional refund processing fee is deducted from the customer. Historical refunds retain their original terms.</p>
         </>}
       </section>
       <section aria-labelledby="support-title" className="border-t border-border pt-6">

@@ -40,12 +40,13 @@ test("customer order helpers preserve money precision, Lagos dates and safe dest
 test("order-specific support links include only the public reference and omit missing or invalid contacts", () => {
   const links = orderSupportLinks("AUR-123", "help@example.test", "https://api.whatsapp.com/send?phone=2348012345678");
   assert.equal(links.supportPage, "/support?order=AUR-123");
-  assert.equal(links.email, "mailto:help@example.test?subject=Help%20with%20Auray%20order%20AUR-123");
+  assert.equal(links.email, "mailto:help%40example.test?subject=Help%20with%20Auray%20order%20AUR-123");
   assert.equal(links.whatsapp, `https://wa.me/2348012345678?text=${encodeURIComponent("Hello, I need help with Auray order AUR-123.")}`);
   assert.doesNotMatch(JSON.stringify(links), /token|secret|session/i);
   assert.deepEqual(orderSupportLinks("AUR-123", null, "not-a-url"), {
     email: null, whatsapp: null, supportPage: "/support?order=AUR-123",
   });
+  assert.equal(orderSupportLinks("AUR-123", "help#desk@example.test", null).email, "mailto:help%23desk%40example.test?subject=Help%20with%20Auray%20order%20AUR-123");
 });
 
 test("refund status labels distinguish no refund, pending, failed, partial and full refunds", () => {

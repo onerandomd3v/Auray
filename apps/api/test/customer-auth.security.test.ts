@@ -110,20 +110,22 @@ test("customer auth is default-off and disabled API requests fail before databas
 });
 
 test("customer refund projection exposes only confirmed card amounts and keeps pending, ambiguous, failed and manual cases distinct", () => {
-  assert.equal(customerRefundProjection(true, "10000", "0", null).status, "not_refunded");
-  assert.equal(customerRefundProjection(true, "10000", "0", "pending").status, "pending");
-  assert.equal(customerRefundProjection(true, "10000", "2500", "pending").status, "partially_refunded");
-  assert.equal(customerRefundProjection(true, "10000", "0", "ambiguous").status, "confirming");
-  assert.equal(customerRefundProjection(true, "10000", "0", "failed").status, "not_completed");
-  assert.equal(customerRefundProjection(true, "10000", "2500", "succeeded").status, "partially_refunded");
-  assert.equal(customerRefundProjection(true, "10000", "10000", "succeeded").status, "refunded");
-  assert.equal(customerRefundProjection(true, "10000", "0", "succeeded").status, "confirming");
-  assert.equal(customerRefundProjection(false, "10000", "10000", "succeeded").status, "manual_support");
-  assert.deepEqual(customerRefundProjection(true, "10000", "2500", "succeeded"), {
+  assert.equal(customerRefundProjection(true, "10000", "0", null, null).status, "not_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "pending", "5000").status, "pending");
+  assert.equal(customerRefundProjection(true, "10000", "2500", "pending", "5000").status, "partially_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "ambiguous", "5000").status, "confirming");
+  assert.equal(customerRefundProjection(true, "10000", "0", "failed", "5000").status, "not_completed");
+  assert.equal(customerRefundProjection(true, "10000", "2500", "succeeded", "10000").status, "partially_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "10000", "succeeded", null).status, "refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "succeeded", null).status, "confirming");
+  assert.equal(customerRefundProjection(false, "10000", "10000", "succeeded", null).status, "manual_support");
+  assert.deepEqual(customerRefundProjection(true, "10000", "2500", "succeeded", null), {
     status: "partially_refunded", amountConfirmedKobo: "2500", estimatedArrival: "5–7 working days", request: null,
   });
-  assert.equal(customerRefundProjection(true, "10000", "10001", "succeeded").status, "confirming");
-  assert.equal(customerRefundProjection(true, "bad", "20", null).amountConfirmedKobo, "0");
+  assert.deepEqual(customerRefundProjection(true, "10000", "2500", "pending", "5000").request, { status: "pending", amountRequestedKobo: "5000" });
+  assert.deepEqual(customerRefundProjection(true, "10000", "10000", "ambiguous", "1000").request, { status: "confirming", amountRequestedKobo: null });
+  assert.equal(customerRefundProjection(true, "10000", "10001", null, null).status, "confirming");
+  assert.equal(customerRefundProjection(true, "bad", "20", null, null).amountConfirmedKobo, "0");
 });
 
 test("enabled customer auth requires distinct bounded secrets, a sender and a capped provider quota", () => {

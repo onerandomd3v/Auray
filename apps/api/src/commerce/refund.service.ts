@@ -67,6 +67,7 @@ interface RefundRecord {
   providerEnvironment: string | null;
   providerFeeBearer: string | null;
   dispatchFeeBearer: "org" | "customer" | null;
+  feePolicyVersion: number;
   reason: string | null;
   attemptId: string;
   providerReference: string;
@@ -175,9 +176,9 @@ export class RefundService {
         [requestId, payment.id, input.idempotencyKey, requestHash, providerScopeHash, providerEnvironment, amountKobo.toString(), input.adminId, input.reason ?? null],
       );
       await client.query(
-        `insert into refund_attempts (id,refund_request_id,provider,provider_reference,provider_idempotency_key,provider_charge_id,
-           requested_amount,status)
-         values ($1,$2,'bachs',$3,$4,$5,$6,'requested')`,
+         `insert into refund_attempts (id,refund_request_id,provider,provider_reference,provider_idempotency_key,provider_charge_id,
+            requested_amount,status,fee_policy_version)
+          values ($1,$2,'bachs',$3,$4,$5,$6,'requested',2)`,
         [attemptId, requestId, providerReference, providerIdempotencyKey, payment.providerReference, requestedAmount],
       );
       await this.appendRefundEvent(client, requestId, attemptId, "refund.requested", "requested", {
@@ -679,9 +680,11 @@ export class RefundService {
     const expectedFeeBearer = intent.dispatchFeeBearer;
     const feePolicyMatches = expectedFeeBearer !== null && feeBearer === expectedFeeBearer;
     const currencyMatches = result.currency === "NGN" || (result.currency === undefined && result.currencyPresent !== true && intent.paymentCurrency === "NGN");
-    const successAmountMatches = feePolicyMatches && fee !== null && (expectedFeeBearer === "org"
-      ? fee === 0n && refunded === BigInt(intent.requestAmountKobo)
-      : fee <= BigInt(intent.requestAmountKobo) && refunded === BigInt(intent.requestAmountKobo) - fee);
+    const successAmountMatches = feePolicyMatches && (intent.feePolicyVersion === 1 && expectedFeeBearer === "org"
+      ? refunded === BigInt(intent.requestAmountKobo)
+      : fee !== null && (expectedFeeBearer === "org"
+        ? fee === 0n && refunded === BigInt(intent.requestAmountKobo)
+        : fee <= BigInt(intent.requestAmountKobo) && refunded === BigInt(intent.requestAmountKobo) - fee));
     let next: RefundStatus;
     let failureCode: string | null = null;
     if (result.status === "succeeded" && currencyMatches && requested === BigInt(intent.requestAmountKobo) && successAmountMatches) next = "succeeded";
@@ -701,7 +704,7 @@ export class RefundService {
            reconcile_lease_token=null,reconcile_lease_until=null where id=$1 and reconcile_lease_token=$11`,
         [current.attemptId, next, result.providerRefundId, safeProviderAmount(result.requestedAmount ?? result.amount),
           safeProviderAmount(result.refundedAmount), safeProviderAmount(result.feeAmount), safeFeeBearer(result.feeBearer), failureCode,
-          result.currency ?? null, next === "succeeded" || next === "failed", intent.leaseToken],
+           result.currency ?? (currencyMatches ? intent.paymentCurrency : null), next === "succeeded" || next === "failed", intent.leaseToken],
       );
       await client.query("update refund_requests set status=$2,updated_at=clock_timestamp() where id=$1", [current.requestId, next]);
       await this.appendRefundEvent(client, current.requestId, current.attemptId, `provider.refund_${next}`, next, {
@@ -853,7 +856,7 @@ export class RefundService {
                 and re.event_type='provider.refund_hint' and nullif(re.details->>'providerRefundId','') is not null
                 order by re.recorded_at desc,re.id desc limit 1) as "signedProviderRefundId",
               ra.status as "attemptStatus",ra.requested_amount as "requestedAmount",ra.provider_fee_bearer as "providerFeeBearer",
-              ra.dispatch_fee_bearer as "dispatchFeeBearer",ra.dispatched_at as "dispatchedAt",
+               ra.dispatch_fee_bearer as "dispatchFeeBearer",ra.fee_policy_version as "feePolicyVersion",ra.dispatched_at as "dispatchedAt",
               ra.reconcile_lease_token as "leaseToken",(ra.reconcile_lease_until>clock_timestamp()) as "leaseValid"
        from refund_requests rr join payment_attempts pa on pa.id=rr.payment_attempt_id join orders o on o.id=pa.order_id
         join refund_attempts ra on ra.refund_request_id=rr.id where rr.id=$1 ${lock ? "for update of rr,ra" : ""}`,

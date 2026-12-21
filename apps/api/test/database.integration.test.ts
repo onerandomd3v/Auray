@@ -183,6 +183,8 @@ async function rewindMcpWriteRevisionMigration(client: PoolClient, hash: string)
 }
 
 async function rewindCustomerAuthMigration(client: PoolClient, hashes: string[]): Promise<void> {
+  await client.query("alter table if exists refund_attempts drop constraint if exists refund_attempts_fee_policy_version_check");
+  await client.query("alter table if exists refund_attempts drop column if exists fee_policy_version");
   await client.query("drop trigger if exists email_delivery_events_append_only on email_delivery_events");
   await client.query("delete from email_delivery_events using email_outbox where email_delivery_events.outbox_id=email_outbox.id and email_outbox.event_type='customer.auth.otp'");
   await client.query("delete from email_outbox where event_type='customer.auth.otp'");
@@ -1442,13 +1444,14 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const customerAuthCleanupMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0037_customer_auth_cleanup.sql", import.meta.url))).digest("hex");
   const customerOrderAccessMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url))).digest("hex");
   const customerClaimRateLimitMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0039_customer_claim_rate_limit_scope.sql", import.meta.url))).digest("hex");
+  const refundFeePolicyMigrationHash = createHash("sha256").update(await readFile(new URL("../drizzle/0040_refund_fee_policy_version.sql", import.meta.url))).digest("hex");
   const customerOrderAccessMigration = await readFile(new URL("../drizzle/0038_customer_order_access.sql", import.meta.url), "utf8");
   assert.ok(customerOrderAccessMigration.indexOf('ALTER TABLE "customer_auth_rate_limits"') < customerOrderAccessMigration.indexOf('CREATE TABLE "customer_order_access"'),
     "the one-transaction Drizzle migration acquires the OTP rate-limit lock before customer identity/FK locks");
   const businessSettingsMigrationClient = await pool.connect();
   await businessSettingsMigrationClient.query("begin");
   try {
-    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
+    await rewindCustomerAuthMigration(businessSettingsMigrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash, refundFeePolicyMigrationHash]);
     await rewindMcpWriteRevisionMigration(businessSettingsMigrationClient, mcpWriteRevisionsMigrationHash);
     await businessSettingsMigrationClient.query("alter table store_settings drop constraint if exists store_settings_low_stock_threshold_range, drop column if exists low_stock_threshold");
     // Rewind the following MCP migrations too, so Drizzle can replay 0029 onward
@@ -1544,7 +1547,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const migrationClient = await pool.connect();
       await migrationClient.query("begin");
       try {
-        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash]);
+        await rewindCustomerAuthMigration(migrationClient, [customerAuthMigrationHash, customerAuthCleanupMigrationHash, customerOrderAccessMigrationHash, customerClaimRateLimitMigrationHash, refundFeePolicyMigrationHash]);
         // Rewind the current MCP head before replaying the older history below.
         await rewindMcpWriteRevisionMigration(migrationClient, mcpWriteRevisionsMigrationHash);
         await migrationClient.query("drop table if exists mcp_action_events, mcp_actions, mcp_grants, mcp_audit_events, mcp_owner_settings, mcp_clients, mcp_oauth_records");
@@ -6341,6 +6344,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           const paymentAttemptId = String((await pool.query("select id from payment_attempts where order_id=(select id from orders where order_reference=$1)", [payableReference])).rows[0]!.id);
           let providerRefundCalls = 0;
           let refundState: "pending" | "succeeded" = "pending";
+          let refundFeeAmount = "0.00";
           let releaseProviderCall!: () => void;
           let providerCallStarted!: () => void;
           const providerGate = new Promise<void>((resolve) => { releaseProviderCall = resolve; });
@@ -6381,7 +6385,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             },
             getRefundStatus: async (providerRefundId: string) => { lastRefundStatusId = providerRefundId; refundStatusLookups += 1; if (refundStatusGate) { refundStatusStarted?.(); await refundStatusGate; } if (failRefundStatusOnce) { failRefundStatusOnce = false; throw new ProviderError("Bachs", "retryable", true); } return ({ providerRefundId: "rf_payment_integration", status: refundState,
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
-              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", currency: "NGN", feeAmount: "0.00", feeBearer: "org" }); },
+              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", currency: "NGN", feeAmount: refundFeeAmount, feeBearer: "org" }); },
             getRefundByCharge: async () => null,
             normalizeRefundEvent: (payload: unknown) => {
               const root = payload as { id?: string; type?: string };
@@ -6452,6 +6456,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           assert.equal(providerRefundCalls, 1);
           const createdRequestId = String((createdRefund as { id: string }).id);
           const createdAttemptId = String((await pool.query("select id from refund_attempts where refund_request_id=$1", [createdRequestId])).rows[0]!.id);
+           assert.equal((await pool.query<{ fee_policy_version: number }>("select fee_policy_version from refund_attempts where id=$1", [createdAttemptId])).rows[0]?.fee_policy_version, 2,
+             "new refund attempts persist the zero-additional-fee policy version");
           await pool.query(
             `with event_time as (select clock_timestamp() as at)
              insert into refund_events (refund_request_id,refund_attempt_id,event_type,status,details,recorded_at)
@@ -6494,8 +6500,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
              "a pending provider inquiry keeps a signed completion webhook retryable");
            assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "received",
              "a signed event is not marked processed while the refund remains pending");
+           await pool.query("update refund_attempts set fee_policy_version=1 where id=$1", [createdAttemptId]);
+           refundFeeAmount = "2.00";
            refundState = "succeeded";
            await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined);
+          assert.equal((await refunds.get(createdRequestId) as { status: string }).status, "succeeded",
+            "a historical organization-borne intent preserves its original full-recipient confirmation terms even with a nonzero fee");
           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "processed",
             "redelivery runs the refund inquiry through to a terminal outcome");
 

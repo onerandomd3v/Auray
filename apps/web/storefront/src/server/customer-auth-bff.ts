@@ -238,7 +238,15 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
   const paymentStatuses = new Set<string>(["pending", "paid", "failed", "cancelled", "disputed", "underpaid", "on_hold"]);
   const productSummary = value.productSummary;
   const deliveryEstimate = value.deliveryEstimate;
+  const originalPayment = value.originalPayment;
+  const refund = value.refund;
   if (typeof value.reference !== "string" || !ORDER_REFERENCE_PATTERN.test(value.reference) || typeof value.createdAt !== "string" || !Number.isFinite(Date.parse(value.createdAt)) || typeof value.orderStatus !== "string" || !orderStatuses.has(value.orderStatus) || typeof value.fulfilmentStatus !== "string" || !fulfilmentStatuses.has(value.fulfilmentStatus) || !isRecord(value.productTotal) || !/^[0-9]+$/.test(String(value.productTotal.amountKobo)) || !isRecord(value.productPayment) || typeof value.productPayment.status !== "string" || !paymentStatuses.has(value.productPayment.status)) return undefined;
+  if (!(originalPayment === null || isRecord(originalPayment) && originalPayment.currency === "NGN" && /^(0|[1-9]\d*)$/.test(String(originalPayment.amountKobo)))
+    || !isRecord(refund) || !["not_refunded", "pending", "confirming", "not_completed", "partially_refunded", "refunded", "manual_support"].includes(String(refund.status))
+    || !/^(0|[1-9]\d*)$/.test(String(refund.amountConfirmedKobo))
+    || !(refund.estimatedArrival === null || refund.estimatedArrival === "5–7 working days")
+    || !(refund.request === null || isRecord(refund.request) && ["pending", "confirming", "not_completed"].includes(String(refund.request.status))
+      && (refund.request.amountRequestedKobo === null || /^(0|[1-9]\d*)$/.test(String(refund.request.amountRequestedKobo))))) return undefined;
   const itemCount = value.itemCount;
   if (productSummary !== undefined && (!Array.isArray(productSummary) || productSummary.length > 3 || !productSummary.every((item) => isRecord(item) && typeof item.name === "string" && item.name.length <= 240 && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1))
     || itemCount !== undefined && (typeof itemCount !== "number" || !Number.isInteger(itemCount) || itemCount < 0)
@@ -249,6 +257,8 @@ function safeCustomerOrderSummary(value: unknown): CustomerOrderSummaryBase | un
     ...(itemCount !== undefined ? { itemCount } : {}),
     productTotal: { amountKobo: String(value.productTotal.amountKobo), currency: "NGN" },
     productPayment: { status: value.productPayment.status as CustomerPaymentStatus },
+    originalPayment: originalPayment as CustomerOrderSummaryBase["originalPayment"],
+    refund: refund as CustomerOrderSummaryBase["refund"],
     ...(Array.isArray(productSummary) ? { productSummary: productSummary.map((item) => ({ name: (item as { name: string }).name, quantity: (item as { quantity: number }).quantity })) } : {}),
     ...(deliveryEstimate !== undefined ? { deliveryEstimate: deliveryEstimate as string | null } : {}),
   };

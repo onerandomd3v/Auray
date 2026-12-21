@@ -131,6 +131,7 @@ test("customer order BFF forwards only allowed order fields", async () => {
     fetcher: async () => Response.json({ items: [{
       reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
       productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "partially_refunded", amountConfirmedKobo: "2500", estimatedArrival: "5–7 working days", request: { status: "pending", amountRequestedKobo: "5000" } },
       productSummary: [{ name: "Snapshot blouse", quantity: 1 }], deliveryEstimate: "Lagos: 4–5 working days",
       customerEmail: "private@example.test", providerReference: "provider-secret", internalCustomerId: key(),
     }], nextCursor: null, internal: "discard" }),
@@ -139,6 +140,7 @@ test("customer order BFF forwards only allowed order fields", async () => {
   assert.deepEqual(await result.json(), { items: [{
     reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 1,
     productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+    originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "partially_refunded", amountConfirmedKobo: "2500", estimatedArrival: "5–7 working days", request: { status: "pending", amountRequestedKobo: "5000" } },
     productSummary: [{ name: "Snapshot blouse", quantity: 1 }], deliveryEstimate: "Lagos: 4–5 working days",
   }], nextCursor: null });
 });
@@ -152,12 +154,14 @@ test("customer order BFF accepts the preceding API list projection without inven
     fetcher: async () => Response.json({ items: [{
       reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 2,
       productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "not_refunded", amountConfirmedKobo: "0", estimatedArrival: null, request: null },
     }], nextCursor: null }),
   });
   assert.equal(result.status, 200);
   assert.deepEqual(await result.json(), { items: [{
     reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing", itemCount: 2,
     productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+    originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "not_refunded", amountConfirmedKobo: "0", estimatedArrival: null, request: null },
   }], nextCursor: null });
 });
 
@@ -170,6 +174,7 @@ test("customer order detail BFF accepts the actual API projection without list-o
     fetcher: async () => Response.json({ data: {
       reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing",
       productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+      originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "refunded", amountConfirmedKobo: "12345", estimatedArrival: "5–7 working days", request: null },
       deliveryEstimate: "Lagos: 4–5 working days",
       items: [{ name: "Snapshot blouse", sku: "BL-01", size: "M", color: "Blue", quantity: 1, unitPriceKobo: "12345", lineTotalKobo: "12345" }],
     } }),
@@ -178,9 +183,23 @@ test("customer order detail BFF accepts the actual API projection without list-o
   assert.deepEqual(await result.json(), { data: {
     reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing",
     productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" },
+    originalPayment: { amountKobo: "12345", currency: "NGN" }, refund: { status: "refunded", amountConfirmedKobo: "12345", estimatedArrival: "5–7 working days", request: null },
     deliveryEstimate: "Lagos: 4–5 working days",
     items: [{ name: "Snapshot blouse", sku: "BL-01", size: "M", color: "Blue", quantity: 1, unitPrice: { amountKobo: "12345", currency: "NGN" }, lineTotal: { amountKobo: "12345", currency: "NGN" } }],
   } });
+});
+
+test("customer order BFF fails closed when original payment or refund evidence is missing", async () => {
+  const env = environment();
+  const result = await handleCustomerOrderRequest(new Request("http://localhost:3000/api/customer/orders/AUR-ABCD1234", boundHeaders(env)), "detail", "AUR-ABCD1234", {
+    env,
+    fetcher: async () => Response.json({ data: {
+      reference: "AUR-ABCD1234", createdAt: "2026-12-19T10:00:00.000000Z", orderStatus: "paid", fulfilmentStatus: "processing",
+      productTotal: { amountKobo: "12345", currency: "NGN" }, productPayment: { status: "paid" }, originalPayment: { amountKobo: "12345", currency: "NGN" },
+      deliveryEstimate: "Lagos: 4–5 working days", items: [],
+    } }),
+  });
+  assert.equal(result.status, 503, "missing authoritative refund evidence is unavailable and cannot be labeled as no refund");
 });
 
 test("order BFF rejects unexpected empty list or detail successes and requires only claims to return 204", async () => {

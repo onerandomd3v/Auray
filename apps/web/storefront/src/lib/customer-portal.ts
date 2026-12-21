@@ -22,7 +22,7 @@ export type CustomerRefundProjection = {
   status: "not_refunded" | "pending" | "confirming" | "not_completed" | "partially_refunded" | "refunded" | "manual_support";
   amountConfirmedKobo: string;
   estimatedArrival: "5–7 working days" | null;
-  request: null | { status: "pending" | "confirming" | "not_completed" };
+  request: null | { status: "pending" | "confirming" | "not_completed"; amountRequestedKobo: string | null };
 };
 export type CustomerOrderItem = {
   name: string;
@@ -92,7 +92,7 @@ export function orderSupportLinks(reference: string, supportEmail: string | null
     } catch { /* Invalid support settings are omitted. */ }
   }
   return {
-    email: supportEmail ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Help with Auray order ${reference}`)}` : null,
+    email: supportEmail ? `mailto:${encodeURIComponent(supportEmail)}?subject=${encodeURIComponent(`Help with Auray order ${reference}`)}` : null,
     whatsapp,
     supportPage: `/support?order=${order}`,
   };
