@@ -6470,7 +6470,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await assert.rejects(() => pool.query(
             `update refund_attempts set status='succeeded',dispatch_fee_bearer='org',provider_currency=null,provider_amount='100.00',refunded_amount='100.00',provider_fee_amount='0.00',provider_fee_bearer='org' where id=$1`,
             [createdAttemptId],
-          ), (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "23514",
+          ), (error: unknown) => typeof error === "object" && error !== null && "code" in error && "constraint" in error &&
+            (error as { code?: unknown; constraint?: unknown }).code === "23514" &&
+            (error as { code?: unknown; constraint?: unknown }).constraint === "refund_attempts_v2_success_fee_evidence_check",
           "the success-evidence check rejects NULL currency rather than accepting PostgreSQL's unknown result");
 
           await pool.query(
