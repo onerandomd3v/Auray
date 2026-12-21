@@ -50,7 +50,7 @@ with eligible_captures as (
     from eligible_captures ec
     join refund_requests rr on rr.payment_attempt_id=ec.id and rr.status='succeeded' and rr.currency='NGN'
     join refund_attempts ra on ra.refund_request_id=rr.id and ra.provider='bachs' and ra.status='succeeded'
-      and ra.confirmed_at is not null and ra.provider_currency='NGN'
+      and ra.confirmed_at is not null and coalesce(ra.provider_currency,rr.currency)='NGN'
       and ra.provider_reference is not null and ra.provider_refund_id is not null and ra.provider_charge_id=ec.provider_reference
       and ra.provider_amount ~ '^[0-9]+\\.[0-9]{2}$' and ra.provider_amount::numeric*100=rr.amount_kobo
       and ra.refunded_amount ~ '^[0-9]+\\.[0-9]{2}$' and ra.refunded_amount::numeric*100<=rr.amount_kobo
@@ -59,7 +59,7 @@ with eligible_captures as (
         and re.details->>'chargeId'=ec.provider_reference and re.details->>'reference'=ra.provider_reference
         and re.details->>'providerRefundId'=ra.provider_refund_id
         and re.details->>'requestedAmount'=ra.provider_amount and re.details->>'refundedAmount'=ra.refunded_amount
-        and re.details->>'currency'=ra.provider_currency)
+        and re.details->>'currency'=coalesce(ra.provider_currency,rr.currency))
 )
 select 'capture'::text as "factType",ec.order_id as "orderId",ec.id as "paymentAttemptId",
        ec.amount_kobo::text as "capturedPrincipalKobo",ec.confirmed_at as "capturedAt",

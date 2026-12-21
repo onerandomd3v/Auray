@@ -7,12 +7,12 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { CustomerAuthFlow } from "./customer-auth-flow";
-import { clearCustomerCsrfIfMatches, customerDeliveryEstimateLabel, customerRequest, customerSessionHeaders, customerSessionIsCurrent, customerSessionRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, CUSTOMER_SESSION_CHANGED, type CustomerOrderDetailResponse, type CustomerOrder, type CustomerSessionSnapshot } from "../../lib/customer-portal";
+import { clearCustomerCsrfIfMatches, customerDeliveryEstimateLabel, customerRefundStatusLabel, customerRequest, customerSessionHeaders, customerSessionIsCurrent, customerSessionRequest, customerStatusLabel, formatCustomerDate, formatNgnKobo, orderSupportLinks, CUSTOMER_SESSION_CHANGED, type CustomerOrderDetailResponse, type CustomerOrder, type CustomerSessionSnapshot } from "../../lib/customer-portal";
 import { customerReceiptHtml } from "../../lib/customer-receipt";
 
 type State = { kind: "loading" } | { kind: "signed-out"; version: number } | { kind: "loaded"; session: CustomerSessionSnapshot; order: CustomerOrder } | { kind: "unavailable"; session: CustomerSessionSnapshot } | { kind: "error" };
 
-export function CustomerOrderDetail({ reference }: { reference: string }) {
+export function CustomerOrderDetail({ reference, supportEmail, whatsappUrl }: { reference: string; supportEmail: string | null; whatsappUrl: string | null }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,6 +70,7 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
   if (state.kind === "unavailable") return <div className="flex flex-col gap-6"><Alert tone="danger" title="This order isn't available to this account">A matching email or order reference alone does not grant access. An eligible historical guest order must be claimed from its valid private receipt using the verified checkout email. Expired unclaimed receipt proof cannot be restored here.</Alert><Link href="/orders" className="link-draw inline-flex min-h-11 items-center self-start text-small">Back to My Orders</Link></div>;
 
   const order = state.order;
+  const supportLinks = orderSupportLinks(order.reference, supportEmail, whatsappUrl);
   const paymentTone = order.productPayment.status === "paid" ? "success" : ["failed", "cancelled"].includes(order.productPayment.status) ? "danger" : "warning";
   const download = () => {
     const blob = new Blob([customerReceiptHtml(order)], { type: "text/html;charset=utf-8" });
@@ -100,7 +101,7 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
       <section aria-label="Order status" className="grid grid-cols-1 gap-5 border-y border-border py-6 sm:grid-cols-3">
         <div><p className="text-caption text-text-muted">Product payment</p><Badge tone={paymentTone} className="mt-2">{customerStatusLabel(order.productPayment.status)}</Badge></div>
         <div><p className="text-caption text-text-muted">Fulfilment</p><p className="mt-2 text-small text-text">{customerStatusLabel(order.fulfilmentStatus)}</p></div>
-        <div><p className="text-caption text-text-muted">Product total</p><p className="mt-2 text-body-lg tabular-nums text-text">{formatNgnKobo(order.productTotal.amountKobo)}</p></div>
+        <div><p className="text-caption text-text-muted">Product total</p><p className="mt-2 text-body-lg tabular-nums text-text">{formatNgnKobo(order.productTotal.amountKobo)}</p><p className="mt-1 text-caption text-text-muted">Original product payment {order.originalPayment ? formatNgnKobo(order.originalPayment.amountKobo) : "not confirmed"}</p></div>
       </section>
       <section aria-labelledby="purchased-items-title">
         <h2 id="purchased-items-title" className="font-display text-title text-text">Items purchased</h2>
@@ -117,8 +118,21 @@ export function CustomerOrderDetail({ reference }: { reference: string }) {
         <p className={`mt-3 text-small ${order.productPayment.status === "paid" && order.deliveryEstimate ? "text-text" : "text-text-muted"}`}>{customerDeliveryEstimateLabel(order.productPayment.status, order.deliveryEstimate)}</p>
         <p className="mt-2 text-caption text-text-muted">Delivery estimates are not guaranteed dates. Delivery is arranged and paid separately from your online product payment.</p>
       </section>
+      <section aria-labelledby="refund-title" className="border-t border-border pt-6">
+        <h2 id="refund-title" className="font-display text-title text-text">Product refund</h2>
+        {order.refund?.status === "manual_support" ? <p className="mt-3 text-small text-text-muted">Refund requests for this payment method are handled manually through customer support. No repayment is shown as confirmed here.</p> : <>
+          <p className="mt-3 text-small text-text">{order.refund ? customerRefundStatusLabel(order.refund.status) : "Refund status unavailable"}</p>
+          {order.refund && BigInt(order.refund.amountConfirmedKobo) > 0n ? <p className="mt-2 text-small text-text">Provider-confirmed refund amount {formatNgnKobo(order.refund.amountConfirmedKobo)}</p> : null}
+          {order.refund?.request?.status === "pending" ? <p className="mt-2 text-caption text-text-muted">A refund request is being processed{order.refund.request.amountRequestedKobo ? ` for ${formatNgnKobo(order.refund.request.amountRequestedKobo)}` : ""}. This amount is requested, not confirmed as returned.</p> : null}
+          {order.refund?.request?.status === "confirming" ? <p className="mt-2 text-caption text-text-muted">We&apos;re confirming the provider outcome{order.refund.request.amountRequestedKobo ? ` for ${formatNgnKobo(order.refund.request.amountRequestedKobo)}` : ""}. No additional refund amount is confirmed yet.</p> : null}
+          {order.refund?.request?.status === "not_completed" ? <p className="mt-2 text-caption text-text-muted">A refund request was not completed. Contact support if you need help.</p> : null}
+          {order.refund?.estimatedArrival ? <p className="mt-2 text-caption text-text-muted">After Bachs sends a card refund, banks usually take {order.refund.estimatedArrival} to show it. This is an estimate, not a promise.</p> : null}
+          <p className="mt-2 text-caption text-text-muted">For new eligible NGN card refunds, no additional refund processing fee is deducted from the customer. Historical refunds retain their original terms.</p>
+        </>}
+      </section>
       <section aria-labelledby="support-title" className="border-t border-border pt-6">
-        <h2 id="support-title" className="font-display text-title text-text">Need help?</h2><p className="mt-2 text-small text-text-muted">Contact Auray through the official support page for questions about this order.</p><Link href="/support" className="link-draw mt-3 inline-flex min-h-11 items-center text-small">Contact support</Link>
+        <h2 id="support-title" className="font-display text-title text-text">Need help?</h2><p className="mt-2 text-small text-text-muted">Contact Auray about this order using a configured support channel.</p>
+        <div className="mt-3 flex flex-wrap gap-4">{supportLinks.whatsapp ? <a href={supportLinks.whatsapp} target="_blank" rel="noreferrer" className="link-draw inline-flex min-h-11 items-center text-small">Contact support on WhatsApp</a> : null}{supportLinks.email ? <a href={supportLinks.email} className="link-draw inline-flex min-h-11 items-center text-small">Email support</a> : null}<Link href={supportLinks.supportPage} className="link-draw inline-flex min-h-11 items-center text-small">View support details</Link></div>
       </section>
       <div className="print:hidden flex flex-wrap gap-3 border-t border-border pt-6"><Button onClick={() => window.print()}>Print receipt</Button><Button variant="secondary" onClick={download}>Download receipt</Button></div>
     </article>

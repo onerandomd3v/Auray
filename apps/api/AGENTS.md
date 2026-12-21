@@ -9,4 +9,5 @@ Inherit root `AGENTS.md`. NestJS is the single domain/business authority.
 - Verify Bachs and SendByte webhook signatures over original bytes, dedupe provider events and persist audit history.
 - Email outbox saved in same DB transaction as business events; retry asynchronously, no checkout blocking on email failure.
 - Enforce server sessions, role checks, CSRF, login throttling, guest access tokens, policy version acceptance and private-order no-store. Publish immutable policy versions from admin, persist exact acceptance per order, prevent stale-policy checkout. Refunds originate only from owner-authorized API actions, are idempotent/audited and remain pending until Bachs confirms outcome.
+- New eligible NGN card refunds bind organization-borne fee terms in NestJS before dispatch and confirm the exact approved recipient amount with zero additional refund fee. Persisted historical refund intents retain their original fee bearer and provider identity during reconciliation or safe retry.
 - Secrets never in client bundles or logs. Test against real PostgreSQL for DB and payment invariants.
