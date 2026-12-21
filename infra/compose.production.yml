@@ -9,7 +9,7 @@ services:
       args:
         NEXT_PUBLIC_SITE_URL: ${STOREFRONT_ORIGIN:?Set STOREFRONT_ORIGIN}
         NEXT_PUBLIC_API_ORIGIN: ${API_ORIGIN:?Set API_ORIGIN}
-        AURAY_MEDIA_ORIGIN: ${PRODUCT_MEDIA_PUBLIC_ORIGIN:-}
+        AURAY_MEDIA_ORIGIN: ${STOREFRONT_MEDIA_BUILD_ORIGIN-${PRODUCT_MEDIA_PUBLIC_ORIGIN:-}}
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -265,6 +265,7 @@ services:
     profiles: [operations]
     environment:
       NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL with the private postgres service hostname}
       DATABASE_MIGRATION_URL: ${DATABASE_MIGRATION_URL:-${DATABASE_URL:?Set DATABASE_URL with the private postgres service hostname}}
     depends_on:
       postgres:

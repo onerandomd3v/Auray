@@ -31,15 +31,38 @@ Use the steps below for your deployment type, then follow the provider and appli
    ADMIN_ORIGIN=https://admin.example.invalid
    API_ORIGIN=https://api.example.invalid
    POSTGRES_DB=auray
-   POSTGRES_USER=auray
-   POSTGRES_PASSWORD=<generated-url-safe-password>
-   DATABASE_URL=postgresql://auray:<generated-url-safe-password>@postgres:5432/auray
+   POSTGRES_USER=auray_admin
+   POSTGRES_PASSWORD=<generated-admin-url-safe-password>
+   DATABASE_URL=postgresql://auray_runtime:<generated-runtime-url-safe-password>@postgres:5432/auray
+   DATABASE_MIGRATION_URL=postgresql://auray_admin:<generated-admin-url-safe-password>@postgres:5432/auray
    ADMIN_CLIENT_ID_HMAC_KEY=<unique-32-byte-base64url-key>
    ```
 
-3. Add the required API and Admin keyrings and provider credentials from the sections below. Use separate Bachs sandbox and live credentials, and keep SendByte and R2 credentials server-side. Leave customer authentication, customer order access and MCP disabled.
-4. Validate interpolation without rendering expanded secrets: `docker compose --env-file /etc/auray/production.env -f infra/compose.production.yml config --quiet`. Before running the one-off migration service, verify that `DATABASE_URL` and `DATABASE_MIGRATION_URL` target the same intended database. Compose validation does not prove database identity.
-5. Follow the reviewed deployment and release procedure in [operations](operations.md). Validate the deployed origins, API readiness and provider callback delivery through the approved staging or production process. This guide does not authorize a deployment or migration.
+3. The PostgreSQL image initializes `POSTGRES_USER` as a superuser. Start only the database service, then create a separate restricted runtime login before starting the API. Use the Compose `postgres` service to open an interactive `psql` session as the initialization administrator. `\password` prompts securely and avoids putting the runtime password in shell history or the command line.
+
+   ```sh
+   docker compose --env-file /etc/auray/production.env -f infra/compose.production.yml up -d postgres
+   docker compose --env-file /etc/auray/production.env -f infra/compose.production.yml exec -it postgres sh -lc 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   ```
+
+   ```sql
+   CREATE ROLE auray_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+   \password auray_runtime
+   GRANT CONNECT ON DATABASE auray TO auray_runtime;
+   GRANT USAGE ON SCHEMA public TO auray_runtime;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO auray_runtime;
+   GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO auray_runtime;
+   ALTER DEFAULT PRIVILEGES FOR ROLE auray_admin IN SCHEMA public
+     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO auray_runtime;
+   ALTER DEFAULT PRIVILEGES FOR ROLE auray_admin IN SCHEMA public
+     GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO auray_runtime;
+   ```
+
+   Set the same generated runtime password in `DATABASE_URL`. Keep the initialization administrator in `POSTGRES_USER` and `DATABASE_MIGRATION_URL` for reviewed migrations and maintenance only. Do not give its credentials to the API. The database volume must be new for initialization variables to create the administrator. For an existing volume, use its current administrator credentials and provision roles explicitly.
+
+4. Add the required API and Admin keyrings and provider credentials from the sections below. Use separate Bachs sandbox and live credentials, and keep SendByte and R2 credentials server-side. Leave customer authentication, customer order access and MCP disabled.
+5. Validate interpolation without rendering expanded secrets: `docker compose --env-file /etc/auray/production.env -f infra/compose.production.yml config --quiet`. Before running the one-off migration service, verify that `DATABASE_URL` and `DATABASE_MIGRATION_URL` target the same intended database. Compose validation does not prove database identity.
+6. Follow the reviewed deployment and release procedure in [operations](operations.md). Validate the deployed origins, API readiness and provider callback delivery through the approved staging or production process. This guide does not authorize a deployment or migration.
 
 ### Managed cloud staging
 
@@ -61,13 +84,37 @@ This repository documents temporary staging on Vercel, Railway and Neon. It is s
 
 - **API.** Always set the intended `DATABASE_URL`, exact public origins, `ADMIN_AUTH_ORIGIN`, the checkout client-IP keyring, and trusted-proxy settings for the actual ingress. Add Bachs, SendByte and R2 credentials only for the operations using them. API keys and R2 object credentials belong only in the API and any specifically scoped worker that runs those provider or media scripts. They are never needed by Storefront or Admin browser bundles.
 - **Admin.** Set its server-side API origin and public origin. `ADMIN_BFF_KEY_ID` and `ADMIN_BFF_KEY` must match an entry in API `ADMIN_BFF_KEYS`. `ADMIN_CLIENT_ID_HMAC_KEY` is also required for Admin BFF calls. Set the private-network or HTTPS transport assertion only after verifying the deployed path. These values are server-only.
-- **Storefront.** Set the public site/API build origins and the server-side API origin. Production Compose supplies `PRODUCT_MEDIA_PUBLIC_ORIGIN` as the `AURAY_MEDIA_ORIGIN` build argument. The Storefront does not receive API provider keys or R2 object credentials. Customer-auth gates and its transport assertion default to false.
+- **Storefront.** Set the public site/API build origins and the server-side API origin. Production Compose supplies `PRODUCT_MEDIA_PUBLIC_ORIGIN` as the `AURAY_MEDIA_ORIGIN` build argument. The optional build-only `STOREFRONT_MEDIA_BUILD_ORIGIN` can override that value, including with an explicitly empty value for a mixed-origin transition build. The Storefront does not receive API provider keys or R2 object credentials. Customer-auth gates and its transport assertion default to false.
 - **Operational workers.** Production Compose has no scheduler service. On the VPS, use the existing host cron/systemd procedure to invoke scheduled commands in the API container. Managed staging uses the separately deployed worker with its own database, provider and encryption settings for the scripts it runs. Backup and one-off migration jobs use their separately reviewed procedures. Do not copy the entire API environment into unrelated containers.
 
 ### Verify the configuration
 
 - Check syntax and variable interpolation with `docker compose ... config --quiet` without printing rendered configuration.
-- Compare the runtime and migration database targets before any migration. With both URLs available in a protected shell, run `psql "$DATABASE_URL" -XAtc "select current_database(), coalesce(inet_server_addr()::text, 'local'), inet_server_port()"` and the same query against `"$DATABASE_MIGRATION_URL"`. The query shows the connected database and server without printing either URL. If the migration URL is unset, it falls back to the runtime URL. For managed providers with pooled and direct endpoints, also confirm the same project and branch in the provider dashboard. Stop if target identity is uncertain.
+- Compare the runtime and migration database targets before any migration. In VPS Compose, run this one-off check from the migration image on the private `data` network. Compose supplies the runtime URL and applies its migration-URL fallback. It prints only database identity fields, never either URL.
+
+  ```sh
+  docker compose --profile operations --env-file /etc/auray/production.env -f infra/compose.production.yml run --rm --no-deps --workdir /workspace/apps/api --entrypoint node migrate -e '
+  const { Client } = require("pg");
+  async function identity(connectionString) {
+    const client = new Client({ connectionString });
+    try {
+      await client.connect();
+      const result = await client.query("select current_database() as database, inet_server_addr()::text as server, inet_server_port() as port");
+      return result.rows[0];
+    } finally {
+      await client.end();
+    }
+  }
+  (async () => {
+    const runtime = await identity(process.env.DATABASE_URL);
+    const migration = await identity(process.env.DATABASE_MIGRATION_URL || process.env.DATABASE_URL);
+    console.log(JSON.stringify({ runtime, migration }));
+    if (runtime.database !== migration.database || runtime.server !== migration.server || runtime.port !== migration.port) process.exitCode = 1;
+  })().catch(() => { console.error("Database target check failed"); process.exitCode = 1; });
+  '
+  ```
+
+  For managed providers with pooled and direct endpoints, also confirm the same project and branch in the provider dashboard. Stop if target identity is uncertain.
 - Run `pnpm verify:workspace` to check workspace declarations and required app scripts. The Compose check validates service interpolation separately. Neither check validates provider credentials, actual deployment secrets or live connectivity.
 - For a configured local or staging environment, run the relevant app checks from [testing](testing.md). Check API `/ready`, a read-only public catalogue request, Admin sign-in, and the deployed provider callbacks through the provider's test facilities. Never use a real payment or send live email as a setup probe.
 
@@ -115,21 +162,22 @@ For staging migrations, use the reviewed one-off migration job with a Neon direc
 | `ADMIN_AUTH_ORIGIN`                               | API-generated owner notification links and auth origin checks. Required as exact HTTPS origin in production.              | `https://admin.example.invalid`                                                   | Public origin, runtime. Compose maps from `ADMIN_ORIGIN`.                                                 |
 | `DESIGN_SYSTEM_PREVIEW`                           | Storefront design preview route. Optional, default `false`; production preview requires explicit `true`.                  | `true` or `false`                                                                 | Runtime feature setting, non-secret. Keep false in production unless intentionally exposing the preview.  |
 | `NEXT_PUBLIC_MEDIA_OPTIMIZED`                     | Storefront build output derived by `next.config.ts` from `AURAY_MEDIA_ORIGIN`. Do not configure it independently.         | `1` when a media origin is set, otherwise empty                                   | Public, build-time derived value. Setting it alone does not enable remote optimization.                   |
-| `AURAY_MEDIA_ORIGIN`                              | Storefront build config for remote product images and Next.js remote image allowlisting. Optional for local mock imagery. | `https://media.example.invalid`                                                   | Public, build-time URL. Production Compose supplies `PRODUCT_MEDIA_PUBLIC_ORIGIN` as this build argument. |
+| `AURAY_MEDIA_ORIGIN`                              | Storefront build config for remote product images and Next.js remote image allowlisting. Optional for local mock imagery. | `https://media.example.invalid`                                                   | Public, build-time URL. Production Compose supplies `PRODUCT_MEDIA_PUBLIC_ORIGIN`, unless `STOREFRONT_MEDIA_BUILD_ORIGIN` is set. |
+| `STOREFRONT_MEDIA_BUILD_ORIGIN`                   | Optional Storefront-only build override. Unset by default. An explicitly empty value disables remote optimization for a mixed-origin transition build. | Empty or `https://media.example.invalid` | Public build input. Not passed to the API or exposed as a runtime secret. |
 | `AURAY_IMAGE_TAG`                                 | Image tag in production Compose; the template defaults to `local`.                                                        | `local` or an immutable release tag                                               | Compose interpolation, not secret. Supply an immutable release tag for production images.                 |
 
 ### PostgreSQL and one-off database operations
 
 | Variable                                                                                          | Consumer and requirement                                                                                                                                                                   | Format and safe example                                         | Classification and source                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                                                                    | API runtime, migration CLI/job, bootstrap and maintenance scripts. Required for production API and database-backed operations.                                                             | `postgresql://auray:<URL-encoded-password>@postgres:5432/auray` | Secret. Provision the runtime database role and use private Compose hostname `postgres`.                                                                                                                                  |
-| `DATABASE_MIGRATION_URL`                                                                          | Local/API migration CLI when explicitly set; it falls back to `DATABASE_URL`. Production Compose passes it to the one-off `migrate` service and falls back to `DATABASE_URL` when omitted. | PostgreSQL URL with migration-role credentials                  | Secret. Use a narrowly scoped migration role where the deployment procedure supports it.                                                                                                                                  |
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`                                               | PostgreSQL container initialization. Required by production Compose.                                                                                                                       | `auray`, `auray`, `<generated-password>`                        | First two are identifiers; password is secret. Provision independently and keep `POSTGRES_PASSWORD` consistent with the host in `DATABASE_URL`. Initialization values do not rotate an already initialized database role. |
+| `DATABASE_URL`                                                                                    | API runtime and database-backed operations. Required for production API. The migration service also receives it for target verification.                                                   | `postgresql://auray_runtime:<URL-encoded-password>@postgres:5432/auray` | Secret. Use a restricted runtime role and private Compose hostname `postgres`.                                                                                                                                  |
+| `DATABASE_MIGRATION_URL`                                                                          | Local/API migration CLI and production one-off migration job. Compose falls back to `DATABASE_URL` when omitted.                                                                             | PostgreSQL URL with migration administrator credentials     | Secret. Set explicitly when the runtime role is restricted. The initialized PostgreSQL administrator can perform reviewed migrations and maintenance.                                                                 |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`                                               | PostgreSQL container initialization. Required by production Compose.                                                                                                                       | `auray`, `auray_admin`, `<generated-admin-password>`          | Database and role identifiers plus secret password. The initialized user is a PostgreSQL superuser. Keep its credentials for migrations and maintenance, and provision a separate restricted `DATABASE_URL` role. Initialization values do not rotate an already initialized database role. |
 | `AURAY_LOCAL_DB_PASSWORD`                                                                         | `infra/compose.local-db.yml` local development database.                                                                                                                                   | High-entropy password                                           | Local secret. Store only in ignored `apps/api/.env.local`.                                                                                                                                                                |
 | `AURAY_TEST_DATABASE_URL`                                                                         | API integration tests, separate from `DATABASE_URL`.                                                                                                                                       | `postgresql://auray_test:<password>@127.0.0.1:5433/auray_test`  | Test-only secret. Use a dedicated disposable `auray_test` database.                                                                                                                                                       |
 | `BACKUP_DRILL_SOURCE_DB`, `BACKUP_DRILL_RESTORE_DB`, `BACKUP_DRILL_USER`, `BACKUP_DRILL_PASSWORD` | Disposable local `infra/compose.backup-drill.yml` only.                                                                                                                                    | Distinct synthetic DB names and a temporary password            | Drill-only. Never put production data or credentials in this configuration.                                                                                                                                               |
 
-Production PostgreSQL is attached only to the internal `data` network. Do not publish its port. `DATABASE_URL` inside the API and migration containers must use the Compose service hostname, not `localhost`. Runtime and migration roles may use different credentials, but both connections must resolve to the same intended database before any migration starts. Verify database name and server identity using the verification step above. For managed databases where pooled runtime and direct migration endpoints differ, also verify the same provider project and branch. Compose health and config validation do not prove target identity. Create reviewed PostgreSQL roles/database and use a URL-encoded password when constructing connection URLs. Generate passwords with the commands below and store them in the approved secret manager.
+Production PostgreSQL is attached only to the internal `data` network. Do not publish its port. `DATABASE_URL` inside the API and migration containers must use the Compose service hostname, not `localhost`. The VPS runtime role should have only connection, schema usage, table DML and sequence privileges, with matching default privileges for objects created by the migration administrator. Keep the PostgreSQL initialization superuser out of API runtime. Runtime and migration roles may use different credentials, but both connections must resolve to the same intended database before any migration starts. Verify database name and server identity using the verification step above. For managed databases where pooled runtime and direct migration endpoints differ, also verify the same provider project and branch. Compose health and config validation do not prove target identity. Use URL-encoded passwords in connection URLs. Generate passwords with the commands below and store them in the approved secret manager.
 
 Local development PostgreSQL is isolated on loopback port 5433. The integration-test override uses loopback port 55432 and a separate Compose project/database. Follow [development](development.md) for migration and initial policy setup. The initial owner bootstrap variables are temporary command environment only and are described there.
 
@@ -214,7 +262,7 @@ Create a SendByte project and sandbox/test key for staging. In the provider dash
 
 In Cloudflare, create a dedicated bucket and an R2 API token scoped to that bucket with the minimum object permissions the current adapter needs. Record the S3 Access Key ID and Secret Access Key securely when created. Set the endpoint using the account ID, and configure an approved custom domain for public product media. Keep the bucket credentials on the API only. See official [R2 token authentication](https://developers.cloudflare.com/r2/api/tokens/), [S3 setup](https://developers.cloudflare.com/r2/get-started/s3/), and [custom domain guidance](https://developers.cloudflare.com/cache/interaction-cloudflare-products/r2/). Do not use a public development `r2.dev` URL as a production origin.
 
-Product-media URLs are stored as absolute URLs when uploaded. Changing `PRODUCT_MEDIA_PUBLIC_ORIGIN` does not rewrite existing records. For a media-domain change, keep the old origin serving existing objects. Point API uploads at the new origin, and temporarily build the Storefront with `AURAY_MEDIA_ORIGIN` unset. The existing `MediaImage` component then serves remote images without the Next.js optimizer, allowing catalogue records on both hosts to render. In Admin, upload replacements to the new origin, verify the new images and remove old image records only after their replacements work. Review the catalogue to confirm no retained image URLs use the old origin before rebuilding with the new `AURAY_MEDIA_ORIGIN`. Keep the old origin available until that review is complete. Never change the build allowlist to one host while records still reference another.
+Product-media URLs are stored as absolute URLs when uploaded. Changing `PRODUCT_MEDIA_PUBLIC_ORIGIN` does not rewrite existing records. For a media-domain change, keep the old origin serving existing objects. Point API uploads at the new origin and set `STOREFRONT_MEDIA_BUILD_ORIGIN=` explicitly for a temporary Storefront build. The empty build override disables the image optimizer while the API continues using the new `PRODUCT_MEDIA_PUBLIC_ORIGIN`. The existing `MediaImage` component then serves remote images directly, allowing catalogue records on both hosts to render. In Admin, upload replacements to the new origin, verify the new images and remove old image records only after their replacements work. Review the catalogue to confirm no retained image URLs use the old origin, then unset `STOREFRONT_MEDIA_BUILD_ORIGIN` and rebuild the Storefront so its allowlist uses the new origin. Keep the old origin available until that review is complete. Never use a single-origin optimizer allowlist while records still reference another host.
 
 ### MCP OAuth and optional access
 
@@ -320,7 +368,7 @@ Bootstrap credentials (`ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD`) a
 ## Production configuration checklist
 
 - [ ] Use a dedicated production secret store and a protected host Compose interpolation file outside Git. Confirm owner-only file permissions.
-- [ ] Set distinct production database roles, database name and strong password. Verify `DATABASE_URL` points to private `postgres:5432` and never publish the PostgreSQL port.
+- [ ] Set distinct production database roles, database name and strong passwords. Keep the PostgreSQL initialization superuser for migration and maintenance only, grant the API runtime role only required data access, verify `DATABASE_URL` points to private `postgres:5432`, and never publish the PostgreSQL port.
 - [ ] Set exact public origins and hostnames for Storefront, Admin and API. Use HTTPS and matching `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_API_ORIGIN`, `ADMIN_PUBLIC_ORIGIN`, `ADMIN_AUTH_ORIGIN` and `AURAY_STOREFRONT_ORIGIN` values.
 - [ ] Configure and verify Cloudflare DNS/proxy, current trusted proxy CIDRs, origin certificate/key paths, Caddy routing and host firewall. Verify the Admin private ingress subnet and peer address.
 - [ ] Generate independent Admin BFF, Admin client-identity HMAC, Admin TOTP encryption, Admin trusted-proxy, checkout IP proof and any enabled feature keys. Confirm the BFF key ID/key match the API keyring and synchronize keys across their intended services without printing values.
