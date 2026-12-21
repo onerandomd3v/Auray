@@ -604,12 +604,12 @@ export const refundAttempts = pgTable(
     check("refund_attempts_fee_amount_format", sql`${table.providerFeeAmount} is null or ${table.providerFeeAmount} ~ '^[0-9]+(\\.[0-9]+)?$'`),
     check("refund_attempts_dispatch_fee_bearer_check", sql`${table.dispatchFeeBearer} is null or ${table.dispatchFeeBearer} in ('org','customer')`),
     check("refund_attempts_fee_policy_version_check", sql`${table.feePolicyVersion} in (1,2)`),
-    check("refund_attempts_v2_success_fee_evidence_check", sql`${table.feePolicyVersion} = 1 or ${table.status} <> 'succeeded' or (
+    check("refund_attempts_v2_success_fee_evidence_check", sql`${table.feePolicyVersion} = 1 or ${table.status} <> 'succeeded' or ((
       ${table.dispatchFeeBearer} = 'org' and ${table.providerCurrency} = 'NGN' and ${table.requestedAmount} is not null
       and ${table.refundedAmount} is not null and ${table.providerAmount} is not null and ${table.providerFeeAmount} is not null
       and ${table.providerFeeBearer} = 'org' and ${table.providerFeeAmount}::numeric = 0
       and ${table.providerAmount}::numeric = ${table.requestedAmount}::numeric and ${table.refundedAmount}::numeric = ${table.requestedAmount}::numeric
-    )`),
+    ) is true)`),
     uniqueIndex("refund_attempts_provider_reference_uq").on(table.provider, table.providerReference).where(sql`${table.providerReference} is not null`),
     uniqueIndex("refund_attempts_provider_refund_id_uq").on(table.provider, table.providerRefundId).where(sql`${table.providerRefundId} is not null`),
     uniqueIndex("refund_attempts_one_attempt_per_request_uq").on(table.refundRequestId),

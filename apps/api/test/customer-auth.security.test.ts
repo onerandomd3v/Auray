@@ -123,6 +123,9 @@ test("customer refund projection exposes only confirmed card amounts and keeps p
     status: "partially_refunded", amountConfirmedKobo: "2500", estimatedArrival: "5–7 working days", request: null,
   });
   assert.deepEqual(customerRefundProjection(true, "10000", "2500", "pending", "5000").request, { status: "pending", amountRequestedKobo: "5000" });
+  assert.deepEqual(customerRefundProjection(true, "10000", "10000", "ambiguous", "1000"), {
+    status: "confirming", amountConfirmedKobo: "10000", estimatedArrival: "5–7 working days", request: { status: "confirming", amountRequestedKobo: null },
+  });
   assert.deepEqual(customerRefundProjection(true, "10000", "10000", "ambiguous", "1000").request, { status: "confirming", amountRequestedKobo: null });
   assert.equal(customerRefundProjection(true, "10000", "10001", null, null).status, "confirming");
   assert.equal(customerRefundProjection(true, "bad", "20", null, null).amountConfirmedKobo, "0");

@@ -36,7 +36,7 @@ export function customerRefundProjection(isNgNCard: boolean, capturedKobo: strin
   const request = requestStatus === "requested" || requestStatus === "pending" ? { status: "pending" as const, amountRequestedKobo: requestAmount }
     : requestStatus === "ambiguous" ? { status: "confirming" as const, amountRequestedKobo: requestAmount }
       : requestStatus === "failed" || requestStatus === "cancelled" ? { status: "not_completed" as const, amountRequestedKobo: null } : null;
-  if (request?.status === "confirming") return { status: confirmed > 0n ? "partially_refunded" : "confirming", amountConfirmedKobo, estimatedArrival, request: { ...request, amountRequestedKobo: confirmed >= captured && captured > 0n ? null : request.amountRequestedKobo } };
+  if (request?.status === "confirming") return { status: confirmed >= captured && captured > 0n ? "confirming" : confirmed > 0n ? "partially_refunded" : "confirming", amountConfirmedKobo, estimatedArrival, request: { ...request, amountRequestedKobo: confirmed >= captured && captured > 0n ? null : request.amountRequestedKobo } };
   if (request?.status === "pending") return { status: confirmed >= captured && captured > 0n ? "confirming" : confirmed > 0n ? "partially_refunded" : "pending", amountConfirmedKobo, estimatedArrival, request: { ...request, amountRequestedKobo: confirmed >= captured && captured > 0n ? null : request.amountRequestedKobo } };
   if (requestStatus === "succeeded" && confirmed === 0n) return { status: "confirming", amountConfirmedKobo, estimatedArrival: null, request: null };
   const status = confirmed === 0n ? (request?.status === "not_completed" ? "not_completed" : "not_refunded")

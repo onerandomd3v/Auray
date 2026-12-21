@@ -183,6 +183,8 @@ async function rewindMcpWriteRevisionMigration(client: PoolClient, hash: string)
 }
 
 async function rewindCustomerAuthMigration(client: PoolClient, hashes: string[]): Promise<void> {
+  await client.query("drop trigger if exists refund_attempts_v2_final_fee_evidence_check on refund_attempts");
+  await client.query("drop function if exists refund_attempts_v2_final_fee_evidence_guard()");
   await client.query("alter table if exists refund_attempts drop constraint if exists refund_attempts_v2_success_fee_evidence_check");
   await client.query("alter table if exists refund_attempts drop constraint if exists refund_attempts_fee_policy_version_check");
   await client.query("alter table if exists refund_attempts drop column if exists fee_policy_version");
@@ -6465,6 +6467,44 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             [createdAttemptId],
           ), (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "23514",
           "database policy prevents a rolled-back older API from confirming a v2 intent with a nonzero fee");
+          await assert.rejects(() => pool.query(
+            `update refund_attempts set status='succeeded',dispatch_fee_bearer='org',provider_currency=null,provider_amount='100.00',refunded_amount='100.00',provider_fee_amount='0.00',provider_fee_bearer='org' where id=$1`,
+            [createdAttemptId],
+          ), (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "23514",
+          "the success-evidence check rejects NULL currency rather than accepting PostgreSQL's unknown result");
+
+          await pool.query(
+            `update refund_attempts set dispatch_fee_bearer='org',provider_currency='NGN',provider_amount='100.00',refunded_amount='0.00',provider_fee_amount='0.00',provider_fee_bearer='org' where id=$1`,
+            [createdAttemptId],
+          );
+          const olderWriter = await pool.connect();
+          try {
+            await olderWriter.query("begin");
+            await olderWriter.query(
+              `update refund_attempts set status='succeeded',provider_currency=coalesce($2,provider_currency),
+                 provider_amount=coalesce($3,provider_amount),refunded_amount=coalesce($4,refunded_amount),
+                 provider_fee_amount=coalesce($5,provider_fee_amount),provider_fee_bearer=coalesce($6,provider_fee_bearer)
+               where id=$1`,
+              [createdAttemptId, "NGN", "100.00", "100.00", null, null],
+            );
+            await olderWriter.query("update refund_requests set status='succeeded' where id=$1", [createdRequestId]);
+            await olderWriter.query(
+              `insert into refund_events(refund_request_id,refund_attempt_id,event_type,status,details)
+               values($1,$2,'provider.refund_succeeded','succeeded',$3::jsonb)`,
+              [createdRequestId, createdAttemptId, JSON.stringify({ currency: "NGN", feeAmount: null, feeBearer: null })],
+            );
+            await assert.rejects(() => olderWriter.query("commit"),
+              (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error as { code?: unknown }).code === "23514",
+              "the deferred database guard rejects an older writer whose final inquiry omitted fee evidence despite a zero-fee acknowledgment");
+          } finally {
+            await olderWriter.query("rollback").catch(() => undefined);
+            olderWriter.release();
+          }
+          const rollbackSafeState = (await pool.query<{ requestStatus: string; attemptStatus: string; feeAmount: string | null }>(
+            `select rr.status as "requestStatus",ra.status as "attemptStatus",ra.provider_fee_amount as "feeAmount"
+             from refund_requests rr join refund_attempts ra on ra.refund_request_id=rr.id where ra.id=$1`, [createdAttemptId])).rows[0]!;
+          assert.deepEqual(rollbackSafeState, { requestStatus: "pending", attemptStatus: "pending", feeAmount: "0.00" },
+            "the failed older-writer transaction leaves the acknowledged intent pending");
           await pool.query(
             `with event_time as (select clock_timestamp() as at)
              insert into refund_events (refund_request_id,refund_attempt_id,event_type,status,details,recorded_at)
