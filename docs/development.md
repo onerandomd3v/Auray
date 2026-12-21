@@ -4,6 +4,8 @@
 
 Use Node.js 24, pnpm 10.20.0 and PostgreSQL 18. API-only local configuration belongs in the ignored `apps/api/.env.local`; process environment values take precedence. The API loads this file only outside production, tests and CI. Storefront and Admin configuration belongs in their own ignored local environment files. Never commit local credentials or real customer data.
 
+For the full variable reference, environment loading behavior, secret generation and production/staging checklist, see the [environment configuration guide](env-guide.md).
+
 ## Local PostgreSQL setup
 
 For the dedicated Docker development database, set a unique random `AURAY_LOCAL_DB_PASSWORD`, `DATABASE_URL`, and `AURAY_TEST_DATABASE_URL` in `apps/api/.env.local`. Start PostgreSQL and create the isolated integration-test database once:
@@ -27,7 +29,7 @@ The Admin Business Overview requires compatible API and Admin builds with the au
 
 Customer analytics remain unavailable unless the API environment sets `CUSTOMERS_READS_ENABLED` to the exact string `true`. Keep the gate disabled until customer associations have been reconciled. The inventory warning threshold defaults to 5 and is editable in Admin Settings.
 
-For a new development database, verify `DATABASE_URL` targets `auray_dev`, then apply schema migrations and manually activate the pinned initial policy before testing checkout:
+For a new development database, verify `DATABASE_URL` targets `auray_dev` and that `DATABASE_MIGRATION_URL` (when set) reaches that same database, even if it uses a different role or password. Only then apply schema migrations and manually activate the pinned initial policy before testing checkout:
 
 ```powershell
 pnpm --filter @auray/api db:migrate
@@ -45,7 +47,7 @@ pnpm --filter @auray/api db:migrate
 
 Customer backfill is a separately authorized, one-shot operator procedure required during the applicable customer migration rollout; it is never run automatically by API startup or a migration, or during unrelated deployment operations. Rehearse it on isolated synthetic PostgreSQL data with `pnpm --filter @auray/api customers:backfill --dry-run --limit=25`; see [customer management rollout](customer-management.md). Customer list/detail reads remain disabled unless `CUSTOMERS_READS_ENABLED=true` is set after reconciliation.
 
-`db:migrate` applies checked-in forward migrations to `DATABASE_MIGRATION_URL` when set, otherwise to `DATABASE_URL`; it does not create the PostgreSQL server or database. Use the direct PostgreSQL endpoint for providers whose pooler does not support migration operations. Before a production migration, take and verify a backup. Recovery uses a separate restore database and the deployment procedure in [operations](operations.md) and [`infra/backup/README.md`](../infra/backup/README.md); do not use destructive reverse SQL against live commerce records.
+`db:migrate` applies checked-in forward migrations to `DATABASE_MIGRATION_URL` when set, otherwise to `DATABASE_URL`; it does not create the PostgreSQL server or database. Use the direct PostgreSQL endpoint for providers whose pooler does not support migration operations. Before every migration, compare the runtime and migration connection targets and confirm the same intended database. Different credentials are acceptable only when the database and provider project/branch are the same. For production, take and verify a backup before proceeding. Recovery uses a separate restore database and the deployment procedure in [operations](operations.md) and [`infra/backup/README.md`](../infra/backup/README.md); do not use destructive reverse SQL against live commerce records.
 
 ## Owner and Admin setup
 
@@ -100,6 +102,7 @@ Use `pnpm --filter @auray/<app> <command>` for focused checks. Admin browser QA 
 ## Engineering workflow
 
 Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use short-lived task branches; `main` is the only permanent branch.
+
 # MCP foundation
 
 MCP is disabled by default for local development (`MCP_ENABLED=false`). External writes also default off (`MCP_EXTERNAL_WRITES_ENABLED=false`) and the capability allowlist is empty (`MCP_WRITE_CAPABILITIES=`). Its optional environment variables are listed in `apps/api/.env.example`. To exercise the OAuth transport locally, use isolated test keys and exact loopback HTTPS origins supported by the development proxy; never copy deployed signing or cookie keys into a developer environment. When explicitly configured, the server can register scoped business reads and the supported write tools, with owner approval for sensitive actions. Refund initiation remains blocked. See [MCP architecture](mcp-architecture.md) and [MCP security](mcp-security.md) for the gates and capability limits.

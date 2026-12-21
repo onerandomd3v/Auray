@@ -4,6 +4,8 @@
 
 ## Configuration
 
+See the [environment configuration guide](env-guide.md) for the complete variable reference and provider account setup checklist.
+
 Provider settings are read by the API process. Local API startup remains possible without provider credentials, but an operation that needs an unconfigured provider fails with a sanitized configuration error. Bachs defaults to sandbox; production requires explicit `BACHS_ENVIRONMENT=production`.
 
 - **Bachs:** `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, `BACHS_ENVIRONMENT` (`sandbox` or `production`).
