@@ -4,6 +4,8 @@
 
 Use Node.js 24, pnpm 10.20.0 and PostgreSQL 18. API-only local configuration belongs in the ignored `apps/api/.env.local`; process environment values take precedence. The API loads this file only outside production, tests and CI. Storefront and Admin configuration belongs in their own ignored local environment files. Never commit local credentials or real customer data.
 
+For the full variable reference, environment loading behavior, secret generation and production/staging checklist, see the [environment configuration guide](env-guide.md).
+
 ## Local PostgreSQL setup
 
 For the dedicated Docker development database, set a unique random `AURAY_LOCAL_DB_PASSWORD`, `DATABASE_URL`, and `AURAY_TEST_DATABASE_URL` in `apps/api/.env.local`. Start PostgreSQL and create the isolated integration-test database once:

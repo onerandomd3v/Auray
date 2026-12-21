@@ -1,5 +1,7 @@
 # Deployment and recovery standard
 
+Use the [environment configuration guide](env-guide.md) for the current environment-variable reference and Compose pass-through audit. This document remains the source for deployment, backup and recovery procedures.
+
 For owner-reviewed transition of products already assigned directly to primary categories, follow [Category hierarchy rollout](category-hierarchy-rollout.md). Deployment does not automatically reassign category data.
 
 ## Target topology
