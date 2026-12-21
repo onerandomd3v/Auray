@@ -6513,6 +6513,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            await refunds.receiveWebhook(refundWebhook, "signed-test-value", undefined);
           assert.equal((await refunds.get(createdRequestId) as { status: string }).status, "succeeded",
             "a historical organization-borne intent preserves its original full-recipient confirmation terms even with a nonzero fee");
+          await pool.query("update refund_attempts set provider_currency=null where id=$1", [createdAttemptId]);
+          assert.equal((await pool.query(`select fact."refundedAmountKobo" from (${financialFactsSql}) fact where fact."refundRequestId"=$1`, [createdRequestId])).rows[0]?.refundedAmountKobo,
+            "10000", "legacy NGN refund facts remain visible when the provider omitted currency but the persisted request and signed success event establish NGN");
           assert.equal((await pool.query("select processing_status from provider_webhook_events where provider_event_id='evt_refund_test'")).rows[0]!.processing_status, "processed",
             "redelivery runs the refund inquiry through to a terminal outcome");
 
