@@ -1,6 +1,6 @@
 # Customer records and owner API
 
-Auray's customer records are internal operational groupings for guest orders. They do not prove a guest's identity and do not authorize public history, sessions, or authentication. Guest receipts remain scoped to one order and its private bearer token. The proposed, unimplemented customer identity and portal contracts are separate; see [customer order portal](customer-order-portal.md).
+Auray's customer records are internal operational groupings for guest orders. They do not prove a guest's identity and do not authorize public history, sessions, or authentication. Guest receipts remain scoped to one order and its private bearer token. The implemented passwordless portal uses separate verified mailbox identities and explicit order grants; it does not derive access from these internal profiles. See the [customer order portal contract](customer-order-portal.md).
 
 ## Matching and persistence
 
