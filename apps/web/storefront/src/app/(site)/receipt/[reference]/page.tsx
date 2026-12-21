@@ -20,7 +20,7 @@ export default async function ReceiptPage({ params }: Params) {
     .catch(() => null);
   return (
     <div className="mx-auto max-w-4xl px-5 pb-32 pt-14 sm:px-8 sm:pt-20 print:max-w-none print:p-0">
-      <ReceiptView reference={reference} store={store ? { storeName: store.storeName, supportEmail: store.supportEmail } : null} customerPortalEnabled={customerPortalEnabled} />
+      <ReceiptView reference={reference} store={store ? { storeName: store.storeName, supportEmail: store.supportEmail, whatsapp: store.whatsapp } : null} customerPortalEnabled={customerPortalEnabled} />
     </div>
   );
 }

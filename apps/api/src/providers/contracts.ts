@@ -48,7 +48,7 @@ export interface BachsPaymentRecord {
   merchantBearsCost?: boolean;
   feePaidBy?: string | null;
 }
-export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
+export interface RefundInput { chargeId: string; amountKobo?: bigint; currency: "NGN"; feeBearer: "org" | "customer"; idempotencyKey: string; reference: string; reason?: string; method?: string; }
 export interface BachsMerchantIdentity { id: string; }
 export interface RefundResult {
   providerRefundId: string;

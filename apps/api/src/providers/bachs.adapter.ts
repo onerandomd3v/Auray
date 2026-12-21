@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { ProviderError, type BachsCheckoutRecord, type BachsMerchantIdentity, type BachsPaymentRecord, type NormalizedPaymentEvent, type NormalizedRefundEvent, type PaymentCheckout, type PaymentCheckoutInput, type PaymentGateway, type RefundInput, type RefundResult } from "./contracts.js";
 
-export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; refundFeeBearer?: "org" | "customer"; }
+export interface BachsConfig { apiKey?: string; webhookSecret?: string; environment?: "sandbox" | "production"; timeoutMs?: number; }
 type JsonRecord = Record<string, unknown>;
 
 export function koboToNgnDecimal(amountKobo: bigint): string {
@@ -108,8 +108,8 @@ export class BachsPaymentGateway implements PaymentGateway {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.reference) || (input.reason !== undefined && input.reason.length > 500)) throw new ProviderError("Bachs", "validation", false);
     if (input.amountKobo !== undefined) koboToNgnDecimal(input.amountKobo);
     const body: JsonRecord = { charge_id: requireIdentifier(input.chargeId), reference: input.reference, idempotency_key: input.idempotencyKey };
-    if (!this.config.refundFeeBearer) throw new ProviderError("Bachs", "configuration", false);
-    body.fee_bearer = this.config.refundFeeBearer;
+    if (input.feeBearer !== "org" && input.feeBearer !== "customer") throw new ProviderError("Bachs", "validation", false);
+    body.fee_bearer = input.feeBearer;
     if (input.amountKobo !== undefined) body.amount = koboToNgnDecimal(input.amountKobo);
     if (input.reason) body.reason = input.reason;
     const result = await this.call("/v1/refunds", { method: "POST", headers: { "Idempotency-Key": input.idempotencyKey }, body: JSON.stringify(body) });

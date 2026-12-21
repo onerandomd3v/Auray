@@ -23,6 +23,7 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 - Variant-level inventory reservations must be transactional and concurrency-safe. Provider expiry/late payment reconciliation is required before release.
 - Verify signed Bachs webhook payloads and enforce idempotency, amount/currency matching and audit history.
 - Email is required during guest checkout; no mandatory OTP. SendByte emails use an outbox and retries; email failures never reverse checkout/payment.
+- New owner-authorized NGN card refund intents carry organization-borne fee terms in the NestJS domain boundary. Confirmed success must match the approved recipient amount and authoritative zero-refund-fee evidence. Preserve and reconcile historical intents using their persisted original terms. Customer and MCP refund initiation remain prohibited.
 - Admin uses host-only HttpOnly Secure cookies and server-side authorization. Guest order access requires unguessable private read-only tokens.
 - Protect sensitive endpoints from CSRF, abuse and data leaks; do not log secrets, tokens or personal data.
 

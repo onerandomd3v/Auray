@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ArgumentsHost } from "@nestjs/common";
 import { ApiExceptionFilter } from "../src/http/api-exception.filter.js";
 import { createOtpMac, decryptDeliveryMaterial, encryptDeliveryMaterial, parseCustomerBffKeyring, parseCustomerKeyring } from "../src/customer-auth/customer-auth-crypto.js";
-import { canonicalCustomerEmail, customerDeliveryEstimate, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
+import { canonicalCustomerEmail, customerDeliveryEstimate, customerRefundProjection, CUSTOMER_CHALLENGE_ID_PATTERN, CustomerAuthRateLimitError, CustomerAuthService, CustomerAuthSessionError, readCustomerOrderCursor, signCustomerOrderCursor } from "../src/customer-auth/customer-auth.service.js";
 import { validateEnvironment } from "../src/runtime-config.js";
 import { createApiApplication } from "../src/main.js";
 import { AppModule } from "../src/app.module.js";
@@ -107,6 +107,23 @@ test("customer auth is default-off and disabled API requests fail before databas
     typeof error === "object" && error !== null && "getStatus" in error && (error as { getStatus(): number }).getStatus() === 503);
   assert.deepEqual(await service.cleanupExpiredMetadata(), { ciphertextsErased: 0, deliveryEventsDeleted: 0, outboxRowsDeleted: 0, challengesDeleted: 0, sessionsDeleted: 0, identitiesDeleted: 0, rateBucketsDeleted: 0, retentionLagSeconds: 0 });
   assert.throws(() => validateEnvironment({ CUSTOMER_AUTH_ENABLED: "enabled" }), /CUSTOMER_AUTH_ENABLED/);
+});
+
+test("customer refund projection exposes only confirmed card amounts and keeps pending, ambiguous, failed and manual cases distinct", () => {
+  assert.equal(customerRefundProjection(true, "10000", "0", null).status, "not_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "pending").status, "pending");
+  assert.equal(customerRefundProjection(true, "10000", "2500", "pending").status, "partially_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "ambiguous").status, "confirming");
+  assert.equal(customerRefundProjection(true, "10000", "0", "failed").status, "not_completed");
+  assert.equal(customerRefundProjection(true, "10000", "2500", "succeeded").status, "partially_refunded");
+  assert.equal(customerRefundProjection(true, "10000", "10000", "succeeded").status, "refunded");
+  assert.equal(customerRefundProjection(true, "10000", "0", "succeeded").status, "confirming");
+  assert.equal(customerRefundProjection(false, "10000", "10000", "succeeded").status, "manual_support");
+  assert.deepEqual(customerRefundProjection(true, "10000", "2500", "succeeded"), {
+    status: "partially_refunded", amountConfirmedKobo: "2500", estimatedArrival: "5–7 working days", request: null,
+  });
+  assert.equal(customerRefundProjection(true, "10000", "10001", "succeeded").status, "confirming");
+  assert.equal(customerRefundProjection(true, "bad", "20", null).amountConfirmedKobo, "0");
 });
 
 test("enabled customer auth requires distinct bounded secrets, a sender and a capped provider quota", () => {

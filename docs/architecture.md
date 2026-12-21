@@ -37,7 +37,7 @@ Checkout uses the shared phone-number package to validate region-specific nation
 
 The API is a modular monolith organized around catalogue, inventory, commerce, policy, admin authentication, business settings, notifications, database and provider modules. External SDK details stay behind narrow interfaces:
 
-- **Bachs** handles product-payment checkout, signed webhook intake, provider inquiry/reconciliation and owner-authorized refunds. A browser return or webhook alone does not prove payment.
+- **Bachs** handles product-payment checkout, signed webhook intake, provider inquiry/reconciliation and owner-authorized eligible NGN card refunds. New card refund intents carry organization-borne fee terms and only exact, authoritative zero-additional-fee provider evidence confirms success. A browser return or webhook alone does not prove payment or refund.
 - **SendByte** delivers transactional email from a PostgreSQL outbox using stable idempotency identities, retries and signed delivery webhooks. Dispatch is a scheduled one-shot process, not an API background worker.
 - **Cloudflare R2** stores product media through the object-storage adapter; browser clients never receive storage credentials.
 

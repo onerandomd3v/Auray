@@ -19,7 +19,7 @@ type State = { kind: "loading" } | { kind: "loaded"; load: GuestOrderLoad };
  * Private order and receipt view. A supplied link fragment is read once and removed straight away; the
  * checkout flow authorizes the receipt proxy with a scoped HttpOnly cookie instead of returning the token.
  */
-export function ReceiptView({ reference, store, customerPortalEnabled = false }: { reference: string; store: Pick<StoreInfo, "storeName" | "supportEmail"> | null; customerPortalEnabled?: boolean }) {
+export function ReceiptView({ reference, store, customerPortalEnabled = false }: { reference: string; store: Pick<StoreInfo, "storeName" | "supportEmail" | "whatsapp"> | null; customerPortalEnabled?: boolean }) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [refreshing, setRefreshing] = useState(false);
   const [claimFlow, setClaimFlow] = useState(false);
@@ -116,7 +116,7 @@ export function ReceiptView({ reference, store, customerPortalEnabled = false }:
   }
 
   const support = (
-    <ButtonLink href="/support" variant="secondary">
+    <ButtonLink href={`/support?order=${encodeURIComponent(reference)}`} variant="secondary">
       Contact us
     </ButtonLink>
   );

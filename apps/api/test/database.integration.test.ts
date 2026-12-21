@@ -6213,14 +6213,11 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
       await t.test("payment initiation reserves once and inquiry consumes only the exactly verified charge", async (t) => {
         const priorApiKey = process.env.BACHS_API_KEY;
-        const priorRefundFeeBearer = process.env.BACHS_REFUND_FEE_BEARER;
         const priorOrigin = process.env.AURAY_STOREFRONT_ORIGIN;
         process.env.BACHS_API_KEY = "sandbox-integration-test-key";
-        process.env.BACHS_REFUND_FEE_BEARER = "org";
         process.env.AURAY_STOREFRONT_ORIGIN = "https://storefront.example.invalid";
         t.after(() => {
           if (priorApiKey === undefined) delete process.env.BACHS_API_KEY; else process.env.BACHS_API_KEY = priorApiKey;
-          if (priorRefundFeeBearer === undefined) delete process.env.BACHS_REFUND_FEE_BEARER; else process.env.BACHS_REFUND_FEE_BEARER = priorRefundFeeBearer;
           if (priorOrigin === undefined) delete process.env.AURAY_STOREFRONT_ORIGIN; else process.env.AURAY_STOREFRONT_ORIGIN = priorOrigin;
         });
         const payableFixture = await makeFixture(`payment-${randomUUID().slice(0, 8)}`, [5]);
@@ -6384,7 +6381,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
             },
             getRefundStatus: async (providerRefundId: string) => { lastRefundStatusId = providerRefundId; refundStatusLookups += 1; if (refundStatusGate) { refundStatusStarted?.(); await refundStatusGate; } if (failRefundStatusOnce) { failRefundStatusOnce = false; throw new ProviderError("Bachs", "retryable", true); } return ({ providerRefundId: "rf_payment_integration", status: refundState,
               chargeId: "ch_payment_integration", reference: acceptedIdentity?.reference,
-              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", feeBearer: "org" }); },
+              requestedAmount: "100.00", refundedAmount: refundState === "succeeded" ? "100.00" : "0.00", amount: "100.00", currency: "NGN", feeAmount: "0.00", feeBearer: "org" }); },
             getRefundByCharge: async () => null,
             normalizeRefundEvent: (payload: unknown) => {
               const root = payload as { id?: string; type?: string };
@@ -6429,8 +6426,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            );
            assert.equal(Number(persistedPreflight.rows[0]!.count), 1, "retryable preflight evidence preserves an undispatched request");
            const originalBachsKey = process.env.BACHS_API_KEY;
-           const originalFeeBearer = process.env.BACHS_REFUND_FEE_BEARER;
-           t.after(() => { process.env.BACHS_API_KEY = originalBachsKey; process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer; });
            process.env.BACHS_API_KEY = "rotated-sandbox-key-for-undispatched-test";
            const retiredPreflight = await refunds.create(input);
            assert.equal((retiredPreflight as { status: string }).status, "cancelled",
@@ -6512,24 +6507,21 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
            refundState = "pending";
            const activeRequestId = String((await pool.query("select id from refund_requests where idempotency_key=$1", [activeInput.idempotencyKey])).rows[0]!.id);
            process.env.BACHS_API_KEY = originalBachsKey;
-           process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer;
            await pool.query("update refund_attempts set provider_refund_id=null where refund_request_id=$1", [activeRequestId]);
            await refunds.reconcile(activeRequestId, 1);
            assert.equal(providerRefundCalls, 2, "a dispatch marker followed by a confirmed by-charge miss recovers with Bachs's same idempotency key");
            assert.equal((await pool.query("select provider_refund_id from refund_attempts where refund_request_id=$1", [activeRequestId])).rows[0]!.provider_refund_id,
              "rf_payment_integration", "the recovered provider acknowledgment is persisted after identity validation");
            process.env.BACHS_API_KEY = "rotated-sandbox-key-for-test";
-           process.env.BACHS_REFUND_FEE_BEARER = "customer";
            await pool.query("update refund_requests set status='pending' where id=$1", [activeRequestId]);
            await pool.query("update refund_attempts set status='pending',provider_refund_id=null,reconcile_lease_token=null,reconcile_lease_until=null where refund_request_id=$1", [activeRequestId]);
            const callsBeforeRotatedWriteRecovery = providerRefundCalls;
            await refunds.reconcile(activeRequestId, 1);
            assert.equal(providerRefundCalls, callsBeforeRotatedWriteRecovery,
-             "a confirmed by-charge miss after API key or fee-policy rotation remains read-only");
+             "a confirmed by-charge miss after API key rotation remains read-only");
            assert.equal((await refunds.get(activeRequestId) as { status: string }).status, "ambiguous",
              "a replacement write scope cannot replay the original refund POST");
            process.env.BACHS_API_KEY = originalBachsKey;
-           process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer;
            await pool.query("update refund_requests set status='pending' where id=$1", [activeRequestId]);
            await pool.query("update refund_attempts set status='pending',provider_refund_id=null,reconcile_lease_token=null,reconcile_lease_until=null where refund_request_id=$1", [activeRequestId]);
            lastRefundStatusId = undefined;
@@ -6628,11 +6620,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
           await pool.query("update refund_requests set provider_merchant_id=null where idempotency_key=$1", [activeInput.idempotencyKey]);
           process.env.BACHS_API_KEY = "rotated-sandbox-key-for-test";
-          process.env.BACHS_REFUND_FEE_BEARER = "customer";
           refundState = "succeeded";
           const completedRefund = await refunds.create(activeInput);
           process.env.BACHS_API_KEY = originalBachsKey;
-          process.env.BACHS_REFUND_FEE_BEARER = originalFeeBearer;
           assert.equal((completedRefund as { status: string }).status, "succeeded");
           const priorCustomerReads = process.env.CUSTOMERS_READS_ENABLED;
           process.env.CUSTOMERS_READS_ENABLED = "true";
@@ -6669,7 +6659,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await pool.query("update refund_attempts set status='pending',provider_refund_id='rf_payment_integration',reconcile_lease_token=null,reconcile_lease_until=null where refund_request_id=$1", [activeRequestId]);
           const adapterCalls: string[] = [];
           let adapterRefundInquiry = 0;
-          const bachsGateway = new BachsPaymentGateway({ apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org" }, async (input) => {
+          const bachsGateway = new BachsPaymentGateway({ apiKey: "sandbox-test-key", environment: "sandbox" }, async (input) => {
             const url = String(input);
             adapterCalls.push(new URL(url).pathname);
             if (url.endsWith("/v1/accounts/me")) return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });
@@ -6770,7 +6760,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           await pool.query("update refund_attempts set status='failed' where refund_request_id=$1", [(malformedAmountsResult as { id: string }).id]);
 
           const insufficientBalanceRequest = new RefundService(pool, new BachsPaymentGateway({
-            apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
+            apiKey: "sandbox-test-key", environment: "sandbox",
           }, async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });
@@ -6804,7 +6794,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           let acceptedRetryReference: string | undefined;
           let activeProviderRefundId: string | undefined;
           const retryAfterInsufficientBalance = new RefundService(pool, new BachsPaymentGateway({
-            apiKey: "sandbox-test-key", environment: "sandbox", refundFeeBearer: "org",
+            apiKey: "sandbox-test-key", environment: "sandbox",
           }, async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/accounts/me") return new Response(JSON.stringify({ account: { id: "acct_sandbox_test" } }), { status: 200 });

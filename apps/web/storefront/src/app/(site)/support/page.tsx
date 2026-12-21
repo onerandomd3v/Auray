@@ -6,14 +6,24 @@ import { api } from "../../../lib/api";
 export const metadata: Metadata = { title: "Support" };
 
 /** Support channels come only from owner-managed store information. */
-export default async function SupportPage() {
+export default async function SupportPage({ searchParams }: { searchParams: Promise<{ order?: string | string[] }> }) {
+  const orderValue = (await searchParams).order;
+  const orderReference = typeof orderValue === "string" && /^[A-Za-z0-9-]{1,40}$/.test(orderValue) ? orderValue : null;
   const store = await api()
     .getStoreInfo()
     .catch(() => null);
+  let whatsappHref: string | null = null;
+  if (store?.whatsapp) {
+    try {
+      const configured = new URL(store.whatsapp);
+      const phone = configured.searchParams.get("phone") ?? (configured.hostname === "wa.me" ? configured.pathname.slice(1) : "");
+      if (/^[1-9]\d{7,14}$/.test(phone)) whatsappHref = `https://wa.me/${phone}${orderReference ? `?text=${encodeURIComponent(`Hello, I need help with Auray order ${orderReference}.`)}` : ""}`;
+    } catch { /* Invalid optional support settings are omitted. */ }
+  }
   const channels = [
-    store?.supportEmail ? { label: "Email", value: store.supportEmail, href: `mailto:${store.supportEmail}` } : null,
+    store?.supportEmail ? { label: "Email", value: store.supportEmail, href: `mailto:${store.supportEmail}${orderReference ? `?subject=${encodeURIComponent(`Help with Auray order ${orderReference}`)}` : ""}` } : null,
     store?.supportPhone ? { label: "Phone", value: store.supportPhone, href: `tel:${store.supportPhone.replace(/\s/g, "")}` } : null,
-    store?.whatsapp ? { label: "WhatsApp", value: store.whatsapp, href: `https://wa.me/${store.whatsapp.replace(/\D/g, "")}` } : null,
+    store?.whatsapp && whatsappHref ? { label: "WhatsApp", value: store.whatsapp, href: whatsappHref } : null,
   ].filter((c): c is { label: string; value: string; href: string } => c !== null);
 
   return (
@@ -21,7 +31,7 @@ export default async function SupportPage() {
       <PageHeader
         eyebrow="Help"
         title="Support"
-        description="Questions about an order, delivery, returns or exchanges? Contact us and we'll help."
+        description={orderReference ? `Questions about order ${orderReference}, delivery, returns or exchanges? Contact us and we'll help.` : "Questions about an order, delivery, returns or exchanges? Contact us and we'll help."}
       />
       <div className="grid gap-12 lg:grid-cols-2">
         <section aria-labelledby="contact-title" className="flex flex-col gap-4">
