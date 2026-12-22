@@ -2,11 +2,11 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import * as schema from "../src/database/schema.js";
-import { InventoryReservationService } from "../src/inventory/inventory-reservation.service.js";
-import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
-import { PaymentService } from "../src/commerce/payment.service.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import * as schema from "../../src/database/schema.js";
+import { InventoryReservationService } from "../../src/inventory/inventory-reservation.service.js";
+import { BachsPaymentGateway } from "../../src/providers/bachs.adapter.js";
+import { PaymentService } from "../../src/commerce/payment.service.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

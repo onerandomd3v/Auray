@@ -3,9 +3,9 @@ import { lstat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
-import { ProviderError } from "../src/providers/contracts.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { BachsPaymentGateway } from "../../src/providers/bachs.adapter.js";
+import { ProviderError } from "../../src/providers/contracts.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

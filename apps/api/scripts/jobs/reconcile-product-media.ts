@@ -2,10 +2,10 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import * as schema from "../src/database/schema.js";
-import { ProductMediaService } from "../src/catalogue/product-media.service.js";
-import { R2ObjectStorage } from "../src/providers/r2.adapter.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import * as schema from "../../src/database/schema.js";
+import { ProductMediaService } from "../../src/catalogue/product-media.service.js";
+import { R2ObjectStorage } from "../../src/providers/r2.adapter.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

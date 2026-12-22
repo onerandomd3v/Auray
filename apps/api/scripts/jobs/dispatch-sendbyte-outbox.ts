@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
-import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
-import { NotificationsService } from "../src/notifications/notifications.service.js";
-import { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
-import { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { SendByteEmailSender } from "../../src/providers/sendbyte.adapter.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
+import { NotificationsService } from "../../src/notifications/notifications.service.js";
+import { AdminAuthService } from "../../src/admin-auth/admin-auth.service.js";
+import { CustomerAuthService } from "../../src/customer-auth/customer-auth.service.js";
 
 loadApiLocalEnv();
 

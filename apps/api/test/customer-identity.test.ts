@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lockAndMatchCustomer, lockCustomerIdentityContacts, normalizeCustomerIdentity, type CustomerQuery } from "../src/customers/customer-identity.js";
-import { parseArguments } from "../scripts/backfill-customers.js";
+import { parseArguments } from "../scripts/maintenance/backfill-customers.js";
 
 test("customer normalizer applies NFKC, Unicode whitespace and full case folding without email alias stripping", () => {
   const identity = normalizeCustomerIdentity({ name: "  Ｓtraße   KELVIN K ", email: " Shop+tag@Example.COM ", phone: "+234 803 123 4567" });

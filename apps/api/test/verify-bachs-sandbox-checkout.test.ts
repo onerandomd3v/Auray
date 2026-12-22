@@ -3,7 +3,7 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { saveCheckoutUrl } from "../scripts/verify-bachs-sandbox-checkout.js";
+import { saveCheckoutUrl } from "../scripts/development/verify-bachs-sandbox-checkout.js";
 
 test("checkout URL output requires trusted parents and creates a private file exclusively", {
   skip: process.geteuid === undefined,

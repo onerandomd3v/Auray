@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { minuteJobs, runChildProcess, runMinuteLoop, runMinuteWorker, type ScheduledJob } from "../scripts/run-minute-jobs.js";
+import { minuteJobs, runChildProcess, runMinuteLoop, runMinuteWorker, type ScheduledJob } from "../scripts/workers/run-minute-jobs.js";
 
 test("minute worker runs the existing bounded jobs without recovery flags", () => {
   assert.deepEqual(minuteJobs, [
-    { name: "SendByte outbox dispatch", script: "./dispatch-sendbyte-outbox.js", args: ["--limit=50"] },
-    { name: "Customer auth metadata cleanup", script: "./cleanup-customer-auth.js", args: [] },
-    { name: "Bachs payment reconciliation", script: "./reconcile-bachs-payments.js", args: ["--limit=50", "--summary-only"] },
+    { name: "SendByte outbox dispatch", script: "../jobs/dispatch-sendbyte-outbox.js", args: ["--limit=50"] },
+    { name: "Customer auth metadata cleanup", script: "../jobs/cleanup-customer-auth.js", args: [] },
+    { name: "Bachs payment reconciliation", script: "../jobs/reconcile-bachs-payments.js", args: ["--limit=50", "--summary-only"] },
   ]);
 });
 

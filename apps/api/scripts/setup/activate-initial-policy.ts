@@ -1,13 +1,13 @@
 import "reflect-metadata";
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { createDatabase } from "../src/database/client.js";
-import { PolicyService, INITIAL_POLICY_SOURCE_PATH } from "../src/policies/policy.service.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createDatabase } from "../../src/database/client.js";
+import { PolicyService, INITIAL_POLICY_SOURCE_PATH } from "../../src/policies/policy.service.js";
+import { loadApiLocalEnv, resolveApiPackageRoot } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const repositoryRoot = resolve(resolveApiPackageRoot(), "../..");
 
 export async function activateInitialPolicy(): Promise<void> {
   if (!process.argv.includes("--confirm-initial-activation")) {

@@ -415,14 +415,14 @@ test("operator recovery refuses piped secrets before database access and other s
     cwd: process.cwd(), env: { ...process.env, ...env }, encoding: "utf8", timeout: 10_000,
   });
 
-  const bootstrap = script("bootstrap-admin.ts", {
+  const bootstrap = script("setup/bootstrap-admin.ts", {
     DATABASE_URL: fakeDatabaseUrl, ADMIN_BOOTSTRAP_EMAIL: "not-an-email", ADMIN_BOOTSTRAP_PASSWORD: "a sufficiently long password",
   });
   assert.equal(bootstrap.status, 1);
   assert.match(bootstrap.stderr, /ADMIN_BOOTSTRAP_EMAIL must be a valid email address/);
 
   const keyring = JSON.stringify({ current: randomBytes(32).toString("base64url") });
-  const operatorRecovery = script("operator-admin-recovery.ts", {
+  const operatorRecovery = script("maintenance/operator-admin-recovery.ts", {
     DATABASE_URL: fakeDatabaseUrl, ADMIN_OPERATOR_ID: "test-operator", ADMIN_OPERATOR_VERIFICATION_ID: "verification-record-123",
     ADMIN_AUTH_ENCRYPTION_KEYS: keyring,
     ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "missing",
@@ -430,7 +430,7 @@ test("operator recovery refuses piped secrets before database access and other s
   assert.equal(operatorRecovery.status, 1);
   assert.match(operatorRecovery.stderr, /interactive controlled terminal/);
 
-  const rotation = script("rotate-admin-auth-encryption.ts", {
+  const rotation = script("maintenance/rotate-admin-auth-encryption.ts", {
     DATABASE_URL: fakeDatabaseUrl, ADMIN_AUTH_ENCRYPTION_KEYS: keyring,
     ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "missing",
   });

@@ -11,9 +11,9 @@ export type ScheduledJob = Readonly<{
 }>;
 
 export const minuteJobs: readonly ScheduledJob[] = [
-  { name: "SendByte outbox dispatch", script: "./dispatch-sendbyte-outbox.js", args: ["--limit=50"] },
-  { name: "Customer auth metadata cleanup", script: "./cleanup-customer-auth.js", args: [] },
-  { name: "Bachs payment reconciliation", script: "./reconcile-bachs-payments.js", args: ["--limit=50", "--summary-only"] },
+  { name: "SendByte outbox dispatch", script: "../jobs/dispatch-sendbyte-outbox.js", args: ["--limit=50"] },
+  { name: "Customer auth metadata cleanup", script: "../jobs/cleanup-customer-auth.js", args: [] },
+  { name: "Bachs payment reconciliation", script: "../jobs/reconcile-bachs-payments.js", args: ["--limit=50", "--summary-only"] },
 ];
 
 type JobResult = "completed" | "failed";

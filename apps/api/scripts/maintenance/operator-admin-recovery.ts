@@ -1,7 +1,7 @@
 import { Pool } from "pg";
-import { performOperatorRecovery } from "../src/admin-auth/operator-recovery.js";
-import { parseTotpEncryptionKeyring } from "../src/admin-auth/totp-keyring.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { performOperatorRecovery } from "../../src/admin-auth/operator-recovery.js";
+import { parseTotpEncryptionKeyring } from "../../src/admin-auth/totp-keyring.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

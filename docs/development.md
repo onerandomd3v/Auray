@@ -64,6 +64,20 @@ Remove-Variable securePassword
 
 The owner completes mandatory TOTP enrollment at first sign-in. For local Admin-to-API authentication, set `ADMIN_AUTH_ORIGIN` in `apps/api/.env.local` to the same origin as `ADMIN_PUBLIC_ORIGIN` in `apps/web/admin/.env.local`. The Admin BFF key ID/value must match the API's `ADMIN_BFF_KEYS` keyring. TOTP encryption keys and the client-ID and trusted-proxy HMAC keys must be configured separately. Keep `ADMIN_API_PRIVATE_NETWORK_VERIFIED=false` for localhost; production verification is a separate deployment requirement. See [`docs/admin-authentication.md`](admin-authentication.md) and [`apps/web/admin/README.md`](../apps/web/admin/README.md).
 
+## API scripts
+
+The scripts under [`apps/api/scripts`](../apps/api/scripts/) are grouped by purpose.
+
+| Directory | Responsibility |
+| --- | --- |
+| `workers/` | Long-running minute worker that launches the three recurring jobs independently. |
+| `jobs/` | Bounded one-shot outbox dispatch, customer-auth cleanup, payment reconciliation and separately scheduled media reconciliation. |
+| `setup/` | Explicit initial policy activation and initial owner bootstrap. |
+| `maintenance/` | Operator-controlled customer backfill, admin recovery and auth encryption rotation. |
+| `development/` | Local webhook listeners, SendByte secret helper and Bachs sandbox checkout utility. |
+
+Existing `pnpm --filter @auray/api` command names are retained. The API script build preserves these subdirectories under `apps/api/dist/admin-scripts/scripts/`. Production scheduling uses the compiled worker and job files as described in [operations](operations.md#scheduled-jobs-and-worker-deployment). Setup, maintenance and sandbox utilities continue to use their controlled source commands; the PowerShell secret helper is at `apps/api/scripts/development/set-sendbyte-webhook-secret.ps1`.
+
 ## Run the applications
 
 ```bash
