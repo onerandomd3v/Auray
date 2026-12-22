@@ -1,6 +1,6 @@
 # Auray repository instructions
 
-Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/development.md` and relevant nested `AGENTS.md` before changes. The signed PRD and approved TDD govern product and architecture; repository Markdown translates their approved, non-commercial technical requirements into coding-agent instructions. Do not infer new requirements from unavailable documents or claim implementation equals approval.
+Read `README.md`, `docs/features/product-requirements.md`, `docs/architecture/system-architecture.md`, `docs/development/local-development.md` and relevant nested `AGENTS.md` before changes. The [documentation index](docs/README.md) maps related contracts and procedures. The signed PRD and approved TDD govern product and architecture; repository Markdown translates their approved, non-commercial technical requirements into coding-agent instructions. Do not infer new requirements from unavailable documents or claim implementation equals approval.
 
 ## Repository and Git
 - Canonical repository: `onerandomd3v/Auray`; target `main` only. No long-lived development branch.
@@ -44,12 +44,12 @@ Read `README.md`, `docs/product-requirements.md`, `docs/architecture.md`, `docs/
 - Documentation must remain useful independently of internal development history.
 
 ## References
-- `docs/product-requirements.md`: approved product behaviours and acceptance invariants
-- `docs/architecture.md`: boundaries and deployable components
-- `docs/development.md`: local setup, verification and Git workflow
-- `docs/security.md`: authentication, checkout, webhook and data protection
-- `docs/operations.md`: Cloudflare, VPS, backups, migrations and recovery
-- `docs/agent-workflow.md`: optional specialist subagents, their authority and review
-- `.codex/agents/` and [`docs/agent-workflow.md`](docs/agent-workflow.md): Luna implementation and Sol technical-advisory workflow
+- `docs/features/product-requirements.md`: approved product behaviours and acceptance invariants
+- `docs/architecture/system-architecture.md`: boundaries and deployable components
+- `docs/development/local-development.md`: local setup, verification and Git workflow
+- `docs/security/security-boundaries.md`: authentication, checkout, webhook and data protection
+- `docs/operations/deployment-and-recovery.md`: Cloudflare, VPS, backups, migrations and recovery
+- `docs/development/agent-workflow.md`: optional specialist subagents, their authority and review
+- `.codex/agents/` and [`docs/development/agent-workflow.md`](docs/development/agent-workflow.md): Luna implementation and Sol technical-advisory workflow
 
-- `docs/testing.md`: testing and integration evidence requirements
+- `docs/testing/testing-and-verification.md`: testing and integration evidence requirements

@@ -1,6 +1,6 @@
 import type { FieldError, Problem } from "./types";
 
-/** Error codes the UI branches on (docs/public-commerce-api.md → Errors and client handling). */
+/** Error codes the UI branches on (docs/api/public-commerce-api.md → Errors and client handling). */
 export type ApiErrorCode =
   | "VALIDATION_FAILED"
   | "POLICY_VERSION_STALE"

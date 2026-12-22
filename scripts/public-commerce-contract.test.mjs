@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const spec = JSON.parse(readFileSync("docs/public-commerce.openapi.json", "utf8"));
+const spec = JSON.parse(readFileSync("docs/api/public-commerce.openapi.json", "utf8"));
 const fixtures = JSON.parse(readFileSync("docs/fixtures/public-commerce.json", "utf8"));
 
 function resolvePointer(pointer) {

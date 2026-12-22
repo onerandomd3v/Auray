@@ -110,7 +110,7 @@ Run this checklist with an approved non-production account and synthetic records
 - [ ] In non-production, walk through an eligible fulfilment transition, a declined and replacement quote, and a manual delivery-payment observation. Verify the new quote has no inherited payment and inspect the audit history. Do not represent manual observations as gateway verification.
 - [ ] Repeat navigation at phone and desktop widths and confirm keyboard focus is visible, dialogs can be dismissed, and no content is clipped.
 
-Automated unit, integration and browser test results are recorded in the PR/CI and [admin QA coverage matrix](admin-qa-matrix.md). They are not owner UAT evidence. Owner acceptance is established only when the owner completes this checklist on the intended deployment and records the outcome separately.
+Automated unit, integration and browser test results are recorded in the PR/CI and [admin QA coverage matrix](../testing/admin-qa-matrix.md). They are not owner UAT evidence. Owner acceptance is established only when the owner completes this checklist on the intended deployment and records the outcome separately.
 # MCP integration consent and review
 
 The Connect an agent screen separates read permissions, business mutation permissions and conversational execution authority. Only grant `actions:delegate` when the selected integration should be allowed to execute eligible stored proposals using its granted mutation scopes without a separate Admin verification for each action. Granting it requires fresh password and authenticator verification. A client may display a confirmation prompt, but Auray cannot independently prove that the person clicked it. Keep delegation unselected if that trust is not acceptable.

@@ -1,6 +1,6 @@
 # Guest order lifecycle implementation
 
-This document records the backend transaction and security boundaries for guest checkout, payment initiation and private order access. Wire formats are defined by the [public commerce API contract](public-commerce-api.md) and [OpenAPI specification](public-commerce.openapi.json); this file does not redefine request or response fields.
+This document records the backend transaction and security boundaries for guest checkout, payment initiation and private order access. Wire formats are defined by the [public commerce API contract](../api/public-commerce-api.md) and [OpenAPI specification](../api/public-commerce.openapi.json); this file does not redefine request or response fields.
 
 ## Checkout transaction
 

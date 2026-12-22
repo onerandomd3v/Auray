@@ -1,5 +1,5 @@
 /**
- * In-memory mock of the public commerce API. It follows docs/public-commerce-api.md closely enough
+ * In-memory mock of the public commerce API. It follows docs/api/public-commerce-api.md closely enough
  * to build every storefront state without a backend: filters, sorting, opaque cursors, server-side
  * totals, idempotent checkout, private guest orders and the documented error codes.
  *

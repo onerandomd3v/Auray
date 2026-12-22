@@ -1,6 +1,6 @@
 # Coding agent workflow
 
-Codex reads `AGENTS.md` recursively. Project-specific agent definitions live in `.codex/agents/`; project settings in `.codex/config.toml` enable bounded native delegation. Treat repository documentation as the source of current software and engineering guidance. Follow the documentation policy in the root [`AGENTS.md`](../AGENTS.md).
+Codex reads `AGENTS.md` recursively. Project-specific agent definitions live in `.codex/agents/`; project settings in `.codex/config.toml` enable bounded native delegation. Treat repository documentation as the source of current software and engineering guidance. Follow the documentation policy in the root [`AGENTS.md`](../../AGENTS.md).
 
 ## Roles
 
@@ -18,7 +18,7 @@ Give Sol a concise description of the technical question, relevant code and curr
 
 Sol's advisory role is not enforced read-only access: custom agents inherit the parent session's filesystem and approval permissions. Keep Sol's work to investigation and recommendations; Luna owns edits. Never expose production credentials or customer data.
 
-The primary session owns final review, validation evidence and PR preparation. Follow root [`AGENTS.md`](../AGENTS.md) for repository and Git rules. Never merge automatically.
+The primary session owns final review, validation evidence and PR preparation. Follow root [`AGENTS.md`](../../AGENTS.md) for repository and Git rules. Never merge automatically.
 
 ## Starting an implementation session
 

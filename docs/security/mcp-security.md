@@ -1,6 +1,6 @@
 # Auray MCP security design
 
-MCP write actions use durable idempotency, a deployment allowlist, a separate owner write gate, explicit delegated consent, owner approval, and domain-transaction participation for 14 database-only capabilities including customer correction. The owner gate and deployment switch default off. Refund execution remains unavailable pending financial limits and provider-intent safeguards. Automated tests do not establish provider, deployment or owner-acceptance readiness. See [architecture](mcp-architecture.md) and [tool inventory](mcp-tool-inventory.md).
+MCP write actions use durable idempotency, a deployment allowlist, a separate owner write gate, explicit delegated consent, owner approval, and domain-transaction participation for 14 database-only capabilities including customer correction. The owner gate and deployment switch default off. Refund execution remains unavailable pending financial limits and provider-intent safeguards. Automated tests do not establish provider, deployment or owner-acceptance readiness. See [architecture](../integrations/mcp-architecture.md) and [tool inventory](../integrations/mcp-tool-inventory.md).
 
 ## Trust boundaries
 
@@ -151,9 +151,9 @@ The MCP test suites cover OAuth registration, resource validation, authorization
 - [MCP authorization specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 - [MCP security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices)
 - [Auray Admin authentication](admin-authentication.md)
-- [Auray security](security.md)
-- [Auray operations](operations.md)
-- [Auray API architecture](architecture.md)
+- [Auray security](security-boundaries.md)
+- [Auray operations](../operations/deployment-and-recovery.md)
+- [Auray API architecture](../architecture/system-architecture.md)
 # Delegated conversational execution
 
 `actions:delegate` is an explicit OAuth grant, separate from business mutation scopes. Owner consent and any elevation use the existing authenticated consent flow with fresh password/TOTP verification. It is not included in baseline read-only consent. Removing the scope changes the grant version and invalidates outstanding actions. Emergency write-gate disable and full integration revocation continue to invalidate pending actions.

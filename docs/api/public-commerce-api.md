@@ -1,6 +1,6 @@
 # Public commerce API contract
 
-This document and [OpenAPI 3.1](public-commerce.openapi.json) define the public storefront contract implemented by the NestJS API. The contract test checks the OpenAPI examples against the sanitized [fixtures](fixtures/public-commerce.json). Passing contract or unit tests does not establish provider-account behavior or production deployment readiness.
+This document and [OpenAPI 3.1](public-commerce.openapi.json) define the public storefront contract implemented by the NestJS API. The contract test checks the OpenAPI examples against the sanitized [fixtures](../fixtures/public-commerce.json). Passing contract or unit tests does not establish provider-account behavior or production deployment readiness.
 
 ## Conventions
 
