@@ -7,7 +7,7 @@
     "dev": "tsx watch src/main.ts",
     "lint": "eslint src test scripts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json",
-    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "bachs:webhook:listen": "tsx scripts/development/bachs-webhook-listener.ts",
     "sendbyte:webhook:listen": "tsx scripts/development/sendbyte-webhook-listener.ts",
     "sendbyte:outbox:dispatch": "tsx scripts/jobs/dispatch-sendbyte-outbox.ts",

@@ -45,6 +45,6 @@ jobs:
           TSX_TSCONFIG_PATH: ${{ github.workspace }}/apps/web/admin/tsconfig.test.json
         run: |
           docker pull caddy:2.11.9-alpine
-          node --import tsx --test test/admin-proxy-trust-e2e.test.tsx
+          node --import tsx --test test/auth/admin-proxy-trust-e2e.test.tsx
       - name: Build
         run: pnpm --filter @auray/admin build

@@ -39,7 +39,7 @@ AURAY_API_URL=http://localhost:4000 pnpm --filter @auray/storefront smoke:live
 
 This lists categories and products, opens a product, reads the current policy and prices one in-stock variant with the advisory preview. It never creates an order or starts a payment.
 
-The contract test (`test/live-contract.test.tsx`) runs the live client and bag, checkout, receipt and policy flows against the official fixtures in `docs/fixtures/public-commerce.json` on every `pnpm test`. Other tests use isolated synthetic fixtures under `test/support`; these are not imported by runtime code and cannot be enabled through environment configuration.
+The contract test (`test/contracts/live-contract.test.tsx`) runs the live client and bag, checkout, receipt and policy flows against the official fixtures in `docs/fixtures/public-commerce.json` on every `pnpm test`. Other tests use isolated synthetic fixtures under `test/support`; these are not imported by runtime code and cannot be enabled through environment configuration.
 
 ## Commands
 
@@ -53,13 +53,13 @@ pnpm --filter @auray/storefront build
 
 ## Tests and smoke checks
 
-`pnpm --filter @auray/storefront test` runs every file in `test/` with Node's test runner (`tsx`, plus `test/register-assets.mjs` so static image imports load):
+`pnpm --filter @auray/storefront test` discovers nested `*.test.ts` and `*.test.tsx` files under `test/` with Node's test runner (`tsx`, plus `test/support/register-assets.mjs` so static image imports load):
 
 | File | Covers |
 | --- | --- |
-| `interaction.test.tsx` | Customer interactions in jsdom: size selection and Add to bag, bag repricing and sold-out removal, checkout error summary focus, unchecked policy box, and private receipt link handling. |
-| `journey.test.ts` | Deterministic journeys through test-only fixtures: paid receipt, failed/delayed payment, stock selling out before checkout, and private-page cache, index and referrer protection. |
-| `live-contract.test.tsx` | Live HTTP client and checkout/receipt flows against the official contract fixtures. |
+| `journeys/interaction.test.tsx` | Customer interactions in jsdom: size selection and Add to bag, bag repricing and sold-out removal, checkout error summary focus, unchecked policy box, and private receipt link handling. |
+| `journeys/journey.test.ts` | Deterministic journeys through test-only fixtures: paid receipt, failed/delayed payment, stock selling out before checkout, and private-page cache, index and referrer protection. |
+| `contracts/live-contract.test.tsx` | Live HTTP client and checkout/receipt flows against the official contract fixtures. |
 | `catalogue`, `cart`, `checkout`, `policy`, `receipt`, `api`, `robots`, `sitemap`, `ui` | Unit and contract tests, including API configuration and bounded SEO pagination. |
 
 **Production smoke checks** (read-only, no orders):

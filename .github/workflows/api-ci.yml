@@ -48,4 +48,4 @@ jobs:
       - name: Build
         run: pnpm --filter @auray/api build
       - name: Verify compiled script entry points
-        run: node --test apps/api/test/script-build.test.mjs
+        run: node --test apps/api/test/jobs/script-build.test.mjs

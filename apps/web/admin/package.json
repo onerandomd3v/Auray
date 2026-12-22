@@ -8,7 +8,7 @@
     "start": "next start --port 3001",
     "lint": "eslint src test e2e",
     "typecheck": "tsc --noEmit",
-    "test": "node test/run-tests.mjs",
+    "test": "node test/support/run-tests.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

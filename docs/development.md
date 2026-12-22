@@ -113,6 +113,8 @@ The GitHub Actions workflows run applicable lint, TypeScript, tests and builds; 
 
 Use `pnpm --filter @auray/<app> <command>` for focused checks. Admin browser QA is `pnpm --filter @auray/admin test:e2e`; install its browser with `pnpm --filter @auray/admin exec playwright install chromium` if needed. It uses synthetic fixtures and is not owner UAT.
 
+Tests are grouped by functional domain under each application's `test/` directory. See [test directory organization](testing.md#test-directory-organization) for recursive discovery, shared support files and the independent compiled-script check.
+
 ## Engineering workflow
 
 Both Next.js apps use Tailwind CSS v4 with `@tailwindcss/postcss`. Brand assets and tokens come from [`packages/brand`](../packages/brand/), with guidance in [`BRAND.md`](../BRAND.md) and [`DESIGN.md`](../DESIGN.md). Follow root [`AGENTS.md`](../AGENTS.md) for branch, review and verification rules. Use short-lived task branches; `main` is the only permanent branch.

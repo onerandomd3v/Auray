@@ -11,6 +11,27 @@ The four GitHub Actions workflows run the checks appropriate to each area:
 
 Run relevant commands on the current revision and report actual results. Root commands are `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:contracts`, and `pnpm verify:workspace`. API PostgreSQL integration tests require `AURAY_TEST_DATABASE_URL` to point to the isolated `auray_test` database; the harness refuses other database names. Never use development or production data in test suites.
 
+## Test directory organization
+
+Each application keeps its tests under `test/`, grouped by functional domain. Place a new test with the domain it exercises and shared fixtures or setup under `test/support/`.
+
+| Application | Test directories |
+| --- | --- |
+| [API](../apps/api/test/) | `auth`, `analytics`, `catalogue`, `commerce`, `customers`, `inventory`, `providers`, `mcp`, `jobs`, `database`, `http`, `settings`, `support` |
+| [Admin](../apps/web/admin/test/) | `auth`, `catalogue`, `customers`, `dashboard`, `orders`, `fulfilment`, `refunds`, `policies`, `settings`, `mcp`, `components`, `support` |
+| [Storefront](../apps/web/storefront/test/) | `catalogue`, `cart`, `checkout`, `customer`, `receipt`, `policy`, `seo`, `components`, `contracts`, `journeys`, `support` |
+
+The existing package `test` commands discover nested `*.test.ts` files (and `*.test.tsx` for web apps) with Node.js 24 on Windows and Linux. The API and Admin keep serial test execution. Storefront uses its existing test TypeScript configuration and static asset import hook in `test/support/register-assets.mjs`. Normal discovery excludes support modules without a test suffix.
+
+The API's independent compiled-script check runs after the build:
+
+```sh
+pnpm --filter @auray/api build
+node --test apps/api/test/jobs/script-build.test.mjs
+```
+
+The Admin browser suite remains under `apps/web/admin/e2e/` and uses `test:e2e`. The focused real-Caddy HTTP integration uses `apps/web/admin/test/auth/admin-proxy-trust-e2e.test.tsx` with the CI-specific fixture configuration.
+
 ## Coverage in the current suites
 
 - **API and PostgreSQL:** owner authentication and authorization; gated customer OTP/session authentication and shared rate limits; policy draft/publication and acceptance; guest checkout and private order access; transactional inventory reservation under concurrency; payment initiation/reconciliation and webhook idempotency; refunds; fulfilment; catalogue/media and business settings; transactional notification outbox; and migration behavior. Customer-auth integration tests use isolated PostgreSQL for persistence, single-use verification, rate limiting and lock-sensitive expiry behavior. SendByte delivery is tested through injected adapters, not live provider sends.
