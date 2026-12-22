@@ -3104,7 +3104,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("create trigger reject_admin_bootstrap_audit before insert on audit_events for each row execute function reject_admin_bootstrap_audit()");
   let failedBootstrap;
   try {
-    failedBootstrap = runApiScript("bootstrap-admin.ts", {
+    failedBootstrap = runApiScript("setup/bootstrap-admin.ts", {
       DATABASE_URL: connectionString,
       ADMIN_BOOTSTRAP_EMAIL: "schema-test@example.invalid",
       ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
@@ -3116,13 +3116,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   assert.equal(failedBootstrap?.status, 1, "bootstrap audit failure aborts the CLI operation");
   assert.equal(Number((await pool.query("select count(*)::int as count from admin_users where id=1")).rows[0]!.count), 0,
     "bootstrap audit failure rolls back the owner insert");
-  const bootstrap = runApiScript("bootstrap-admin.ts", {
+  const bootstrap = runApiScript("setup/bootstrap-admin.ts", {
     DATABASE_URL: connectionString,
     ADMIN_BOOTSTRAP_EMAIL: "schema-test@example.invalid",
     ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
   });
   assert.equal(bootstrap.status, 0, "bootstrap initializes the singleton owner against the test database");
-  const duplicateBootstrap = runApiScript("bootstrap-admin.ts", {
+  const duplicateBootstrap = runApiScript("setup/bootstrap-admin.ts", {
     DATABASE_URL: connectionString,
     ADMIN_BOOTSTRAP_EMAIL: "another@example.invalid",
     ADMIN_BOOTSTRAP_PASSWORD: ownerPassword,
@@ -3638,7 +3638,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     await pool.query("delete from admin_auth_challenges");
     const pendingKeyRotationChallenge = await auth.login("schema-test@example.invalid", ownerPassword, postRequest()) as { challengeToken: string; challengeCsrfToken: string };
     assert.equal(Number((await pool.query("select count(*)::int as count from admin_auth_challenges")).rows[0]!.count), 1);
-    const cliRotation = runApiScript("rotate-admin-auth-encryption.ts", {
+    const cliRotation = runApiScript("maintenance/rotate-admin-auth-encryption.ts", {
       DATABASE_URL: connectionString,
       ADMIN_AUTH_ENCRYPTION_KEYS: JSON.stringify({ next: cliRotatedKey, rotated: rotatedEncryptionKey }),
       ADMIN_AUTH_ENCRYPTION_ACTIVE_KEY_ID: "next",
@@ -3954,7 +3954,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     const stateBeforeOperatorFailure = (await pool.query("select password_hash,credential_version,mfa_state,disabled_at from admin_users where id=1")).rows[0];
     const recoveryCodesBeforeOperatorFailure = Number((await pool.query("select count(*)::int as count from admin_recovery_codes")).rows[0]!.count);
     const grantsBeforeOperatorFailure = Number((await pool.query("select count(*)::int as count from admin_mfa_recovery_grants")).rows[0]!.count);
-    const pipedOperatorRun = runApiScript("operator-admin-recovery.ts", operatorEnv);
+    const pipedOperatorRun = runApiScript("maintenance/operator-admin-recovery.ts", operatorEnv);
     assert.equal(pipedOperatorRun.status, 1, "operator recovery refuses piped/non-interactive secret output");
     assert.match(pipedOperatorRun.stderr, /interactive controlled terminal/);
     assert.deepEqual((await pool.query("select password_hash,credential_version,mfa_state,disabled_at from admin_users where id=1")).rows[0], stateBeforeOperatorFailure,
@@ -6095,7 +6095,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           legacySnapshots.push({ id, name: legacyContact.name, email: legacyContact.email, phone: legacyContact.phone, address: legacyAddress });
         }
         const backfillArgs = ["--limit=1", "--batches=2"];
-        const dryRun = runApiScript("backfill-customers.ts", backfillEnv, 15_000, ["--dry-run", ...backfillArgs]);
+        const dryRun = runApiScript("maintenance/backfill-customers.ts", backfillEnv, 15_000, ["--dry-run", ...backfillArgs]);
         assert.equal(dryRun.status, 0, "the isolated backfill dry run succeeds");
         assert.equal(dryRun.stdout.includes(legacyEmail), false, "backfill reports never expose raw contact values");
         const dryRunReport = JSON.parse(dryRun.stdout.trim()) as { mode:string; processed:number; batches:number; counts:Record<string,number> };
@@ -6106,7 +6106,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(dryRunReport.counts.exact_single_match, 1, "the simulated customer persists across batch boundaries");
         assert.equal(Number((await pool.query("select count(*)::int as count from orders where id=any($1::uuid[]) and customer_id is not null", [legacyIds])).rows[0]!.count), 0,
           "a dry run does not persist profiles or associations");
-        const applied = runApiScript("backfill-customers.ts", backfillEnv, 15_000, backfillArgs);
+        const applied = runApiScript("maintenance/backfill-customers.ts", backfillEnv, 15_000, backfillArgs);
         assert.equal(applied.status, 0, "the isolated two-batch backfill applies");
         const afterBackfill = await pool.query<{customerId:string;sourceOrderId:string;name:string;email:string;phone:string;address:Record<string,unknown>}>(
           `select o.customer_id as "customerId",c.source_order_id as "sourceOrderId",o.customer_name as name,o.customer_email as email,
@@ -6138,7 +6138,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         try {
           await barrier.query("begin");
           await lockCustomerIdentityContacts((statement, values = []) => barrier.query(statement, values), [normalizeCustomerIdentity(partialIdentity)]);
-          backfillPromise = runApiScriptAsync("backfill-customers.ts", backfillEnv, 15_000,
+          backfillPromise = runApiScriptAsync("maintenance/backfill-customers.ts", backfillEnv, 15_000,
             ["--limit=1", `--after-id=${legacyIds[1]}`]);
           checkoutPromise = commerce.checkout(`partial-backfill-live-${randomUUID()}`, { ...payload, items:[{variantId:lockFixture.variantIds[0]!,quantity:1}],customer:partialIdentity });
           await waitForAdvisoryLockWaiters(pool, 2);
@@ -6184,7 +6184,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           correctionPending = commerce.correctGuestOrderDetails(staleReference,
             { email: correctedEmail, phone: "+12025550231" }, "BACKFILL_RACE_CORRECTION", "synthetic-backfill-race-case");
           await waitForLockWaiters(pool, 1, "from orders where order_reference=$1 for update");
-          staleBackfillPending = runApiScriptAsync("backfill-customers.ts", backfillEnv, 15_000,
+          staleBackfillPending = runApiScriptAsync("maintenance/backfill-customers.ts", backfillEnv, 15_000,
             ["--limit=1", `--after-id=${partialId}`]);
           await waitForBackfillRowLockWaiter(pool);
         } finally {
@@ -6204,7 +6204,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(Number((await pool.query("select count(*)::int as count from customers where normalized_email=$1", [correctedEmail])).rows[0]!.count), 0,
           "the stale batch does not create a profile from the newly corrected contact");
 
-        const catchUp = runApiScript("backfill-customers.ts", backfillEnv, 15_000,
+        const catchUp = runApiScript("maintenance/backfill-customers.ts", backfillEnv, 15_000,
           ["--limit=1", `--after-id=${partialId}`]);
         assert.equal(catchUp.status, 0, `uncursored catch-up reprocesses the stale candidate: ${catchUp.stderr}`);
         const catchUpReport = JSON.parse(catchUp.stdout.trim()) as { processed:number; lastOrderId:string };

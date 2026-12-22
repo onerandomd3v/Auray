@@ -1,6 +1,6 @@
 import { Pool } from "pg";
-import { hashInitialPassword } from "../src/admin-auth/admin-auth.service.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { hashInitialPassword } from "../../src/admin-auth/admin-auth.service.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

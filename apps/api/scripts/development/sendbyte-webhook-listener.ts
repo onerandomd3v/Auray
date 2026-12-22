@@ -1,6 +1,6 @@
-import { createLocalSendByteWebhookServer } from "../src/providers/local-sendbyte-webhook-server.js";
-import { SendByteEmailSender } from "../src/providers/sendbyte.adapter.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { createLocalSendByteWebhookServer } from "../../src/providers/local-sendbyte-webhook-server.js";
+import { SendByteEmailSender } from "../../src/providers/sendbyte.adapter.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

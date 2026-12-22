@@ -32,6 +32,16 @@ pnpm --filter @auray/api policy:activate-initial
 
 Storefront and Admin use the NestJS API at runtime. Configure their server-side API origins and, for Admin, the authenticated BFF settings in the app-specific `.env.example` files. Automated suites retain synthetic fixtures under app test directories; no runtime flag enables mock commerce or owner data.
 
+## Background jobs
+
+The API build also produces the independently runnable minute worker. From the built API package directory (or `/app` in the API runtime image), its production start command is:
+
+```sh
+node dist/admin-scripts/scripts/workers/run-minute-jobs.js
+```
+
+The worker schedules SendByte outbox dispatch, customer-auth cleanup and Bachs reconciliation. Schedule product-media reconciliation separately. See the [operations guide](docs/operations.md#scheduled-jobs-and-worker-deployment) for managed hosting and VPS commands, environment requirements and scheduling.
+
 The optional MCP service is disabled by default. When configured, it provides scoped reads and durable business actions. Sensitive writes may use an explicitly owner-consented delegated execution scope, while customer association corrections retain fresh owner verification. A client-mediated confirmation is not independently verifiable by Auray. Business writes require deployment configuration, an explicit capability allowlist, enabled owner access/write gates and per-integration OAuth scopes. Refund initiation is unavailable. See [MCP architecture and capability boundaries](docs/mcp-architecture.md), [MCP security](docs/mcp-security.md), and [MCP deployment prerequisites](docs/operations.md) before configuring it.
 
 ## Verification

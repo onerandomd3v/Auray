@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..\..")).Path
 $relativeEnvPath = "apps/api/.env.local"
 $envPath = Join-Path $repoRoot "apps\api\.env.local"
 

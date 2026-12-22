@@ -1,8 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import { BachsPaymentGateway } from "../src/providers/bachs.adapter.js";
-import { createLocalBachsWebhookServer } from "../src/providers/local-bachs-webhook-server.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { BachsPaymentGateway } from "../../src/providers/bachs.adapter.js";
+import { createLocalBachsWebhookServer } from "../../src/providers/local-bachs-webhook-server.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

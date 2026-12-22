@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
-import { createCustomerForOrder, lockAndMatchCustomer, lockCustomerIdentityContacts, normalizeCustomerIdentity, type CustomerQuery } from "../src/customers/customer-identity.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
+import { createCustomerForOrder, lockAndMatchCustomer, lockCustomerIdentityContacts, normalizeCustomerIdentity, type CustomerQuery } from "../../src/customers/customer-identity.js";
 
 loadApiLocalEnv();
 

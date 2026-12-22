@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseLimitArgument, parseRecoveryArguments } from "../scripts/reconcile-bachs-payments.js";
+import { parseLimitArgument, parseRecoveryArguments } from "../scripts/jobs/reconcile-bachs-payments.js";
 
 test("Bachs reconciliation CLI defaults only when --limit is absent", () => {
   assert.equal(parseLimitArgument([]), 50);

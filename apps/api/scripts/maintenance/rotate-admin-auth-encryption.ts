@@ -1,7 +1,7 @@
 import { Pool } from "pg";
-import { AdminAuthService } from "../src/admin-auth/admin-auth.service.js";
-import { parseTotpEncryptionKeyring } from "../src/admin-auth/totp-keyring.js";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
+import { AdminAuthService } from "../../src/admin-auth/admin-auth.service.js";
+import { parseTotpEncryptionKeyring } from "../../src/admin-auth/totp-keyring.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
 

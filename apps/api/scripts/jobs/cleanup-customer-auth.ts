@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
-import { loadApiLocalEnv } from "../src/config/local-env.js";
-import { CustomerAuthService } from "../src/customer-auth/customer-auth.service.js";
+import { loadApiLocalEnv } from "../../src/config/local-env.js";
+import { CustomerAuthService } from "../../src/customer-auth/customer-auth.service.js";
 
 loadApiLocalEnv();
 
