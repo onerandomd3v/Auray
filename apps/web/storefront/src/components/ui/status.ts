@@ -1,6 +1,6 @@
 /**
  * Customer-facing labels and tones for the independent status fields in the public commerce
- * contract (docs/public-commerce-api.md). Keep these fields separate in the UI: product payment,
+ * contract (docs/api/public-commerce-api.md). Keep these fields separate in the UI: product payment,
  * fulfilment and delivery payment never imply one another.
  */
 export type Tone = "neutral" | "success" | "warning" | "danger" | "info" | "brand";

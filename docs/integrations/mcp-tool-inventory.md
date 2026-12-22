@@ -16,7 +16,7 @@ The 15 typed write capabilities have strict schemas, scope/risk/expected-state m
 
 The domain services write integration-attributed audit records without assigning a human Admin ID. Transaction-entry and result callbacks enlist authorization locks, action state, domain changes and the safe committed result in the domain transaction. Migrations `0032_mcp_action_execution.sql` through `0034_mcp_write_gate.sql` add action/idempotency records and owner write-gate generations. Cleanup expires proposals and purges normalized arguments after 90 days while retaining terminal idempotency identity. Migration `0031_mcp_write_revisions.sql` adds database-maintained revisions for catalogue, variants and stock, including triggers for related product/category changes. The isolated PostgreSQL integration suite verifies the owner activity projection, concurrent one-use action execution, revocation-first invalidation and execution-first commit before provider revocation.
 
-The business read tools, `diagnostic_ping`, and `get_action_status` are registered according to current scopes. `get_action_status` is bound to the proposing integration and OAuth client. Owner action detail and activity remain available after revocation. See [architecture](mcp-architecture.md) and [security](mcp-security.md).
+The business read tools, `diagnostic_ping`, and `get_action_status` are registered according to current scopes. `get_action_status` is bound to the proposing integration and OAuth client. Owner action detail and activity remain available after revocation. See [architecture](mcp-architecture.md) and [security](../security/mcp-security.md).
 
 ## Tool contract conventions
 

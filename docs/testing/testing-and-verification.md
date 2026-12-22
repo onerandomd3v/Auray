@@ -17,9 +17,9 @@ Each application keeps its tests under `test/`, grouped by functional domain. Pl
 
 | Application | Test directories |
 | --- | --- |
-| [API](../apps/api/test/) | `auth`, `analytics`, `catalogue`, `commerce`, `customers`, `inventory`, `providers`, `mcp`, `jobs`, `database`, `http`, `settings`, `support` |
-| [Admin](../apps/web/admin/test/) | `auth`, `catalogue`, `customers`, `dashboard`, `orders`, `fulfilment`, `refunds`, `policies`, `settings`, `mcp`, `components`, `support` |
-| [Storefront](../apps/web/storefront/test/) | `catalogue`, `cart`, `checkout`, `customer`, `receipt`, `policy`, `seo`, `components`, `contracts`, `journeys`, `support` |
+| [API](../../apps/api/test/) | `auth`, `analytics`, `catalogue`, `commerce`, `customers`, `inventory`, `providers`, `mcp`, `jobs`, `database`, `http`, `settings`, `support` |
+| [Admin](../../apps/web/admin/test/) | `auth`, `catalogue`, `customers`, `dashboard`, `orders`, `fulfilment`, `refunds`, `policies`, `settings`, `mcp`, `components`, `support` |
+| [Storefront](../../apps/web/storefront/test/) | `catalogue`, `cart`, `checkout`, `customer`, `receipt`, `policy`, `seo`, `components`, `contracts`, `journeys`, `support` |
 
 The existing package `test` commands discover nested `*.test.ts` files (and `*.test.tsx` for web apps) with Node.js 24 on Windows and Linux. The API and Admin keep serial test execution. Storefront uses its existing test TypeScript configuration and static asset import hook in `test/support/register-assets.mjs`. Normal discovery excludes support modules without a test suffix.
 
@@ -45,9 +45,9 @@ Coverage is not exhaustive for every browser, provider or deployment scenario. U
 
 ## Browser and external verification
 
-Admin Playwright tests are available with `pnpm --filter @auray/admin test:e2e`; they run locally against synthetic fixtures and are not part of every PR check. Use the existing Playwright CLI for focused Storefront desktop, mobile and keyboard checks with synthetic responses. Storefront smoke commands are documented in [`apps/web/storefront/README.md`](../apps/web/storefront/README.md); the live API smoke is read-only.
+Admin Playwright tests are available with `pnpm --filter @auray/admin test:e2e`; they run locally against synthetic fixtures and are not part of every PR check. Use the existing Playwright CLI for focused Storefront desktop, mobile and keyboard checks with synthetic responses. Storefront smoke commands are documented in [`apps/web/storefront/README.md`](../../apps/web/storefront/README.md); the live API smoke is read-only.
 
-Automated tests do not establish production merchant capabilities, deployed DNS/WAF/origin restrictions, external webhook delivery, backup scheduling/restore, monitoring, or owner UAT. Verify these separately using [`docs/provider-adapters.md`](provider-adapters.md), [`docs/operations.md`](operations.md), and [`infra/backup/README.md`](../infra/backup/README.md).
+Automated tests do not establish production merchant capabilities, deployed DNS/WAF/origin restrictions, external webhook delivery, backup scheduling/restore, monitoring, or owner UAT. Verify these separately using [`docs/integrations/provider-adapters.md`](../integrations/provider-adapters.md), [`docs/operations/deployment-and-recovery.md`](../operations/deployment-and-recovery.md), and [`infra/backup/README.md`](../../infra/backup/README.md).
 
 ## PR evidence
 

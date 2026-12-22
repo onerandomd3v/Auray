@@ -43,6 +43,8 @@ type AcceptedPolicyRow = PolicyRow & { acceptedAt: string };
 type SqlExecutor = Pick<Database, "execute">;
 export type PolicyTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
+export const INITIAL_POLICY_FILE_PATH = "docs/features/business-policy.md";
+// Audit provenance identifies the file at the pinned approval commit.
 export const INITIAL_POLICY_SOURCE_PATH = "docs/business-policy.md";
 export const INITIAL_POLICY_SOURCE_COMMIT = "bb51f71413b67dd90f2331c98768c223bd05dd77";
 export const INITIAL_POLICY_CONTENT_SHA256 = "8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b";

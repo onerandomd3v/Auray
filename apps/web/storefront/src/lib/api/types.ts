@@ -1,5 +1,5 @@
 /**
- * Types for the public commerce contract (docs/public-commerce.openapi.json).
+ * Types for the public commerce contract (docs/api/public-commerce.openapi.json).
  * Keep in sync with the OpenAPI source; the storefront must depend on documented fields only.
  */
 import type { Availability, DeliveryPaymentStatus, FulfilmentStatus, OrderStatus, PaymentStatus } from "../../components/ui/status";

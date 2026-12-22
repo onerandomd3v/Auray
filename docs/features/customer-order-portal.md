@@ -190,6 +190,6 @@ Use isolated PostgreSQL integration tests for OTP, claim and session races, exac
 
 - Guest receipt contract and recovery boundary: [guest order lifecycle](guest-order-lifecycle.md).
 - Existing owner-only operational profiles and profile-based order history: [customer management](customer-management.md).
-- Existing public guest API shapes: [public commerce API](public-commerce-api.md) and [OpenAPI](public-commerce.openapi.json).
+- Existing public guest API shapes: [public commerce API](../api/public-commerce-api.md) and [OpenAPI](../api/public-commerce.openapi.json).
 - Current API authorities: `apps/api/src/commerce/checkout.controller.ts`, `commerce.service.ts`, `refund.service.ts`, `order-payment-state.sql.ts`, `apps/api/src/notifications/notifications.service.ts`, and `apps/api/src/database/schema.ts`.
-- Existing separate Admin authentication and MCP boundaries: [Admin authentication](admin-authentication.md), [MCP architecture](mcp-architecture.md), and [MCP security](mcp-security.md).
+- Existing separate Admin authentication and MCP boundaries: [Admin authentication](../security/admin-authentication.md), [MCP architecture](../integrations/mcp-architecture.md), and [MCP security](../security/mcp-security.md).

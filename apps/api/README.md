@@ -17,11 +17,11 @@ The API never sets browser cookies. The Admin BFF owns the browser session bound
 
 PostgreSQL transactions enforce idempotent checkout, exact order snapshots, policy-version acceptance, variant-level stock reservation and reconciliation. Provider calls happen outside database transactions. Bachs confirms product payment; browser redirects and webhook payloads alone never establish payment. Delivery is quoted and recorded as an off-site payment observation and is not collected by this API. Email is queued transactionally and dispatched by a separate scheduled command. Product media is validated and stored through the object-storage adapter.
 
-The public storefront contract is documented in [`docs/public-commerce-api.md`](../../docs/public-commerce-api.md). Security and policy invariants are in [`docs/security.md`](../../docs/security.md), [`docs/guest-order-lifecycle.md`](../../docs/guest-order-lifecycle.md), and [`docs/policy-versioning.md`](../../docs/policy-versioning.md). Provider configuration and verification limits are in [`docs/provider-adapters.md`](../../docs/provider-adapters.md).
+The public storefront contract is documented in [`docs/api/public-commerce-api.md`](../../docs/api/public-commerce-api.md). Security and policy invariants are in [`docs/security/security-boundaries.md`](../../docs/security/security-boundaries.md), [`docs/features/guest-order-lifecycle.md`](../../docs/features/guest-order-lifecycle.md), and [`docs/features/policy-versioning.md`](../../docs/features/policy-versioning.md). Provider configuration and verification limits are in [`docs/integrations/provider-adapters.md`](../../docs/integrations/provider-adapters.md).
 
 ## Local setup and commands
 
-Use the repository's [development guide](../../docs/development.md) for PostgreSQL setup, migrations, initial policy activation, owner bootstrap and environment configuration. Useful API commands from the repository root:
+Use the repository's [development guide](../../docs/development/local-development.md) for PostgreSQL setup, migrations, initial policy activation, owner bootstrap and environment configuration. Useful API commands from the repository root:
 
 ```bash
 pnpm --filter @auray/api dev
@@ -33,4 +33,4 @@ pnpm --filter @auray/api build
 
 The API test suite contains unit/HTTP tests and PostgreSQL integration tests. Set `AURAY_TEST_DATABASE_URL` to the isolated local `auray_test` database before running it; never use the persistent development or production database for integration tests. CI provisions a separate PostgreSQL service for this suite.
 
-Tests are grouped by domain under `test/`; the package test command discovers nested `*.test.ts` files and runs them serially. The independent compiled-script entry-point check is `node --test apps/api/test/jobs/script-build.test.mjs` from the repository root after building the API. See the [testing guide](../../docs/testing.md#test-directory-organization).
+Tests are grouped by domain under `test/`; the package test command discovers nested `*.test.ts` files and runs them serially. The independent compiled-script entry-point check is `node --test apps/api/test/jobs/script-build.test.mjs` from the repository root after building the API. See the [testing guide](../../docs/testing/testing-and-verification.md#test-directory-organization).

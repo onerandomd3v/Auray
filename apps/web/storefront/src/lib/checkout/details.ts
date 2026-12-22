@@ -8,7 +8,7 @@ export type DetailsDraft = Record<DetailsField, string> & { sameWhatsappAsPhone:
 
 export const EMPTY_DETAILS: DetailsDraft = { name: "", email: "", phone: "", whatsapp: "", sameWhatsappAsPhone: true, phoneRegion: "NG", orderNote: "", line1: "", line2: "", city: "", state: "", postalCode: "", country: "NG" };
 
-/** Contract limits (docs/public-commerce.openapi.json → GuestDetails, DeliveryAddress). */
+/** Contract limits (docs/api/public-commerce.openapi.json → GuestDetails, DeliveryAddress). */
 export const DETAILS_LIMITS: Record<DetailsField, number> = {
   name: 240,
   email: 320,

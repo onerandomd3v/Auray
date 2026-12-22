@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createDatabase } from "../../src/database/client.js";
-import { PolicyService, INITIAL_POLICY_SOURCE_PATH } from "../../src/policies/policy.service.js";
+import { PolicyService, INITIAL_POLICY_FILE_PATH } from "../../src/policies/policy.service.js";
 import { loadApiLocalEnv, resolveApiPackageRoot } from "../../src/config/local-env.js";
 
 loadApiLocalEnv();
@@ -16,7 +16,7 @@ export async function activateInitialPolicy(): Promise<void> {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is required for initial policy activation.");
 
-  const content = await readFile(resolve(repositoryRoot, INITIAL_POLICY_SOURCE_PATH), "utf8");
+  const content = await readFile(resolve(repositoryRoot, INITIAL_POLICY_FILE_PATH), "utf8");
   const { db, pool } = createDatabase(connectionString);
   try {
     const result = await new PolicyService(db).activateInitialPolicy(content);

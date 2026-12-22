@@ -4,7 +4,7 @@
 
 ## Configuration
 
-See the [environment configuration guide](env-guide.md) for the complete variable reference and provider account setup checklist.
+See the [environment configuration guide](../env-guide.md) for the complete variable reference and provider account setup checklist.
 
 Provider settings are read by the API process. Local API startup remains possible without provider credentials, but an operation that needs an unconfigured provider fails with a sanitized configuration error. Bachs defaults to sandbox; production requires explicit `BACHS_ENVIRONMENT=production`.
 
@@ -17,11 +17,11 @@ Keep credentials in the server environment. Never copy production credentials in
 
 ## Payment boundary
 
-The commerce service persists checkout and payment state; the Bachs adapter performs provider requests, verifies raw-body V2 HMAC signatures and timestamps, and normalizes provider outcomes. Payment initiation uses the stored order amount in integer NGN kobo, a stable idempotency identity and allowlisted return URLs. A timeout is ambiguous: retain the reservation and reconcile the existing request before retrying. Signed webhooks are durable hints; inquiry and exact reference, amount and currency matching determine payment state. Provider calls do not run inside PostgreSQL transactions. Refunds are initiated only by authorized owner operations and remain distinct from the original charge until provider outcome is confirmed. See [guest order lifecycle](guest-order-lifecycle.md), [public commerce API](public-commerce-api.md), and [operations](operations.md).
+The commerce service persists checkout and payment state; the Bachs adapter performs provider requests, verifies raw-body V2 HMAC signatures and timestamps, and normalizes provider outcomes. Payment initiation uses the stored order amount in integer NGN kobo, a stable idempotency identity and allowlisted return URLs. A timeout is ambiguous: retain the reservation and reconcile the existing request before retrying. Signed webhooks are durable hints; inquiry and exact reference, amount and currency matching determine payment state. Provider calls do not run inside PostgreSQL transactions. Refunds are initiated only by authorized owner operations and remain distinct from the original charge until provider outcome is confirmed. See [guest order lifecycle](../features/guest-order-lifecycle.md), [public commerce API](../api/public-commerce-api.md), and [operations](../operations/deployment-and-recovery.md).
 
 ## Email and media boundaries
 
-SendByte signatures are verified from original request bytes. The `webhook-id` header supplies delivery-event identity because the payload has no root event ID. Email messages are enqueued transactionally in PostgreSQL and dispatched by a scheduled one-shot command; dispatch scheduling and recovery are described in [operations](operations.md). A provider accepting a message is not proof that it reached an inbox.
+SendByte signatures are verified from original request bytes. The `webhook-id` header supplies delivery-event identity because the payload has no root event ID. Email messages are enqueued transactionally in PostgreSQL and dispatched by a scheduled one-shot command; dispatch scheduling and recovery are described in [operations](../operations/deployment-and-recovery.md). A provider accepting a message is not proof that it reached an inbox.
 
 R2 uses the AWS S3 SDK with region `auto` and a configured HTTPS endpoint. Product uploads are authorized by the API and validated from decoded file content before storage; only controlled public media URLs are returned. Storage credentials never reach the browser.
 

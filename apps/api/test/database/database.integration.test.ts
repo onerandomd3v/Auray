@@ -23,7 +23,7 @@ import type Provider from "oidc-provider";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../../src/inventory/inventory-reservation.service.js";
 import { queryInventoryAnalytics } from "../../src/analytics/queries/inventory-analytics.js";
-import { PolicyService, type PolicyTransaction } from "../../src/policies/policy.service.js";
+import { INITIAL_POLICY_CONTENT_SHA256, INITIAL_POLICY_FILE_PATH, INITIAL_POLICY_SOURCE_COMMIT, INITIAL_POLICY_SOURCE_PATH, PolicyService, type PolicyTransaction } from "../../src/policies/policy.service.js";
 import { CommerceService } from "../../src/commerce/commerce.service.js";
 import { PaymentService } from "../../src/commerce/payment.service.js";
 import { RefundService } from "../../src/commerce/refund.service.js";
@@ -4033,7 +4033,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     assert.ok(ownerSelectedLogin.challengeToken, "only the owner-selected password can start login after operator recovery");
   });
   const policyService = new PolicyService(db);
-  const approvedPolicyContent = await readFile(new URL("../../../../docs/business-policy.md", import.meta.url), "utf8");
+  const approvedPolicyContent = await readFile(new URL(`../../../../${INITIAL_POLICY_FILE_PATH}`, import.meta.url), "utf8");
   const initialActivations = await Promise.all([
     policyService.activateInitialPolicy(approvedPolicyContent),
     policyService.activateInitialPolicy(approvedPolicyContent),
@@ -4044,6 +4044,18 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   const policyId = initialActivations[0]!.versionId;
   assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 1);
   assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), 2);
+  assert.equal(INITIAL_POLICY_SOURCE_PATH, "docs/business-policy.md", "the approved commit retains its original source path");
+  const initialPolicyAudits = await pool.query<{ details: Record<string, unknown> }>(
+    "select details from audit_events where action like 'policy.initial_%'",
+  );
+  for (const { details } of initialPolicyAudits.rows) {
+    assert.deepEqual(details, {
+      version: 1,
+      sourcePath: INITIAL_POLICY_SOURCE_PATH,
+      sourceCommit: INITIAL_POLICY_SOURCE_COMMIT,
+      contentSha256: INITIAL_POLICY_CONTENT_SHA256,
+    });
+  }
   await assert.rejects(policyService.activateInitialPolicy(`${approvedPolicyContent}Changed`), { status: 409 });
   const { rows: categoryRows } = await pool.query<{ id: string }>(
     "insert into product_categories (slug, name) values ('test-category', 'Test category') returning id",

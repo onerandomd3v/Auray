@@ -33,6 +33,6 @@ Payment status is derived from authoritative payment-attempt and successful refu
 
 No owner-authorized guest-detail correction endpoint exists. The UI keeps that action disabled and states the dependency. The guest read endpoint cannot be reused: its bearer token is private, read-only guest authorization and its projection intentionally omits customer contact/address. A future correction contract must define field validation, explicit owner authorization, an audit reason and immutable payment, amount, item-snapshot and policy-acceptance invariants before the UI enables it.
 
-Guest-order link recovery follows the same fail-closed boundary. The order page displays a disabled recovery action and the API route is unavailable through the BFF. The proposed support-case verification and handoff procedures are documented in [guest order lifecycle](guest-order-lifecycle.md); neither is active until explicitly approved by the project owner.
+Guest-order link recovery follows the same fail-closed boundary. The order page displays a disabled recovery action and the API route is unavailable through the BFF. The proposed support-case verification and handoff procedures are documented in [guest order lifecycle](../features/guest-order-lifecycle.md); neither is active until explicitly approved by the project owner.
 
 These read routes do not mutate orders, refunds or fulfilment. Refund mutations use separately authorized owner routes; fulfilment and off-platform delivery mutations are documented in [fulfilment API](fulfilment-api.md).
