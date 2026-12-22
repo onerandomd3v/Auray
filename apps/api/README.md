@@ -32,3 +32,5 @@ pnpm --filter @auray/api build
 ```
 
 The API test suite contains unit/HTTP tests and PostgreSQL integration tests. Set `AURAY_TEST_DATABASE_URL` to the isolated local `auray_test` database before running it; never use the persistent development or production database for integration tests. CI provisions a separate PostgreSQL service for this suite.
+
+Tests are grouped by domain under `test/`; the package test command discovers nested `*.test.ts` files and runs them serially. The independent compiled-script entry-point check is `node --test apps/api/test/jobs/script-build.test.mjs` from the repository root after building the API. See the [testing guide](../../docs/testing.md#test-directory-organization).

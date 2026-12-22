@@ -8,7 +8,7 @@
     "start": "next start --port 3000",
     "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --tsconfig tsconfig.test.json --import ./test/register-assets.mjs --test test/*.test.ts test/*.test.tsx",
+    "test": "tsx --tsconfig tsconfig.test.json --import ./test/support/register-assets.mjs --test \"test/**/*.test.ts\" \"test/**/*.test.tsx\"",
     "smoke:live": "tsx --tsconfig tsconfig.test.json scripts/live-smoke.ts",
     "smoke:site": "tsx --tsconfig tsconfig.test.json scripts/site-smoke.ts"
   },
