@@ -98,22 +98,67 @@ test("a provisional single-document draft is hidden and must be replaced by a co
   assert.equal((await adapter.getDraft())?.content, legacyContent, "the owner must save the replacement explicitly");
 });
 
-test("an active policy can be read one document at a time without creating a draft", async () => {
+test("draft preview shows working edits and published policy remains separately available", async () => {
   const adapter = createMockPolicyAdapter();
   const current = await adapter.getCurrent();
   assert.ok(current);
   renderPolicies(adapter);
-  await testing.screen.findByRole("button", { name: "Preview" });
+  const editor = await testing.screen.findByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  testing.fireEvent.change(editor, { target: { value: "# Terms and Conditions\n\nUnsaved working text." } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Preview" }));
-  const terms = testing.screen.getByLabelText("Terms and Conditions preview");
-  assert.match(terms.textContent ?? "", /Sample terms copy/);
-  assert.ok(testing.screen.getByRole("tab", { name: /Terms and Conditions, Published/ }));
+  assert.match(testing.screen.getByLabelText("Terms and Conditions preview").textContent ?? "", /Unsaved working text/);
+  assert.equal(testing.screen.queryByText(/Sample terms copy/), null, "the draft preview does not substitute published copy");
+  assert.ok(testing.screen.getByText(/Preview includes unsaved changes/));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "View history" }));
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "View published version 1" }));
+  await testing.screen.findByRole("heading", { name: "Published version 1" });
+  assert.match(document.body.textContent ?? "", /Sample terms copy/, "published copy remains available in the labelled read-only history view");
+});
+
+test("discarding edits restores the saved draft or the empty draft baseline", async () => {
+  const adapter = createMockPolicyAdapter();
+  renderPolicies(adapter);
+  let editor = await testing.screen.findByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  assert.equal(testing.screen.getByRole("button", { name: "Create draft" }).hasAttribute("disabled"), true, "the empty unsaved draft starts clean");
+  testing.fireEvent.change(editor, { target: { value: "# Terms and Conditions\n\nUnsaved text." } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Discard edits" }));
+  editor = testing.screen.getByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  assert.equal(editor.value, "", "discard without a saved draft restores the empty baseline");
+  assert.equal(testing.screen.getByRole("button", { name: "Create draft" }).hasAttribute("disabled"), true);
+  testing.cleanup();
+
+  const savedAdapter = createMockPolicyAdapter();
+  const savedContent = bundleContent("Saved wording to restore.");
+  await savedAdapter.saveDraft(savedContent, null);
+  renderPolicies(savedAdapter);
+  editor = await testing.screen.findByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  testing.fireEvent.change(editor, { target: { value: "# Terms and Conditions\n\nAnother unsaved edit." } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Discard edits" }));
+  editor = testing.screen.getByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  assert.equal(editor.value, firstDocumentContent(savedContent), "discard with a saved draft restores its saved content");
+  assert.equal(testing.screen.queryByRole("button", { name: "Discard edits" }), null);
+  testing.cleanup();
+});
+
+test("a draftless published view stays clearly labelled in published history", async () => {
+  const adapter = createMockPolicyAdapter();
+  renderPolicies(adapter);
+  await testing.screen.findByLabelText("Terms and Conditions content");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Preview" }));
+  assert.ok(testing.screen.getByText(/Previewing the new working draft/i));
+  assert.ok(testing.screen.getByRole("tab", { name: /Terms and Conditions, Needs text/ }));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "View history" }));
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "View published version 1" }));
+  await testing.screen.findByRole("heading", { name: "Published version 1" });
+  assert.match(document.body.textContent ?? "", /Sample terms copy/);
+  assert.ok(testing.screen.getByText(/Read only/));
   testing.fireEvent.click(testing.screen.getByRole("tab", { name: /Privacy Policy/ }));
-  assert.ok(testing.screen.getByRole("heading", { name: "Privacy Policy" }));
+  assert.ok(testing.screen.getAllByRole("heading", { name: "Privacy Policy" }).length > 0);
   assert.equal(await adapter.getDraft(), null);
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Edit" }));
   assert.equal((testing.screen.getByLabelText("Privacy Policy content") as HTMLTextAreaElement).value, "", "editing starts a new empty draft instead of changing the published copy");
   assert.equal(await adapter.getDraft(), null, "starting an empty draft does not copy or save the active policy");
+  testing.cleanup();
 });
 
 test("oversized serialized bundle stays intact and every unsaved document remains editable", async () => {
@@ -192,12 +237,13 @@ test("invalid draft text is announced and is not sent to the adapter", async () 
     async saveDraft(content, revision) { calls += 1; return base.saveDraft(content, revision); },
   };
   renderPolicies(adapter);
-  await testing.screen.findByLabelText("Terms and Conditions content");
+  const editor = await testing.screen.findByLabelText("Terms and Conditions content") as HTMLTextAreaElement;
+  testing.fireEvent.change(editor, { target: { value: "# Terms and Conditions\n\nIncomplete text." } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create draft" }));
-  await testing.screen.findByText("Complete the Terms and Conditions before saving or publishing.");
+  await testing.screen.findByText("Complete the Returns and Refund Policy before saving or publishing.");
   assert.equal(calls, 0);
   fillAllDocuments("Reviewed terms.");
-  assert.equal(testing.screen.queryByText("Complete the Terms and Conditions before saving or publishing."), null);
+  assert.equal(testing.screen.queryByText("Complete the Returns and Refund Policy before saving or publishing."), null);
 });
 
 test("failed draft save keeps text and can be retried", async () => {
@@ -467,7 +513,7 @@ test("workspace refresh refuses a preview from a different draft revision", asyn
   renderPolicies(adapter);
   await testing.screen.findByText("Policy data could not be loaded");
   assert.match(testing.screen.getByRole("alert").textContent ?? "", /saved draft changed while its preview was loading/i);
-  assert.equal(testing.screen.queryByLabelText("Terms and Conditions"), null);
+  assert.equal(testing.screen.queryByLabelText("Terms and Conditions content"), null);
   assert.equal(testing.screen.queryByText("Preview revision five"), null);
 });
 

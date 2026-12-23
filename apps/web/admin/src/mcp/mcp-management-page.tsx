@@ -14,6 +14,7 @@ type Integration = { id: string; clientId: string; name: string; applicationType
 type Activity = { action: string; outcome: string; occurredAt: string; clientName: string | null; details: Record<string, unknown> & { tool?: string; clientId?: string; requestId?: string } };
 type ActionActivity = { action: string; outcome: string; occurredAt: string; clientName: string; details: { actionId: string; capability: string; target: string; risk: string; status: string } };
 type ScopeOption = { id: string; label: string; description: string };
+type SubmitResult = { requestSucceeded: boolean; stateConfirmed: boolean; error?: string };
 
 const scopes: ScopeOption[] = [
   { id: "mcp:diagnostic", label: "MCP diagnostic", description: "Check that the authorized transport is responding. No business data." },
@@ -57,6 +58,8 @@ export function McpManagementPage() {
   const [writeCode, setWriteCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [dialogError, setDialogError] = useState("");
+  const [mutationNeedsRefresh, setMutationNeedsRefresh] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clientId, setClientId] = useState("");
   const [clientName, setClientName] = useState("");
@@ -69,7 +72,7 @@ export function McpManagementPage() {
   const [connectDialogOpen, setConnectDialogOpen] = useState(false);
   const [gateDialog, setGateDialog] = useState<"access-on" | "access-off" | "writes-on" | "writes-off" | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<Integration | null>(null);
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     setLoading(true); setError("");
     try {
       const [status, registered, events, pending, actionEvents] = await Promise.all([
@@ -77,39 +80,95 @@ export function McpManagementPage() {
       ]) as [{ data?: State }, { data?: Integration[] }, { data?: Activity[] }, { data?: PendingAction[] }, { data?: ActionActivity[] }];
       setState(status.data ?? null); setIntegrations(registered.data ?? []); setActivity(events.data ?? []); setActions(pending.data ?? []); setActionActivity(actionEvents.data ?? []);
       setSelectedScopes(Object.fromEntries((registered.data ?? []).map((entry) => [entry.id, entry.scopes])));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP settings could not be loaded."); }
+      setMutationNeedsRefresh(false);
+      return true;
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP settings could not be loaded."); return false; }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  async function submit(path: string, method: string, body: unknown): Promise<boolean> {
+  async function submit(path: string, method: string, body: unknown): Promise<SubmitResult> {
+    if (mutationNeedsRefresh) {
+      const message = "Refresh MCP settings before submitting another change.";
+      setError(message);
+      return { requestSucceeded: false, stateConfirmed: false, error: message };
+    }
     setSaving(true); setError("");
-    try { await jsonRequest(path, method, body); await load(); return true; }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "The MCP change could not be saved."); return false; }
-    finally { setSaving(false); }
+    try {
+      try { await jsonRequest(path, method, body); }
+      catch (cause) {
+        const message = cause instanceof Error ? cause.message : "The MCP change could not be saved.";
+        setError(message);
+        return { requestSucceeded: false, stateConfirmed: false, error: message };
+      }
+      const stateConfirmed = await load();
+      if (!stateConfirmed) {
+        setMutationNeedsRefresh(true);
+        setError("The MCP request was accepted, but current state could not be confirmed. Refresh settings before making another change.");
+        return { requestSucceeded: true, stateConfirmed: false };
+      }
+      return { requestSucceeded: true, stateConfirmed: true };
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function closeConnectDialog() {
+    setConnectDialogOpen(false);
+    setDialogError("");
+  }
+
+  function closeGateDialog() {
+    setPassword(""); setCode(""); setWritePassword(""); setWriteCode("");
+    setDialogError("");
+    setGateDialog(null);
+  }
+
+  function closeDisconnectDialog() {
+    setDisconnectTarget(null);
+    setDialogError("");
+  }
+
+  async function refreshFromDialog(closeDialog: () => void) {
+    setSaving(true);
+    const refreshed = await load();
+    setSaving(false);
+    if (refreshed) closeDialog();
+    else setDialogError("MCP settings still could not be refreshed. Try again before making another change.");
   }
 
   async function register(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const succeeded = await submit("/api/admin/mcp/integrations", "POST", { clientId, name: clientName, applicationType, redirectUris: redirectUris.split(/\r?\n/).map((value) => value.trim()).filter(Boolean) });
-    if (succeeded) { setClientId(""); setClientName(""); setRedirectUris(""); setConnectDialogOpen(false); }
+    const result = await submit("/api/admin/mcp/integrations", "POST", { clientId, name: clientName, applicationType, redirectUris: redirectUris.split(/\r?\n/).map((value) => value.trim()).filter(Boolean) });
+    if (!result.requestSucceeded) setDialogError(result.error ?? "The application could not be connected.");
+    else {
+      setClientId(""); setClientName(""); setRedirectUris("");
+      if (result.stateConfirmed) closeConnectDialog();
+      else setDialogError("The connection request was accepted, but current MCP state could not be confirmed. Refresh settings before taking another action.");
+    }
   }
 
   async function confirmGateChange() {
     if (!gateDialog || !state) return;
     const isAccess = gateDialog.startsWith("access");
     const enabled = gateDialog.endsWith("on");
-    const succeeded = await submit(isAccess ? "/api/admin/mcp/access" : "/api/admin/mcp/writes", "PATCH", enabled
+    const result = await submit(isAccess ? "/api/admin/mcp/access" : "/api/admin/mcp/writes", "PATCH", enabled
       ? isAccess ? { enabled: true, password, code } : { enabled: true, password: writePassword, code: writeCode }
       : { enabled: false });
-    if (succeeded) {
-      setPassword(""); setCode(""); setWritePassword(""); setWriteCode(""); setGateDialog(null);
+    if (!result.requestSucceeded) setDialogError(result.error ?? "The MCP gate could not be changed.");
+    else if (result.stateConfirmed) closeGateDialog();
+    else {
+      setPassword(""); setCode(""); setWritePassword(""); setWriteCode("");
+      setDialogError("The gate change was accepted, but current MCP state could not be confirmed. Refresh settings before taking another action.");
     }
   }
 
   async function disconnectIntegration() {
     if (!disconnectTarget) return;
-    if (await submit(`/api/admin/mcp/integrations/${disconnectTarget.id}`, "DELETE", {})) setDisconnectTarget(null);
+    const result = await submit(`/api/admin/mcp/integrations/${disconnectTarget.id}`, "DELETE", {});
+    if (!result.requestSucceeded) setDialogError(result.error ?? "The application could not be disconnected.");
+    else if (result.stateConfirmed) closeDisconnectDialog();
+    else setDialogError("The disconnect request was accepted, but current MCP state could not be confirmed. Refresh settings before taking another action.");
   }
 
   async function copyValue(kind: "endpoint" | "config", value: string) {
@@ -135,7 +194,7 @@ export function McpManagementPage() {
 
   return <div className="grid gap-8">
     <PageHeader title="MCP" description="Manage connected applications and the business actions they can request." />
-    {error && <Feedback title="MCP settings need attention">{error}</Feedback>}
+    {error && <Feedback title="MCP settings need attention" action={<Button variant="quiet" disabled={loading || saving} onClick={() => void load()}>Refresh settings</Button>}>{error}</Feedback>}
     {loading && !state ? <LoadingState label="Loading MCP settings" /> : state ? <>
       <section className="grid gap-5 border-b border-border pb-6" aria-labelledby="mcp-access-title">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -145,7 +204,7 @@ export function McpManagementPage() {
         {!state.endpointConfigured && <p className="m-0 border border-warning-border bg-warning-bg p-3 text-small">The public endpoint or OAuth setup is incomplete. Ask your technical administrator to finish deployment setup before enabling access.</p>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="m-0 max-w-prose text-small text-text-muted">Owner access controls whether connected applications can request authorization.</p>
-          <Button variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled))} onClick={() => setGateDialog(state.ownerAccessEnabled ? "access-off" : "access-on")}>{state.ownerAccessEnabled ? "Turn off access" : "Turn on access"}</Button>
+          <Button variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || mutationNeedsRefresh || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled))} onClick={() => { setDialogError(""); setGateDialog(state.ownerAccessEnabled ? "access-off" : "access-on"); }}>{state.ownerAccessEnabled ? "Turn off access" : "Turn on access"}</Button>
         </div>
       </section>
 
@@ -157,18 +216,18 @@ export function McpManagementPage() {
         <dl className="grid gap-3 text-small sm:grid-cols-2"><div><dt className="text-caption text-text-muted">Owner gate</dt><dd className="m-0">{state.writeGateEnabled ? "On" : "Off"}</dd></div><div><dt className="text-caption text-text-muted">Deployment and capability allowlist</dt><dd className="m-0">{state.writeDeploymentConfigured ? "Configured" : "Disabled or unavailable"}</dd></div></dl>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="m-0 max-w-prose text-caption text-text-muted">Turning this gate off invalidates pending approvals. Enabling it requires owner password and authenticator verification.</p>
-          <Button variant={state.writeGateEnabled ? "danger" : "secondary"} disabled={saving || (!state.writeGateEnabled && !state.writeDeploymentConfigured)} onClick={() => setGateDialog(state.writeGateEnabled ? "writes-off" : "writes-on")}>{state.writeGateEnabled ? "Turn off business changes" : "Turn on business changes"}</Button>
+          <Button variant={state.writeGateEnabled ? "danger" : "secondary"} disabled={saving || mutationNeedsRefresh || (!state.writeGateEnabled && !state.writeDeploymentConfigured)} onClick={() => { setDialogError(""); setGateDialog(state.writeGateEnabled ? "writes-off" : "writes-on"); }}>{state.writeGateEnabled ? "Turn off business changes" : "Turn on business changes"}</Button>
         </div>
       </section>
 
       <section className="grid gap-4 border-b border-border pb-6" aria-labelledby="mcp-integrations-title">
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 id="mcp-integrations-title" className="m-0 font-display text-title font-normal">Connected applications</h2><p className="mb-0 mt-1 text-small text-text-muted">Registration identifies an application. It does not grant access.</p></div><Button onClick={() => setConnectDialogOpen(true)}>Connect application</Button></div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 id="mcp-integrations-title" className="m-0 font-display text-title font-normal">Connected applications</h2><p className="mb-0 mt-1 text-small text-text-muted">Registration identifies an application. It does not grant access.</p></div><Button disabled={saving || mutationNeedsRefresh} onClick={() => { setDialogError(""); setConnectDialogOpen(true); }}>Connect application</Button></div>
         {integrations.length === 0 ? <p className="m-0 border-y border-border py-5 text-small text-text-muted">No applications are connected yet.</p> : <ul className="m-0 divide-y divide-border p-0">{integrations.map((entry) => <li key={entry.id} className="grid gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
           <div className="min-w-0"><div className="flex flex-wrap items-center gap-3"><h3 className="m-0 text-body-lg">{entry.name}</h3><Badge tone={entry.revoked ? "warning" : entry.consentedAt ? "success" : "neutral"}>{entry.revoked ? "Disconnected" : entry.consentedAt ? "Authorized" : "Registered"}</Badge></div><p className="mb-0 mt-1 break-all font-mono text-caption">{entry.clientId}</p><p className="mb-0 mt-1 text-caption text-text-muted">{entry.applicationType} · Last activity {entry.lastActivityAt ? new Date(entry.lastActivityAt).toLocaleString() : "None"}</p></div>
           <div className="flex flex-wrap items-center gap-2"><details className="group"><summary className="min-h-11 cursor-pointer px-3 py-2 text-small underline">Permissions and redirects</summary><div className="mt-2 grid min-w-0 gap-4 border border-border bg-surface-raised p-4 sm:min-w-[min(28rem,80vw)]">
             <div><h4 className="m-0 text-small">Redirect addresses</h4><ul className="mb-0 mt-2 grid gap-1 break-all pl-5 text-caption">{entry.redirects.map((uri) => <li key={uri}><code>{uri}</code></li>)}</ul></div>
             {!entry.revoked && entry.scopes.length > 0 && <fieldset className="grid gap-2 border-t border-border pt-3"><legend className="px-1 text-small">Available permissions · reductions only</legend>{scopes.filter((scope) => entry.scopes.includes(scope.id)).map((scope) => <label key={scope.id} className="flex gap-2 text-small"><input type="checkbox" checked={selectedScopes[entry.id]?.includes(scope.id) ?? false} onChange={(event) => setSelectedScopes((current) => ({ ...current, [entry.id]: event.target.checked ? [...(current[entry.id] ?? []), scope.id] : (current[entry.id] ?? []).filter((value) => value !== scope.id) }))} /><span><strong>{scope.label}</strong><span className="block text-caption text-text-muted">{scope.description}</span></span></label>)}<Button className="justify-self-start" variant="secondary" disabled={saving || !selectedScopes[entry.id] || selectedScopes[entry.id]?.length === 0 || selectedScopes[entry.id]?.length === entry.scopes.length} onClick={() => void submit(`/api/admin/mcp/integrations/${entry.id}/scopes`, "PATCH", { scopes: selectedScopes[entry.id] })}>Save reduced permissions</Button></fieldset>}{!entry.revoked && entry.scopes.length === 0 && <p className="m-0 border-t border-border pt-3 text-caption text-text-muted">No permissions have been granted.</p>}
-          </div></details>{!entry.revoked && <Button variant="danger" disabled={saving} onClick={() => setDisconnectTarget(entry)}>Disconnect application</Button>}</div>
+          </div></details>{!entry.revoked && <Button variant="danger" disabled={saving || mutationNeedsRefresh} onClick={() => { setDialogError(""); setDisconnectTarget(entry); }}>Disconnect application</Button>}</div>
         </li>)}</ul>}
       </section>
 
@@ -178,7 +237,7 @@ export function McpManagementPage() {
       </section>
 
       <section className="border-b border-border pb-6" aria-labelledby="mcp-activity-title">
-        <details><summary className="min-h-11 cursor-pointer text-title">Recent activity ({activity.length + actionActivity.length})</summary>
+        <details><summary id="mcp-activity-title" className="min-h-11 cursor-pointer text-title">Recent activity ({activity.length + actionActivity.length})</summary>
           {activity.length === 0 && actionActivity.length === 0 ? <p className="mb-0 mt-3 text-small text-text-muted">No MCP activity recorded.</p> : <div className="mt-3 grid gap-5">
             {activity.length > 0 && <div><h3 className="m-0 text-body">Application activity</h3><ul className="mb-0 mt-2 grid gap-2 p-0">{activity.map((entry, index) => <li key={`${entry.action}-${entry.occurredAt}-${index}`} className="flex flex-wrap justify-between gap-2 border-b border-border py-2 text-small"><span>{entry.action.startsWith("tool.") ? `${entry.outcome === "succeeded" ? "Attempted" : entry.outcome === "denied" ? "Denied" : "Failed"} ${entry.action.endsWith("write") ? "change" : "read"} · ${entry.details.tool ?? "tool"}` : entry.action.replaceAll(".", " ")} · {entry.clientName ?? "Auray"} · {entry.outcome}</span><time dateTime={entry.occurredAt}>{new Date(entry.occurredAt).toLocaleString()}</time></li>)}</ul><p className="mb-0 mt-2 text-caption text-text-muted">Tool arguments and results are excluded from this history.</p></div>}
             {actionActivity.length > 0 && <div><h3 className="m-0 text-body">Approval and action activity</h3><ul className="mb-0 mt-2 grid gap-2 p-0">{actionActivity.map((entry, index) => <li key={`${entry.details.actionId}-${entry.action}-${entry.occurredAt}-${index}`} className="grid gap-1 border-b border-border py-2 text-small sm:grid-cols-[1fr_auto]"><span><strong>{entry.action.replaceAll("_", " ")}</strong> · {entry.details.capability.replaceAll("_", " ")} · {entry.clientName} · {entry.outcome} · {entry.details.status}<br /><span className="text-caption text-text-muted">Target {entry.details.target} · {entry.details.risk} risk</span></span><time dateTime={entry.occurredAt}>{new Date(entry.occurredAt).toLocaleString()}</time></li>)}</ul></div>}
@@ -199,25 +258,28 @@ export function McpManagementPage() {
       </details>
     </> : <Feedback title="MCP settings are unavailable">Reload the page or contact the Auray technical contact.</Feedback>}
 
-    <Dialog open={connectDialogOpen} labelledBy="mcp-connect-dialog-title" describedBy="mcp-connect-dialog-description" cancelDisabled={saving} onCancel={() => setConnectDialogOpen(false)} className="shadow-overlay">
+    <Dialog open={connectDialogOpen} labelledBy="mcp-connect-dialog-title" describedBy="mcp-connect-dialog-description" cancelDisabled={saving} onCancel={closeConnectDialog} className="shadow-overlay">
       <h2 id="mcp-connect-dialog-title" className="m-0 font-display text-title font-normal">Connect application</h2><p id="mcp-connect-dialog-description" className="mt-3 text-small text-text-muted">Registration does not grant access. The owner still reviews each authorization request.</p>
+      {dialogError && <p role="alert" className="mt-4 border border-danger-border bg-danger-bg p-3 text-small">{dialogError}</p>}
       <form className="mt-5 grid gap-4" onSubmit={(event) => void register(event)}>
         <InputField id="client-id" label="Client ID" value={clientId} onChange={setClientId} hint="HTTPS URI with a non-root path. This identifies the app and is not proof of identity." />
         <InputField id="client-name" label="Application name" value={clientName} onChange={setClientName} />
         <Select id="client-type" label="Application type" value={applicationType} onChange={(event) => setApplicationType(event.currentTarget.value)}><option value="native">Native app</option><option value="web">Web app</option></Select>
         <Textarea id="redirect-uris" label="Redirect URIs" value={redirectUris} onChange={(event) => setRedirectUris(event.currentTarget.value)} hint="One per line. Web redirects use HTTPS. Native HTTP redirects use literal loopback IPs." />
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button type="button" variant="secondary" disabled={saving} onClick={() => setConnectDialogOpen(false)}>Cancel</Button><Button type="submit" disabled={saving || !clientId || !clientName || !redirectUris.trim()}>{saving ? "Connecting…" : "Connect application"}</Button></div>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button type="button" variant="secondary" disabled={saving} onClick={closeConnectDialog}>Cancel</Button>{mutationNeedsRefresh ? <Button type="button" disabled={saving || loading} onClick={() => void refreshFromDialog(closeConnectDialog)}>Refresh settings</Button> : <Button type="submit" disabled={saving || !clientId || !clientName || !redirectUris.trim()}>{saving ? "Connecting…" : "Connect application"}</Button>}</div>
       </form>
     </Dialog>
-    <Dialog open={gateDialog !== null} labelledBy="mcp-gate-dialog-title" describedBy="mcp-gate-dialog-description" cancelDisabled={saving} onCancel={() => setGateDialog(null)} className="shadow-overlay">
+    <Dialog open={gateDialog !== null} labelledBy="mcp-gate-dialog-title" describedBy="mcp-gate-dialog-description" cancelDisabled={saving} onCancel={closeGateDialog} className="shadow-overlay">
       <h2 id="mcp-gate-dialog-title" className="m-0 font-display text-title font-normal">{gateDialog === "access-on" ? "Turn on MCP access?" : gateDialog === "access-off" ? "Turn off MCP access?" : gateDialog === "writes-on" ? "Turn on business changes?" : "Turn off business changes?"}</h2>
       <p id="mcp-gate-dialog-description" className="mt-3 text-small text-text-muted">{gateDialog?.startsWith("writes") ? gateDialog === "writes-off" ? "Turning this off invalidates pending approvals. Deployment controls and application permissions remain separate." : "Enabling this owner gate still requires deployment configuration, capability allowlisting and an application permission." : gateDialog === "access-off" ? "Connected applications will no longer be able to request authorization." : "Owner password and authenticator verification are required to enable access."}</p>
+      {dialogError && <p role="alert" className="mt-4 border border-danger-border bg-danger-bg p-3 text-small">{dialogError}</p>}
       {gateDialog?.endsWith("on") && <div className="mt-5 grid gap-3"><InputField id="mcp-gate-password" label="Confirm owner password" type="password" value={gateDialog.startsWith("access") ? password : writePassword} onChange={gateDialog.startsWith("access") ? setPassword : setWritePassword} /><InputField id="mcp-gate-code" label="Authenticator code" value={gateDialog.startsWith("access") ? code : writeCode} onChange={gateDialog.startsWith("access") ? setCode : setWriteCode} /></div>}
-      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button variant="secondary" disabled={saving} onClick={() => setGateDialog(null)}>Cancel</Button><Button variant={gateDialog?.endsWith("off") ? "danger" : "primary"} disabled={saving || (gateDialog?.endsWith("on") && (gateDialog.startsWith("access") ? (!password || !/^\d{6}$/.test(code)) : (!writePassword || !/^\d{6}$/.test(writeCode))))} onClick={() => void confirmGateChange()}>{saving ? "Saving…" : gateDialog?.endsWith("off") ? "Turn off" : "Confirm and turn on"}</Button></div>
+      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button variant="secondary" disabled={saving} onClick={closeGateDialog}>Cancel</Button>{mutationNeedsRefresh ? <Button type="button" disabled={saving || loading} onClick={() => void refreshFromDialog(closeGateDialog)}>Refresh settings</Button> : <Button variant={gateDialog?.endsWith("off") ? "danger" : "primary"} disabled={saving || (gateDialog?.endsWith("on") && (gateDialog.startsWith("access") ? (!password || !/^\d{6}$/.test(code)) : (!writePassword || !/^\d{6}$/.test(writeCode))))} onClick={() => void confirmGateChange()}>{saving ? "Saving…" : gateDialog?.endsWith("off") ? "Turn off" : "Confirm and turn on"}</Button>}</div>
     </Dialog>
-    <Dialog open={disconnectTarget !== null} labelledBy="mcp-disconnect-title" describedBy="mcp-disconnect-description" cancelDisabled={saving} onCancel={() => setDisconnectTarget(null)} className="shadow-overlay">
-      <h2 id="mcp-disconnect-title" className="m-0 font-display text-title font-normal">Disconnect application?</h2><p id="mcp-disconnect-description" className="mt-3 text-small text-text-muted">{disconnectTarget?.name} will be blocked from future requests immediately. You can register it again later.</p>
-      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button variant="secondary" disabled={saving} onClick={() => setDisconnectTarget(null)}>Keep connected</Button><Button variant="danger" disabled={saving} onClick={() => void disconnectIntegration()}>{saving ? "Disconnecting…" : "Disconnect application"}</Button></div>
+    <Dialog open={disconnectTarget !== null} labelledBy="mcp-disconnect-title" describedBy="mcp-disconnect-description" cancelDisabled={saving} onCancel={closeDisconnectDialog} className="shadow-overlay">
+      <h2 id="mcp-disconnect-title" className="m-0 font-display text-title font-normal">Disconnect application?</h2><p id="mcp-disconnect-description" className="mt-3 text-small text-text-muted">{disconnectTarget?.name} will be blocked from future requests immediately.</p>
+      {dialogError && <p role="alert" className="mt-4 border border-danger-border bg-danger-bg p-3 text-small">{dialogError}</p>}
+      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button variant="secondary" disabled={saving} onClick={closeDisconnectDialog}>Keep connected</Button>{mutationNeedsRefresh ? <Button type="button" disabled={saving || loading} onClick={() => void refreshFromDialog(closeDisconnectDialog)}>Refresh settings</Button> : <Button variant="danger" disabled={saving} onClick={() => void disconnectIntegration()}>{saving ? "Disconnecting…" : "Disconnect application"}</Button>}</div>
     </Dialog>
   </div>;
 }

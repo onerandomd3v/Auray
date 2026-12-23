@@ -17,6 +17,7 @@ import { usePolicyAdapter } from "./use-policy-adapter";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "./types";
 
 const maximumPolicyLength = 100_000;
+const emptyDraftContent = serializePolicyBundleDraft(createEmptyPolicyBundle());
 type ShellComponent = ComponentType<{ children: ReactNode }>;
 type PublicationReview = Readonly<{
   draftRevision: number;
@@ -125,7 +126,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       if (!isCurrentRequest()) return;
       setDraft(nextDraft);
       if (replaceEditor) {
-        const content = nextDraft?.content ?? serializePolicyBundleDraft(createEmptyPolicyBundle());
+        const content = nextDraft?.content ?? emptyDraftContent;
         draftContentRef.current = content;
         setDraftContent(content);
       }
@@ -180,7 +181,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   const saving = activeOperation === "save";
   const publishing = activeOperation === "publish";
   const operationBusy = activeOperation !== null;
-  const dirty = draftContent !== (draft?.content ?? "");
+  const dirty = draftContent !== (draft?.content ?? emptyDraftContent);
   const sameAsCurrent = Boolean(current && draft && draft.content === current.content);
 
   async function saveDraft(event?: Pick<FormEvent<HTMLFormElement>, "preventDefault">) {
@@ -338,6 +339,16 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     setSaveSuccess(false);
   }
 
+  function discardDraftEdits() {
+    if (operationBusy || publishDialogOpen || draftNeedsReload) return;
+    const savedContent = draft?.content ?? emptyDraftContent;
+    draftContentRef.current = savedContent;
+    setDraftContent(savedContent);
+    setValidationError(null);
+    setSaveError(null);
+    setSaveSuccess(false);
+  }
+
   return <Shell>
     <PageHeader eyebrow="Owner settings" title="Policies" description="Manage the five customer-facing policies together." />
 
@@ -380,20 +391,21 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             </div>
             <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-col">
               <Button type="submit" disabled={operationBusy || publishDialogOpen || !dirty || draftNeedsReload} aria-busy={saving}>{saving ? "Saving…" : draft ? "Save draft" : "Create draft"}</Button>
+              {dirty && <Button type="button" variant="secondary" disabled={operationBusy || publishDialogOpen || draftNeedsReload} onClick={discardDraftEdits}>Discard edits</Button>}
               <Button variant="secondary" disabled={!draft || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>Review and publish</Button>
             </div>
           </div>
           <PolicyBundleEditor
-            content={editorMode === "preview" && !draft && current ? current.content : draftContent}
-            savedContent={draft?.content ?? (editorMode === "preview" ? current?.content ?? null : null)}
-            savedLabel={draft ? "Draft saved" : "Published"}
+            content={draftContent}
+            savedContent={draft?.content ?? null}
+            savedLabel={draft ? "Draft saved" : "No saved draft"}
             selectedSlug={selectedPolicySlug}
             mode={editorMode}
             onChange={changeDraftContent}
             onSelectedSlugChange={setSelectedPolicySlug}
             disabled={operationBusy || publishDialogOpen || draftNeedsReload}
           />
-          {editorMode === "preview" && !draft && current && <p className="m-0 text-caption text-text-muted" role="status">Showing the active published version. This text is read-only.</p>}
+          {editorMode === "preview" && !draft && <p className="m-0 text-caption text-text-muted" role="status">Previewing the new working draft. The active published version remains unchanged and is available in Published history.</p>}
           {editorMode === "edit" && !draft && current && <p className="m-0 text-caption text-text-muted">A new draft starts empty. The published policies stay unchanged.</p>}
           {editorMode === "preview" && dirty && <p className="m-0 text-caption text-warning" role="status">Preview includes unsaved changes. Save the draft to keep them for publication review.</p>}
           {validationError && <p className="m-0 text-caption text-warning" role="alert">{validationError}</p>}
