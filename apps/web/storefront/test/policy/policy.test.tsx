@@ -5,6 +5,7 @@ import { PolicyDocument } from "../../src/components/policy/policy-document";
 import { PublishedPolicyDocument } from "../../src/components/policy/published-policy-document";
 import { policyOutline, PolicyText } from "../../src/components/policy/policy-text";
 import { ReviewStep } from "../../src/components/checkout/review-step";
+import { SiteFooter } from "../../src/components/layout/site-footer";
 import { EMPTY_DETAILS } from "../../src/lib/checkout/details";
 import { ApiError } from "../../src/lib/api/errors";
 import { POLICY_DOCUMENTS } from "../../src/lib/policy/bundle";
@@ -35,7 +36,7 @@ test("the directory links to all five sections from the active database bundle",
     assert.match(html, new RegExp(document.title));
     assert.match(html, new RegExp(document.description));
   }
-  assert.match(html, /Active version 2/);
+  assert.doesNotMatch(html, /Active version|version 2/);
   assert.match(html, /<time dateTime="2026-11-18T23:30:00Z">19 November 2026<\/time>/, "date shown in Lagos time");
 });
 
@@ -55,19 +56,18 @@ test("unpublished, unavailable and provisional single-document data never become
   assert.match(renderToStaticMarkup(<PolicyDocument load={down} />), /Try again/);
 
   const legacy: Policy = { ...v2, content: "# Legacy wording\n\nHistorical text." };
-  const legacyPage = renderToStaticMarkup(<PublishedPolicyDocument load={{ status: "published", policy: legacy }} slug="privacy" store={null} />);
+  const legacyPage = renderToStaticMarkup(<PublishedPolicyDocument load={{ status: "published", policy: legacy }} slug="privacy" />);
   assert.match(legacyPage, /not in the active policy bundle/);
   assert.doesNotMatch(legacyPage, /Historical text/);
 });
 
-test("individual policy pages use only their active bundle section and live store details", () => {
-  const store = { storeName: "Auray", supportEmail: "owner@example.test", supportPhone: "+2347013448376", whatsapp: null, supportHours: null, businessAddress: "Owner-configured address" };
-  const html = renderToStaticMarkup(<PublishedPolicyDocument load={{ status: "published", policy: v2 }} slug="privacy" store={store} />);
+test("individual policy pages show their bundle section without the contact footer", () => {
+  const html = renderToStaticMarkup(<PublishedPolicyDocument load={{ status: "published", policy: v2 }} slug="privacy" />);
   assert.match(html, /Approved copy for privacy\./);
+  assert.match(html, /Published <time dateTime="2026-11-18T23:30:00Z">19 November 2026<\/time>/);
+  assert.doesNotMatch(html, /version 2/i);
+  assert.doesNotMatch(html, /Questions about this policy\?|mailto:|tel:|Owner-configured address/);
   assert.doesNotMatch(html, /Approved copy for cookies/);
-  assert.match(html, /mailto:owner@example\.test/);
-  assert.match(html, /tel:\+2347013448376/);
-  assert.match(html, /Owner-configured address/);
   assert.equal((html.match(/<h[1-6][^>]*>Privacy Policy<\/h[1-6]>/g) ?? []).length, 1, "the Markdown title is not repeated under the page title");
   assert.match(html, /href="\/policies\/shipping-and-delivery"/);
   assert.match(html, /href="\/policies\/cookies"/);
@@ -95,12 +95,6 @@ test("policy Markdown divider checks handle long near-matches and keep trailing 
   assert.match(html, /<\/a>\.<\/span>/);
 });
 
-test("policy contact uses a support-page link when owner-managed contacts are unavailable", () => {
-  const html = renderToStaticMarkup(<PublishedPolicyDocument load={{ status: "published", policy: v2 }} slug="privacy" store={null} />);
-  assert.match(html, /href="\/support"/);
-  assert.doesNotMatch(html, /aurayfahion@gmail\.com|07013448376|Aguda Complex/);
-});
-
 test("required policy acceptance does not opt a customer into marketing or tracking", () => {
   const html = renderToStaticMarkup(<ReviewStep
     draft={EMPTY_DETAILS}
@@ -114,6 +108,17 @@ test("required policy acceptance does not opt a customer into marketing or track
     onPlace={() => undefined}
   />);
   assert.match(html, /I have read and accept the Legal and Policies collection/);
+  assert.doesNotMatch(html, /version 2/i);
   assert.match(html, /This does not sign you up to any marketing/);
   assert.doesNotMatch(html, /checked=""|marketing consent|tracking consent/);
+});
+
+test("the footer shows unlinked social marks in place of the delivery sentence", () => {
+  const html = renderToStaticMarkup(<SiteFooter shop={[]} help={[]} store={null} />);
+  assert.doesNotMatch(html, /Website prices cover products only/);
+  for (const network of ["WhatsApp", "TikTok", "Instagram", "Facebook"]) {
+    assert.match(html, new RegExp(`aria-label="${network}"`));
+  }
+  assert.equal((html.match(/<svg/g) ?? []).length, 4);
+  assert.doesNotMatch(html, /href="[^"]*(?:whatsapp|tiktok|instagram|facebook)/i);
 });

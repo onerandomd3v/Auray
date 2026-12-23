@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Logo } from "../ui/logo";
+import { SocialIcons } from "./social-icons";
 import type { StoreInfo } from "../../lib/api/types";
 import type { NavLink } from "../../lib/navigation";
 
@@ -27,9 +28,7 @@ export function SiteFooter({ shop, help, store }: SiteFooterProps) {
         <div className="grid grid-cols-2 gap-x-6 gap-y-10 sm:gap-12 lg:grid-cols-[2fr_1fr_1fr_1fr]">
           <div className="col-span-2 flex max-w-sm flex-col gap-4 lg:col-span-1">
             <p className="font-display text-title">Timeless. Versatile. You</p>
-            <p className="text-small text-ivory/90">
-              Website prices cover products only. Delivery is arranged after purchase, quoted and paid separately.
-            </p>
+            <SocialIcons />
           </div>
           <nav aria-label="Shop">
             <h2 className={heading}>Shop</h2>
