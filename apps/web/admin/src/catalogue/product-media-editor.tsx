@@ -84,9 +84,12 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
   const cropDrag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
   const previewUrls = useRef(new Set<string>());
   const cropSource = cropQueue[0] ?? null;
-  const hasPendingChanges = uploads.length > 0 || cropQueue.length > 0 || Object.entries(altDrafts).some(([id, value]) => media.find((item) => item.id === id)?.altText !== value);
+  const hasPendingChanges = uploads.length > 0 || cropQueue.length > 0 || Object.entries(altDrafts).some(([id, value]) => {
+    const current = media.find((item) => item.id === id);
+    return current !== undefined && current.altText !== value;
+  });
 
-  useEffect(() => { onDirtyChange?.(hasPendingChanges || cropBusy || uploadingId !== null); }, [hasPendingChanges, cropBusy, uploadingId, onDirtyChange]);
+  useEffect(() => { onDirtyChange?.(hasPendingChanges || cropBusy || uploadingId !== null || savingAltId !== null); }, [hasPendingChanges, cropBusy, uploadingId, savingAltId, onDirtyChange]);
 
   const releaseUrl = useCallback((url: string) => {
     if (!url.startsWith("blob:")) return;
@@ -263,7 +266,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
     try {
       const saved = await adapter.uploadProductMedia(productId, upload.file, altText);
       mutationVersion.current += 1;
-      setMedia((current) => [...current.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.position - b.position));
+      setMedia((current) => [...current.filter((item) => item.id !== saved.id), { ...saved, storageState: "ready" as const }].sort((a, b) => a.position - b.position));
       setUploads((current) => current.filter((item) => item.id !== upload.id));
       if (saved.url !== upload.previewUrl) releaseUrl(upload.previewUrl);
       setNotice("Image uploaded.");
@@ -343,7 +346,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
     try {
       const saved = await adapter.updateProductMedia(item.id, { altText });
       mutationVersion.current += 1;
-      setMedia((current) => current.map((row) => row.id === item.id ? { ...saved, url: row.url } : row));
+      setMedia((current) => current.map((row) => row.id === item.id ? { ...saved, storageState: "ready" as const, url: row.url } : row));
       setAltDrafts((current) => {
         if (current[item.id] !== submittedText) return current;
         const next = { ...current }; delete next[item.id]; return next;
@@ -369,6 +372,8 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
       await adapter.deleteProductMedia(pendingDelete.id);
       mutationVersion.current += 1;
       setMedia((current) => current.filter((item) => item.id !== pendingDelete.id).map((item, position) => ({ ...item, position })));
+      setAltDrafts((current) => { const next = { ...current }; delete next[pendingDelete.id]; return next; });
+      setAltErrors((current) => { const next = { ...current }; delete next[pendingDelete.id]; return next; });
       if (pendingDelete.storageState !== "ready") setUploads((current) => current.map((upload) => ({ ...upload, cleanupRequired: false, recoveryMediaIds: [] })));
       setPendingDelete(null);
       setNotice("Image removed.");

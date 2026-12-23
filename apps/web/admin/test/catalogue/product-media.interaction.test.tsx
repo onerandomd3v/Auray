@@ -24,8 +24,8 @@ function imageFile(name = "linen.webp", type = "image/webp", size = 4): File {
   return new dom.window.File([new Uint8Array(size)], name, { type }) as unknown as File;
 }
 
-function renderMedia(adapter: CatalogueAdapter, processImage: (file: File, crop: ProductImageCrop) => Promise<File> = async (file) => new File([file], file.name.replace(/\.[^.]+$/, "-cropped.webp"), { type: "image/webp" })) {
-  return testing.render(<ProductMediaEditor adapter={adapter} productId={validProduct().id} processImage={processImage} />);
+function renderMedia(adapter: CatalogueAdapter, processImage: (file: File, crop: ProductImageCrop) => Promise<File> = async (file) => new File([file], file.name.replace(/\.[^.]+$/, "-cropped.webp"), { type: "image/webp" }), onDirtyChange?: (dirty: boolean) => void) {
+  return testing.render(<ProductMediaEditor adapter={adapter} productId={validProduct().id} processImage={processImage} onDirtyChange={onDirtyChange} />);
 }
 
 test("media gallery exposes loading, an accessible empty state and retry after a failed load", async () => {
@@ -191,6 +191,7 @@ test("media upload keeps failed files for retry and shows confirmed images on su
   assert.equal(received?.file.name, "linen-cropped.webp");
   assert.equal(received?.altText, "Olive linen shirt");
   assert.ok(testing.screen.getByText("Image uploaded."));
+  assert.ok(testing.screen.getByText("Cover image"), "successful upload response is immediately treated as ready media");
 });
 
 test("failed persisted uploads refresh for cleanup and retain the selected file for retry", async () => {
@@ -269,7 +270,8 @@ test("media alternative text and confirmed removal update the gallery", async ()
       records.splice(index, 1);
     },
   };
-  renderMedia(adapter);
+  let mediaDirty = false;
+  renderMedia(adapter, undefined, (dirty) => { mediaDirty = dirty; });
   await testing.screen.findByRole("img", { name: "Olive shirt" });
   const alt = testing.screen.getAllByLabelText("Image description")[0] as HTMLInputElement;
   testing.fireEvent.change(alt, { target: { value: "Olive linen top" } });
@@ -279,11 +281,15 @@ test("media alternative text and confirmed removal update the gallery", async ()
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save text" })[0]!);
   await testing.screen.findByRole("img", { name: "Olive linen top" });
   assert.equal(records[0]?.altText, "Olive linen top");
+  assert.ok(testing.screen.getByText("Cover image"), "description update response keeps the first image marked as the cover");
+  testing.fireEvent.change(alt, { target: { value: "Unsubmitted description" } });
+  await testing.waitFor(() => assert.equal(mediaDirty, true));
 
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Remove image" })[0]!);
   const dialog = testing.screen.getByRole("dialog", { name: "Remove this product image?" });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Remove image" }));
   await testing.screen.findByText("Image removed.");
+  await testing.waitFor(() => assert.equal(mediaDirty, false), { timeout: 1_500 });
   assert.equal(records.length, 1);
   assert.equal(testing.screen.getAllByRole("img").length, 1);
 });

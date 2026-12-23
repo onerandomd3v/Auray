@@ -117,7 +117,6 @@ export function VariantsEditor({ adapter, product, onDirtyChange }: { adapter: C
       requestAnimationFrame(() => document.getElementById("new-variant-size")?.focus());
     }}>Add variant</Button>}</div>
     {notice && <Feedback tone="success" title="Variant saved">{notice}</Feedback>}
-    {saveError && <Feedback title="Variant could not be saved">{saveError}</Feedback>}
     {error !== null && <Feedback title="Variants could not be loaded" action={<Button type="button" variant="quiet" onClick={() => void load()}>Try again</Button>}>{userMessage(error)}</Feedback>}
     {loading ? <LoadingState label="Loading variants" /> : !error && <>
       {variants.length === 0 ? <p className="py-3 text-caption text-text-muted">No variants yet. Add the first size and colour option to set its price and stock.</p> : <section className="grid gap-2" aria-label="Saved variants">{variants.map((variant) => <VariantRow key={variant.id} adapter={adapter} variant={variant} onSaved={saveRow} refreshInventory={refreshInventory} refreshUpdatesParent onDirtyChange={(dirty) => setDirtyRows((current) => {
@@ -126,8 +125,9 @@ export function VariantsEditor({ adapter, product, onDirtyChange }: { adapter: C
         if (dirty) next.add(variant.id); else next.delete(variant.id);
         return next;
       })} />)}</section>}
-      {newVariantOpen && <Dialog open labelledBy="new-variant-heading" onCancel={() => setNewVariantOpen(false)}>
+      <Dialog open={newVariantOpen} labelledBy="new-variant-heading" onCancel={() => setNewVariantOpen(false)}>
       <h3 id="new-variant-heading" className="m-0 font-display text-title font-normal">Add variant</h3>
+      {saveError && <Feedback title="Variant could not be saved">{saveError}</Feedback>}
       <form ref={addFormRef} className="mt-5" onSubmit={(event) => void addVariant(event)} noValidate aria-labelledby="new-variant-heading">
         <fieldset disabled={adding} className="contents">
         <div className="mb-5 grid grid-cols-2 gap-4 max-sm:grid-cols-1">
@@ -146,7 +146,7 @@ export function VariantsEditor({ adapter, product, onDirtyChange }: { adapter: C
         <div className="flex justify-end gap-3"><Button type="button" variant="secondary" disabled={adding} onClick={() => setNewVariantOpen(false)}>Cancel</Button><Button type="submit" disabled={adding}>{adding ? "Adding…" : "Add variant"}</Button></div>
         </fieldset>
       </form>
-      </Dialog>}
+      </Dialog>
     </>}
   </section>;
 }
@@ -268,7 +268,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
         </span>
         <span className="sr-only">Edit variant {variant.sku} and manage stock</span>
       </button>
-      {expanded && <Dialog open labelledBy={`variant-dialog-title-${variant.id}`} onCancel={() => setExpanded(false)} className="w-[min(46rem,calc(100vw-1rem))]">
+      <Dialog open={expanded} labelledBy={`variant-dialog-title-${variant.id}`} onCancel={() => setExpanded(false)} className="w-[min(46rem,calc(100vw-1rem))]">
     <h2 id={`variant-dialog-title-${variant.id}`} className="m-0 font-display text-title font-normal">Edit {variant.size} · {variant.color}</h2>
     <form ref={formRef} onSubmit={(event) => void save(event)} noValidate aria-label={`Edit variant ${variant.sku}`}>
     <fieldset disabled={saving || savingStock || refreshingStock} className="contents">
@@ -316,6 +316,6 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
     </form>
     {error && <Feedback title="Variant was not saved">{error}</Feedback>}
       <div className="mt-5 flex justify-end"><Button variant="secondary" onClick={() => setExpanded(false)}>Close</Button></div>
-      </Dialog>}
+      </Dialog>
   </article>;
 }

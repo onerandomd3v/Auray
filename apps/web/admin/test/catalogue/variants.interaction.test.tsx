@@ -49,7 +49,7 @@ test("saved variants use compact summaries with price, stock and availability", 
   assert.equal(testing.screen.getAllByText("Colour: Olive").length, 2);
   assert.ok(testing.screen.getByText("Price: ₦12,500"));
   assert.ok(testing.screen.getByText("Stock: 8"));
-  assert.ok(testing.screen.getByText("Inactive"));
+  assert.equal(testing.screen.getAllByText("Inactive").length, 2);
 });
 
 test("saved variant details open in a dialog and can be dismissed", async () => {
@@ -116,6 +116,7 @@ test("new variant form can be cancelled and reopened without losing its draft, t
   assert.deepEqual(created && { sku: created.sku, size: created.size, color: created.color, priceKobo: created.priceKobo }, { sku: "NEW-SKU", size: "S", color: "Olive", priceKobo: "3025" });
   assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
   assert.ok(await findVariantSummary("NEW-SKU"));
+  await testing.waitFor(() => assert.equal(document.activeElement, testing.screen.getByRole("button", { name: "Add variant" })));
 });
 
 test("failed variant creation keeps the entered values available for retry", async () => {
@@ -136,9 +137,25 @@ test("failed variant creation keeps the entered values available for retry", asy
   testing.fireEvent.change(testing.screen.getByLabelText(/^Price \(₦\)/), { target: { value: "25.50" } });
   testing.fireEvent.submit(form);
   assert.equal(saveCalls, 1, "valid creation submits through the adapter");
-  await testing.screen.findByText("We could not complete that request. Your entered values are still here; try again.");
+  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" });
+  await testing.within(dialog).findByText("We could not complete that request. Your entered values are still here; try again.");
   assert.equal(sku.value, "TEST-SKU");
   assert.equal((testing.screen.getByLabelText(/^Price \(₦\)/) as HTMLInputElement).value, "25.50");
+});
+
+test("cancelling add and edit dialogs restores focus to each trigger", async () => {
+  const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return [validVariant()]; } };
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
+  const addTrigger = await testing.screen.findByRole("button", { name: "Add variant" });
+  addTrigger.focus();
+  testing.fireEvent.click(addTrigger);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
+  await testing.waitFor(() => assert.equal(document.activeElement, addTrigger));
+  const editTrigger = await findVariantSummary("LINEN-M");
+  editTrigger.focus();
+  testing.fireEvent.click(editTrigger);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Close" }));
+  await testing.waitFor(() => assert.equal(document.activeElement, editTrigger));
 });
 
 test("invalid variant editing focuses the first invalid field and associates its message", async () => {
@@ -299,7 +316,7 @@ test("an older inventory refresh cannot replace a stock save completed while it 
     },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("CONFLICT");
+  await findVariantSummary("CONFLICT");
   expandVariantRows();
   await testing.screen.findAllByLabelText("On hand quantity");
   const stocks = testing.screen.getAllByLabelText("On hand quantity") as HTMLInputElement[];
@@ -345,7 +362,7 @@ test("a stale inventory refresh preserves newer variant metadata and stock", asy
     },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("CONFLICT-METADATA");
+  await findVariantSummary("CONFLICT-METADATA");
   expandVariantRows();
   const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
   const conflictForm = stockForms[0]!;
@@ -387,7 +404,7 @@ test("a late earlier inventory refresh cannot replace a newer refresh result", a
     async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("REFRESH-FIRST");
+  await findVariantSummary("REFRESH-FIRST");
   expandVariantRows();
   const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "6" } });

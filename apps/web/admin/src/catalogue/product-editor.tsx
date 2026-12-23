@@ -47,7 +47,8 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
   const [createdProductId, setCreatedProductId] = useState<string | null>(null);
   const activeProductId = productId ?? createdProductId;
   const isNew = activeProductId === null;
-  const isWizard = productId === undefined || guided;
+  const [setupFinished, setSetupFinished] = useState(false);
+  const isWizard = (productId === undefined || guided) && !setupFinished;
   const [step, setStep] = useState(guided ? 1 : 0);
   const [section, setSection] = useState<Section>("details");
   const [categories, setCategories] = useState<Category[]>([]);
@@ -74,6 +75,7 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
   const [reviewMedia, setReviewMedia] = useState<ProductMedia[]>([]);
   const [reviewVariants, setReviewVariants] = useState<Variant[]>([]);
   const requestId = useRef(0);
+  const reviewRequestId = useRef(0);
   const saveLock = useRef(new SubmissionLock());
   const statusLock = useRef(new SubmissionLock());
   const currentHref = useRef("");
@@ -139,12 +141,14 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
 
   const loadReview = useCallback(async () => {
     if (!adapter || !activeProductId) return;
+    const currentRequest = ++reviewRequestId.current;
     setReviewLoading(true); setReviewError("");
     try {
       const [media, variants] = await Promise.all([adapter.listProductMedia(activeProductId), adapter.listVariants(activeProductId)]);
+      if (currentRequest !== reviewRequestId.current) return;
       setReviewMedia([...media].sort((a, b) => a.position - b.position)); setReviewVariants(variants);
-    } catch (reason) { setReviewError(userMessage(reason)); }
-    finally { setReviewLoading(false); }
+    } catch (reason) { if (currentRequest === reviewRequestId.current) setReviewError(userMessage(reason)); }
+    finally { if (currentRequest === reviewRequestId.current) setReviewLoading(false); }
   }, [adapter, activeProductId]);
   useEffect(() => { if (step === 3 && activeProductId) void loadReview(); }, [step, activeProductId, loadReview]);
 
@@ -154,13 +158,21 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
     setError(""); setNotice("");
   }
 
+  useEffect(() => () => { reviewRequestId.current += 1; }, []);
+
   async function save(event: FormEvent<HTMLFormElement>, continueWorkflow = false) {
     event.preventDefault();
     if (!adapter) return;
     const nextErrors = validateProduct(input, categories, product?.categoryId);
     setFieldErrors(nextErrors);
     if (Object.keys(nextErrors).length) {
-      document.querySelector<HTMLElement>("[aria-invalid='true']")?.focus(); return;
+      if (nextErrors.slug) {
+        setAdvancedOpen(true);
+        requestAnimationFrame(() => document.getElementById("product-slug")?.focus());
+      } else {
+        document.querySelector<HTMLElement>("[aria-invalid='true']")?.focus();
+      }
+      return;
     }
     if (!saveLock.current.tryAcquire()) return;
     setSaving(true); setError(""); setNotice("");
@@ -199,15 +211,17 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
     else void changeStatus(status);
   }
   function goToStep(next: number) {
+    if (next === step) return;
     if (dirty) { setPendingStep(next); return; }
     setStep(next);
   }
   function openSection(next: Section) {
+    if (next === section) return;
     if (dirty) { setPendingStep(next === "details" ? -2 : next === "images" ? -3 : -4); return; }
     setSection(next);
   }
 
-  const detailsForm = <form className="max-w-narrow" onSubmit={(event) => void save(event, isNew)} noValidate>
+  const detailsForm = <form className="max-w-narrow" onSubmit={(event) => void save(event, isWizard)} noValidate>
     <fieldset disabled={saving} className="contents">
       {categories.length === 0 ? <Feedback title="Add a category first" action={<Link className="underline" href="/categories">Manage categories</Link>}>Create a primary category, then add a subcategory for its products.</Feedback> : assignableCategories.length === 0 && !hasLegacyAssignment ? <Feedback title="Add a subcategory first" action={<Link className="underline" href="/categories">Manage categories</Link>}>Products are assigned to subcategories. Primary categories group their subcategories.</Feedback> : <div className="grid gap-5">
         <TextField id="product-name" label="Product name" required maxLength={240} value={input.name} onChange={(event) => {
@@ -227,8 +241,8 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
       </div>}
     </fieldset>
     <div className="sticky bottom-0 z-10 mt-8 flex items-center justify-end gap-4 border-t border-border bg-surface/95 py-4 backdrop-blur max-sm:flex-col max-sm:items-stretch">
-      {!isNew && <Button type="submit" variant="secondary" disabled={saving}>{saving ? "Saving…" : <><Save size={15} aria-hidden="true" />Save details</>}</Button>}
-      <Button type="submit" className="min-h-12 px-7" disabled={saving || (assignableCategories.length === 0 && !hasLegacyAssignment)}>{saving ? "Saving…" : isNew ? <>Save &amp; continue<ArrowRight size={15} aria-hidden="true" /></> : "Save changes"}</Button>
+      {!isNew && !isWizard && <Button type="submit" variant="secondary" disabled={saving}>{saving ? "Saving…" : <><Save size={15} aria-hidden="true" />Save details</>}</Button>}
+      <Button type="submit" className="min-h-12 px-7" disabled={saving || (assignableCategories.length === 0 && !hasLegacyAssignment)}>{saving ? "Saving…" : isWizard ? <>Save &amp; continue<ArrowRight size={15} aria-hidden="true" /></> : "Save changes"}</Button>
     </div>
   </form>;
 
@@ -248,7 +262,7 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
         {step === 1 && product && adapter && <section aria-labelledby="images-heading"><div className="mb-5 flex items-end justify-between gap-3"><div><p className="m-0 eyebrow text-text-muted">Step 2 of 4</p><h2 id="images-heading" className="mt-1 font-display text-title font-normal">Product images</h2></div><Button type="button" variant="quiet" onClick={() => void loadReview()}>Refresh review</Button></div><ProductMediaEditor adapter={adapter} productId={product.id} onDirtyChange={setMediaDirty} /><div className="mt-7 flex justify-between border-t border-border pt-5"><Button variant="secondary" onClick={() => goToStep(0)}>Back</Button><Button onClick={() => goToStep(2)}>Continue to variants<ArrowRight size={15} aria-hidden="true" /></Button></div></section>}
         {step === 2 && product && adapter && <section><p className="m-0 eyebrow text-text-muted">Step 3 of 4</p><VariantsEditor adapter={adapter} product={product} onDirtyChange={setVariantDirty} /><div className="mt-6 flex justify-between border-t border-border pt-5"><Button variant="secondary" onClick={() => goToStep(1)}>Back to images</Button><Button onClick={() => goToStep(3)}>Review product<ArrowRight size={15} aria-hidden="true" /></Button></div></section>}
         {step === 3 && product && <section aria-labelledby="review-heading"><p className="m-0 eyebrow text-text-muted">Step 4 of 4</p><h2 id="review-heading" className="mt-1 mb-5 font-display text-title font-normal">Review &amp; publish</h2><ReviewSummary product={product} categories={categories} media={reviewMedia} variants={reviewVariants} loading={reviewLoading} error={reviewError} retry={() => void loadReview()} onEdit={(target) => goToStep(target === "details" ? 0 : target === "images" ? 1 : 2)} />
-          <div className="mt-7 flex flex-wrap justify-between gap-3 border-t border-border pt-5"><Button variant="secondary" onClick={() => goToStep(2)}>Back to variants</Button><div className="flex flex-wrap gap-3"><Link className="inline-flex min-h-11 items-center border border-border-strong px-4 text-small underline" href="/products">Save as draft</Link><Button disabled={!product || changingStatus || reviewLoading} onClick={requestStatusChange}>{changingStatus ? "Publishing…" : "Publish product"}<ArrowRight size={15} aria-hidden="true" /></Button></div></div>
+          <div className="mt-7 flex flex-wrap justify-between gap-3 border-t border-border pt-5"><Button variant="secondary" onClick={() => goToStep(2)}>Back to variants</Button><div className="flex flex-wrap gap-3">{product.status === "published" ? <><Link className="inline-flex min-h-11 items-center border border-border-strong px-4 text-small underline" href="/products">Back to Products</Link><Button onClick={() => { setSetupFinished(true); router.replace(`/products/${product.id}`); }}>Continue managing product</Button></> : <><Link className="inline-flex min-h-11 items-center border border-border-strong px-4 text-small underline" href="/products">Save as draft</Link><Button disabled={!product || changingStatus || reviewLoading} onClick={requestStatusChange}>{changingStatus ? "Publishing…" : "Publish product"}<ArrowRight size={15} aria-hidden="true" /></Button></>}</div></div>
         </section>}
       </> : product && adapter && <>
         <nav aria-label="Product sections" className="mb-7 mt-5 flex flex-wrap gap-2 border-b border-border">
@@ -265,7 +279,7 @@ export function ProductEditorPageView({ productId, guided = false, router, catal
       return <ConfirmationDialog open title={confirmation.title} description={confirmation.description} confirmLabel={confirmation.confirmLabel} tone={confirmation.tone} pending={changingStatus} onCancel={() => { setPendingStatus(null); setStatusError(""); }} onConfirm={() => void changeStatus(pendingStatus)}>{statusError && <Feedback title="Status was not changed">{statusError}</Feedback>}</ConfirmationDialog>;
     })()}
     <Dialog open={pendingStep !== null || pendingHref !== null} labelledBy="unsaved-product-title" onCancel={() => { setPendingStep(null); setPendingHref(null); }}>
-      <h2 id="unsaved-product-title" className="m-0 font-display text-title font-normal">Leave without saving?</h2><p className="text-small text-text-muted">Your pending product or image changes may be lost.</p><div className="mt-6 flex justify-end gap-3"><Button variant="secondary" onClick={() => { setPendingStep(null); setPendingHref(null); }}>Keep editing</Button><Button variant="danger" onClick={() => { const next = pendingStep; const href = pendingHref; setPendingStep(null); setPendingHref(null); setMediaDirty(false); if (href) router.push(href); else if (next === -2) setSection("details"); else if (next === -3) setSection("images"); else if (next === -4) setSection("variants"); else if (next !== null && next >= 0) setStep(next); }}>Leave</Button></div>
+      <h2 id="unsaved-product-title" className="m-0 font-display text-title font-normal">Leave without saving?</h2><p className="text-small text-text-muted">Your pending product or image changes may be lost.</p><div className="mt-6 flex justify-end gap-3"><Button variant="secondary" onClick={() => { setPendingStep(null); setPendingHref(null); }}>Keep editing</Button><Button variant="danger" onClick={() => { const next = pendingStep; const href = pendingHref; setPendingStep(null); setPendingHref(null); setMediaDirty(false); setVariantDirty(false); if (href) router.push(href); else if (next === -2 && section !== "details") setSection("details"); else if (next === -3 && section !== "images") setSection("images"); else if (next === -4 && section !== "variants") setSection("variants"); else if (next !== null && next >= 0 && next !== step) setStep(next); }}>Leave</Button></div>
     </Dialog>
   </Shell>;
 }
