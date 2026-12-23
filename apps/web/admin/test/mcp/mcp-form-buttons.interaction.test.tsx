@@ -19,11 +19,16 @@ test("MCP management opens gated access and registration dialogs", async () => {
   const originalFetch = globalThis.fetch;
   const requests: Array<{ path: string; method: string; body?: string }> = [];
   const restoreCookie = installCsrfCookie();
+  let serverState = { ...state };
+  const registered: Array<Record<string, unknown>> = [];
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     const method = String(init?.method ?? "GET");
     requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
-    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") && method === "GET" ? { data: [] } : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
+    if (method === "PATCH" && path.endsWith("/access")) serverState = { ...serverState, ownerAccessEnabled: JSON.parse(String(init?.body)).enabled };
+    if (method === "PATCH" && path.endsWith("/writes")) serverState = { ...serverState, writeGateEnabled: JSON.parse(String(init?.body)).enabled, externalWritesEnabled: JSON.parse(String(init?.body)).enabled };
+    if (method === "POST" && path.endsWith("/integrations")) { const input = JSON.parse(String(init?.body)); registered.push({ id: "integration-new", clientId: input.clientId, name: input.name, applicationType: input.applicationType, redirects: input.redirectUris, registeredAt: new Date().toISOString(), revoked: false, scopes: [], consentedAt: null, lastActivityAt: null }); }
+    const payload = path.endsWith("/state") ? { data: serverState } : path.endsWith("/integrations") && method === "GET" ? { data: registered } : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   const view = testing.render(<McpManagementPage />);
@@ -182,19 +187,22 @@ test("connected application permissions can be reduced and disconnect requires c
     redirects: ["https://agent.example.test/callback"], registeredAt: "2026-12-01T10:00:00.000Z", revoked: false,
     scopes: ["mcp:diagnostic", "settings:read"], consentedAt: "2026-12-01T10:01:00.000Z", lastActivityAt: null,
   };
+  let currentIntegration = integration;
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     const method = String(init?.method ?? "GET");
     requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
     if (method === "DELETE" && rejectDisconnect) return new Response(JSON.stringify({ message: "disconnect refused" }), { status: 503, headers: { "content-type": "application/json" } });
+    if (method === "DELETE") currentIntegration = { ...currentIntegration, revoked: true };
+    if (path.endsWith("/scopes") && method === "PATCH") currentIntegration = { ...currentIntegration, scopes: JSON.parse(String(init?.body)).scopes };
     const payload = path.endsWith("/state") ? { data: state }
-      : path.endsWith("/integrations") && method === "GET" ? { data: [integration] }
+      : path.endsWith("/integrations") && method === "GET" ? { data: [currentIntegration] }
         : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   const view = testing.render(<McpManagementPage />);
   try {
-    await view.findByText("Test agent");
+    await testing.waitFor(() => assert.match(view.container.textContent ?? "", /Test agent/));
     testing.fireEvent.click(view.getByText("Permissions and redirects"));
     const diagnostic = view.getByLabelText(/MCP diagnostic/);
     testing.fireEvent.click(diagnostic);
@@ -211,7 +219,132 @@ test("connected application permissions can be reduced and disconnect requires c
     assert.match(dialog.textContent ?? "", /disconnect refused/i);
     rejectDisconnect = false;
     testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" }));
-    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations/integration-1") && request.method === "DELETE")));
+    await testing.waitFor(() => assert.equal(requests.filter((request) => request.path.endsWith("/integrations/integration-1") && request.method === "DELETE").length, 2));
+    await testing.waitFor(() => assert.equal(view.container.querySelector("dialog[open]"), null));
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("non-critical MCP reads do not block protective disconnect", { timeout: 10000 }, async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  const requests: Array<{ path: string; method: string; body?: string }> = [];
+  const integration = {
+    id: "integration-1", clientId: "https://agent.example.test/client", name: "Test agent", applicationType: "web",
+    redirects: ["https://agent.example.test/callback"], registeredAt: "2026-12-01T10:00:00.000Z", revoked: false,
+    scopes: ["settings:read"], consentedAt: null, lastActivityAt: null,
+  };
+  let integrationRevoked = false;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+    if (method === "DELETE") { integrationRevoked = true; return new Response(JSON.stringify({ data: { ...integration, revoked: true } }), { status: 200, headers: { "content-type": "application/json" } }); }
+    if (path.endsWith("/activity") || path.endsWith("/actions/activity")) throw new Error("history unavailable");
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/integrations") ? { data: [{ ...integration, revoked: integrationRevoked }] }
+        : path.endsWith("/actions") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await testing.waitFor(() => assert.match(view.container.textContent ?? "", /Test agent/));
+    const disconnectButton = Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Disconnect application");
+    assert.ok(disconnectButton);
+    testing.fireEvent.click(disconnectButton);
+    const disconnectDialog = view.container.querySelector("dialog[open]");
+    assert.ok(disconnectDialog);
+    const confirmDisconnect = Array.from(disconnectDialog.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Disconnect application");
+    assert.ok(confirmDisconnect);
+    await testing.act(async () => { testing.fireEvent.click(confirmDisconnect); });
+    await testing.waitFor(() => assert.equal(requests.filter((request) => request.method === "DELETE").length, 1));
+    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations") && request.method === "GET")));
+    await testing.waitFor(() => assert.equal(view.container.querySelector("dialog[open]"), null));
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("a loaded sensitive request can be rejected with owner verification without action details", { timeout: 10000 }, async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  const requests: Array<{ path: string; method: string; body?: string }> = [];
+  const pending = {
+    id: "123e4567-e89b-12d3-a456-426614174000", capability: "update_business_settings", status: "pending", risk: "sensitive",
+    authorizationBasis: "owner_verified", integrationName: "Test agent", oauthClientId: "https://agent.example.test/client", target: "business-settings",
+    requiredScopes: ["settings:write"], createdAt: "2026-12-17T10:00:00.000Z", expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    arguments: { businessName: "Auray", supportEmail: "help@example.test" }, expectedState: { expectedVersion: 3 },
+  };
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+    if (path.includes(`/actions/${pending.id}`) && method === "GET") throw new Error("action details unavailable");
+    if (path.endsWith("/decision")) return new Response(JSON.stringify({ data: { ...pending, status: "rejected" } }), { status: 200, headers: { "content-type": "application/json" } });
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/actions") ? { data: [pending] }
+        : path.endsWith("/integrations") || path.endsWith("/activity") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await testing.waitFor(() => assert.match(view.container.textContent ?? "", /update business settings/i));
+    const openReject = Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Reject request");
+    assert.ok(openReject);
+    await testing.act(async () => { testing.fireEvent.click(openReject); });
+    const dialog = view.container.querySelector("dialog[open]") as HTMLDialogElement | null;
+    assert.ok(dialog);
+    assert.match(dialog.textContent ?? "", /Expected expected Version/);
+    await testing.act(async () => {
+      testing.fireEvent.change(testing.within(dialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
+      testing.fireEvent.change(testing.within(dialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
+      testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Reject request" }));
+    });
+    await testing.waitFor(() => assert.equal(view.container.querySelector("dialog[open]"), null));
+    const decision = requests.find((request) => request.path.endsWith("/decision"));
+    assert.equal(JSON.parse(decision?.body ?? "{}").decision, "rejected");
+    assert.equal(JSON.parse(decision?.body ?? "{}").password, "owner-password");
+    assert.equal(requests.some((request) => request.path.endsWith(`/actions/${pending.id}`) && request.method === "GET"), false);
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("a refresh started before a confirmed access change cannot overwrite the newer state", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  let enabled = false;
+  let rejectAccess = true;
+  let holdStateRead = false;
+  let releaseStateRead: ((response: Response) => void) | null = null;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    if (path.endsWith("/access") && method === "PATCH") {
+      if (rejectAccess) return new Response(JSON.stringify({ message: "retry after refresh" }), { status: 503, headers: { "content-type": "application/json" } });
+      enabled = true;
+    }
+    if (path.endsWith("/state") && holdStateRead) {
+      holdStateRead = false;
+      return new Promise<Response>((resolve) => { releaseStateRead = resolve; });
+    }
+    const payload = path.endsWith("/state") ? { data: { ...state, ownerAccessEnabled: enabled } }
+      : path.endsWith("/integrations") || path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    testing.fireEvent.click(await view.findByRole("button", { name: "Turn on access" }));
+    const dialog = view.getByRole("dialog", { name: "Turn on MCP access?" });
+    testing.fireEvent.change(testing.within(dialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
+    testing.fireEvent.change(testing.within(dialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
+    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" }));
+    await testing.within(dialog).findByRole("alert");
+    holdStateRead = true;
+    testing.fireEvent.click(view.getByRole("button", { name: "Refresh settings" }));
+    await testing.waitFor(() => assert.ok(releaseStateRead));
+    rejectAccess = false;
+    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" }));
+    await testing.waitFor(() => assert.equal(view.queryByRole("dialog", { name: "Turn on MCP access?" }), null));
+    assert.ok(view.getByText("Owner access on"));
+    releaseStateRead!(new Response(JSON.stringify({ data: { ...state, ownerAccessEnabled: false } }), { status: 200, headers: { "content-type": "application/json" } }));
+    await testing.waitFor(() => assert.ok(view.getByText("Owner access on")));
+    assert.equal(view.queryByRole("button", { name: "Turn on access" }), null);
   } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
