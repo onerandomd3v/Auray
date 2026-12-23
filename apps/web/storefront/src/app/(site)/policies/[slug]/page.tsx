@@ -28,11 +28,8 @@ export default async function PolicyPage({ params }: Params) {
   const { slug } = await params;
   if (!POLICY_DOCUMENTS.some((document) => document.slug === slug)) notFound();
   const storefront = api();
-  const [load, store] = await Promise.all([
-    loadCurrentPolicy(storefront),
-    storefront.getStoreInfo().catch(() => null),
-  ]);
+  const load = await loadCurrentPolicy(storefront);
   return <div className="mx-auto max-w-page px-5 pb-32 sm:px-8 lg:px-12 print:px-0 print:pb-0">
-    <PublishedPolicyDocument load={load} slug={slug} store={store} />
+    <PublishedPolicyDocument load={load} slug={slug} />
   </div>;
 }

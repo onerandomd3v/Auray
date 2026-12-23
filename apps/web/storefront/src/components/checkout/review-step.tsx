@@ -63,13 +63,13 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
             Legal and Policies
           </h2>
           <Link href="/policies" target="_blank" rel="noopener" className="link-static inline-flex min-h-6 items-center text-caption text-text">
-            Open in a new tab<span className="sr-only"> (version {policy.version})</span>
+            Open in a new tab
           </Link>
         </div>
         <div
           tabIndex={0}
           role="region"
-            aria-label={`Legal and Policies, version ${policy.version}`}
+          aria-label="Legal and Policies"
           className="max-h-72 overflow-y-auto border border-border bg-surface-raised p-5 focus-visible:outline-offset-2"
         >
           <PolicyBundleText content={policy.content} headingOffset={2} />
@@ -81,7 +81,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
           disabled={submitting}
           onChange={(e) => onAcceptedChange(e.target.checked)}
           error={policyError}
-          label={`I have read and accept the Legal and Policies collection (version ${policy.version}).`}
+          label="I have read and accept the Legal and Policies collection."
           description="Required to place your order. This does not sign you up to any marketing."
         />
       </section>
