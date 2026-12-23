@@ -15,7 +15,7 @@ function installCsrfCookie(): () => void {
   return () => { if (previous) Object.defineProperty(dom.window.document, "cookie", previous); else delete (dom.window.document as unknown as { cookie?: string }).cookie; };
 }
 
-test("MCP management access and client registration buttons submit their forms", async () => {
+test("MCP management opens gated access and registration dialogs", async () => {
   const originalFetch = globalThis.fetch;
   const requests: Array<{ path: string; method: string; body?: string }> = [];
   const restoreCookie = installCsrfCookie();
@@ -28,26 +28,31 @@ test("MCP management access and client registration buttons submit their forms",
   };
   const view = testing.render(<McpManagementPage />);
   try {
-    const access = await view.findByRole("button", { name: "Enable access" });
-    assert.equal(access.getAttribute("type"), "submit");
-    testing.fireEvent.change(view.container.querySelector("#mcp-password")!, { target: { value: "owner-password" } });
-    testing.fireEvent.change(view.container.querySelector("#mcp-code")!, { target: { value: "123456" } });
-    await testing.act(async () => { testing.fireEvent.submit(access.closest("form")!); });
+    const access = await view.findByRole("button", { name: "Turn on access" });
+    assert.equal(access.getAttribute("type"), "button");
+    testing.fireEvent.click(access);
+    const accessDialog = view.getByRole("dialog", { name: "Turn on MCP access?" });
+    testing.fireEvent.change(testing.within(accessDialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
+    testing.fireEvent.change(testing.within(accessDialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
+    testing.fireEvent.click(testing.within(accessDialog).getByRole("button", { name: "Confirm and turn on" }));
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/access") && request.method === "PATCH")));
 
-    testing.fireEvent.change(view.getByLabelText(/Client ID/), { target: { value: "https://agent.example.test/client" } });
-    testing.fireEvent.change(view.getByLabelText(/Display name/), { target: { value: "Test agent" } });
-    testing.fireEvent.change(view.getByLabelText(/Redirect URIs/), { target: { value: "https://agent.example.test/callback" } });
-    const register = view.getByRole("button", { name: "Register client" });
+    testing.fireEvent.click(view.getByRole("button", { name: "Connect application" }));
+    const registrationDialog = view.getByRole("dialog", { name: "Connect application" });
+    testing.fireEvent.change(testing.within(registrationDialog).getByLabelText(/Client ID/), { target: { value: "https://agent.example.test/client" } });
+    testing.fireEvent.change(testing.within(registrationDialog).getByLabelText(/Application name/), { target: { value: "Test agent" } });
+    testing.fireEvent.change(testing.within(registrationDialog).getByLabelText(/Redirect URIs/), { target: { value: "https://agent.example.test/callback" } });
+    const register = testing.within(registrationDialog).getByRole("button", { name: "Connect application" });
     assert.equal(register.getAttribute("type"), "submit");
     await testing.act(async () => { testing.fireEvent.submit(register.closest("form")!); });
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations") && request.method === "POST")));
 
-    testing.fireEvent.change(view.container.querySelector("#mcp-write-password")!, { target: { value: "fresh-owner-password" } });
-    testing.fireEvent.change(view.container.querySelector("#mcp-write-code")!, { target: { value: "654321" } });
-    const writes = view.getByRole("button", { name: "Enable business writes" });
-    assert.equal(writes.getAttribute("type"), "submit");
-    await testing.act(async () => { testing.fireEvent.submit(writes.closest("form")!); });
+    const writes = view.getByRole("button", { name: "Turn on business changes" });
+    testing.fireEvent.click(writes);
+    const writesDialog = view.getByRole("dialog", { name: "Turn on business changes?" });
+    testing.fireEvent.change(testing.within(writesDialog).getByLabelText("Confirm owner password"), { target: { value: "fresh-owner-password" } });
+    testing.fireEvent.change(testing.within(writesDialog).getByLabelText("Authenticator code"), { target: { value: "654321" } });
+    testing.fireEvent.click(testing.within(writesDialog).getByRole("button", { name: "Confirm and turn on" }));
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/writes") && request.method === "PATCH" && request.body?.includes('"enabled":true'))));
   } finally {
     view.unmount();
@@ -94,7 +99,42 @@ test("MCP consent approve submits and deny remains a non-submitting action", asy
   }
 });
 
-test("MCP management approval summary shows exact proposed public setting values", async () => {
+test("connected application permissions can be reduced and disconnect requires confirmation", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  const requests: Array<{ path: string; method: string; body?: string }> = [];
+  const integration = {
+    id: "integration-1", clientId: "https://agent.example.test/client", name: "Test agent", applicationType: "web",
+    redirects: ["https://agent.example.test/callback"], registeredAt: "2026-12-01T10:00:00.000Z", revoked: false,
+    scopes: ["mcp:diagnostic", "settings:read"], consentedAt: "2026-12-01T10:01:00.000Z", lastActivityAt: null,
+  };
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/integrations") && method === "GET" ? { data: [integration] }
+        : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await view.findByText("Test agent");
+    testing.fireEvent.click(view.getByText("Permissions and redirects"));
+    const diagnostic = view.getByLabelText(/MCP diagnostic/);
+    testing.fireEvent.click(diagnostic);
+    testing.fireEvent.click(view.getByRole("button", { name: "Save reduced permissions" }));
+    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations/integration-1/scopes") && request.method === "PATCH" && request.body === '{"scopes":["settings:read"]}')));
+
+    testing.fireEvent.click(view.getByRole("button", { name: "Disconnect application" }));
+    const dialog = view.getByRole("dialog", { name: "Disconnect application?" });
+    assert.equal(requests.some((request) => request.method === "DELETE"), false);
+    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" }));
+    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations/integration-1") && request.method === "DELETE")));
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("MCP approval list gives a concise summary and links to full details", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = installCsrfCookie();
   const businessAction = {
@@ -105,14 +145,8 @@ test("MCP management approval summary shows exact proposed public setting values
     expectedState: { expectedVersion: 3 },
   };
   const privateAction = { ...businessAction, id: "123e4567-e89b-12d3-a456-426614174001", capability: "update_product_content", arguments: { supportEmail: "private@example.test" } };
-  let decisionSubmitted = false;
-  globalThis.fetch = async (input, init) => {
+  globalThis.fetch = async (input) => {
     const path = String(input);
-    if (path.endsWith("/decision") && init?.method === "POST") {
-      decisionSubmitted = true;
-      return new Response(JSON.stringify({ data: { id: businessAction.id, status: "expired" } }), { status: 200, headers: { "content-type": "application/json" } });
-    }
-    if (decisionSubmitted && path.endsWith("/state")) throw new Error("refresh unavailable");
     const payload = path.endsWith("/state") ? { data: state }
       : path.endsWith("/actions/activity") ? { data: [] }
         : path.endsWith("/actions") ? { data: [businessAction, privateAction] }
@@ -121,15 +155,10 @@ test("MCP management approval summary shows exact proposed public setting values
   };
   const view = testing.render(<McpManagementPage />);
   try {
-    await view.findByText("help@example.test");
-    assert.ok(view.getByText("18 Market Road"));
-    assert.equal(view.getAllByText("Clears existing value").length, 2);
+    await view.findByRole("heading", { name: "update business settings" });
+    assert.ok(view.getByText(/Changes the public business contact/));
+    assert.equal(view.getAllByRole("link", { name: "Review request" }).length, 2);
+    assert.equal(view.queryByText("help@example.test"), null);
     assert.equal(view.queryByText("private@example.test"), null);
-    assert.ok(view.getByText("Hidden for privacy"));
-    testing.fireEvent.change(view.container.querySelector(`#mcp-action-password-${businessAction.id}`)!, { target: { value: "owner-password" } });
-    testing.fireEvent.change(view.container.querySelector(`#mcp-action-code-${businessAction.id}`)!, { target: { value: "123456" } });
-    testing.fireEvent.click(view.container.querySelector(`article button`)!);
-    await view.findByText("The action expired before the decision was recorded.");
-    assert.equal(view.container.querySelector(`#mcp-action-password-${businessAction.id}`), null, "the obsolete pending action remains removed after refresh failure");
   } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
 });

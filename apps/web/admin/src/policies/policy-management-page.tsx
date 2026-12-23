@@ -12,7 +12,7 @@ import { createPolicyOperationGuard, type PolicyOperationKind, type PolicyOperat
 import { isPolicyConflict, policyApiErrorMessage, PolicyError } from "./errors";
 import { PolicyBundleEditor } from "./policy-bundle-editor";
 import { PolicyBundlePreview } from "./policy-bundle-preview";
-import { createEmptyPolicyBundle, serializePolicyBundleDraft, validatePolicyBundleDraft } from "./bundle";
+import { createEmptyPolicyBundle, policyDocuments, serializePolicyBundleDraft, validatePolicyBundleDraft, type PolicyDocumentSlug } from "./bundle";
 import { usePolicyAdapter } from "./use-policy-adapter";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "./types";
 
@@ -37,8 +37,10 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   const [draft, setDraft] = useState<PolicyDraft | null>(null);
   const [draftContent, setDraftContent] = useState("");
   const draftContentRef = useRef("");
+  const [selectedPolicySlug, setSelectedPolicySlug] = useState<PolicyDocumentSlug>(policyDocuments[0].slug);
+  const [editorMode, setEditorMode] = useState<"edit" | "preview">("edit");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [current, setCurrent] = useState<PublishedPolicy | null>(null);
-  const [savedPreview, setSavedPreview] = useState<PolicyDraft | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
   const [workspaceError, setWorkspaceError] = useState<unknown>(null);
   const [workspaceAttempt, setWorkspaceAttempt] = useState(0);
@@ -122,7 +124,6 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       }
       if (!isCurrentRequest()) return;
       setDraft(nextDraft);
-      setSavedPreview(nextPreview);
       if (replaceEditor) {
         const content = nextDraft?.content ?? serializePolicyBundleDraft(createEmptyPolicyBundle());
         draftContentRef.current = content;
@@ -198,7 +199,6 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
     try {
       const saved = await adapter.saveDraft(submittedContent, expectedRevision);
       setDraft(saved);
-      setSavedPreview(saved);
       if (draftContentRef.current === submittedContent) {
         draftContentRef.current = saved.content;
         setDraftContent(saved.content);
@@ -339,9 +339,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
   }
 
   return <Shell>
-    <PageHeader eyebrow="Owner settings" title="Policies" description={current
-      ? "Review the active five-document collection, edit a draft and publish future changes."
-      : "Set up, review and publish the first customer-facing policy collection."} />
+    <PageHeader eyebrow="Owner settings" title="Policies" description="Manage the five customer-facing policies together." />
 
     {adapterError !== null && <Alert title="Policy management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>
       The policy workspace could not be initialized. No policy data is available in this build.
@@ -365,81 +363,59 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
         Version {publishedSuccess ?? "published"} is active. The draft and history could not be refreshed, so editing and publishing are paused until the latest data loads.
       </Alert>}
 
-      <section className="grid gap-8 py-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(18rem,0.9fr)]" aria-label="Policy editor and preview">
-        <div className="min-w-0">
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-3 border-b border-border pb-3">
-            <div>
-              <h2 className="m-0 font-display text-title font-normal">Draft</h2>
-              <p className="mb-0 mt-1 text-caption text-text-muted">{draft ? `Revision ${draft.revision} · saved ${formatDate(draft.updatedAt)}` : "No draft saved yet. Saving creates the first revision."}</p>
-            </div>
-            {draft && <Badge tone="neutral">Revision {draft.revision}</Badge>}
+      <section className="grid gap-5 border-y border-border py-6" aria-label="Policy collection editor">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {current ? <Badge tone="success">Published version {current.version}</Badge> : <Badge tone="warning">No published version</Badge>}
+            <span className="text-caption text-text-muted">{draft ? `Draft revision ${draft.revision} · updated ${formatDate(draft.updatedAt)}` : "No saved draft"}</span>
           </div>
-
-          <form onSubmit={saveDraft} aria-label="Edit policy bundle draft">
-            <PolicyBundleEditor content={draftContent} onChange={changeDraftContent} disabled={operationBusy || publishDialogOpen || draftNeedsReload} />
-            {validationError && <p className="mt-3 text-caption text-warning" role="alert">{validationError}</p>}
-            <p className="mt-1 text-right text-caption text-text-muted" aria-live="polite">{draftContent.length.toLocaleString()} / {maximumPolicyLength.toLocaleString()} characters</p>
-            {!draft && <p className="mt-2 text-caption text-text-muted">The current published version is not copied into a new draft. Enter the exact approved text for each of the five documents.</p>}
-            <div className="mt-4 flex flex-wrap items-center gap-3 max-sm:flex-col max-sm:items-stretch">
-              <Button type="submit" disabled={operationBusy || publishDialogOpen || !dirty || draftNeedsReload} aria-busy={saving}>
-                {saving ? "Saving…" : draft ? "Save draft" : "Create draft"}
-              </Button>
-              <Button variant="secondary" disabled={!dirty || operationBusy || publishDialogOpen || draftNeedsReload} onClick={() => { const content = draft?.content ?? serializePolicyBundleDraft(createEmptyPolicyBundle()); draftContentRef.current = content; setDraftContent(content); setValidationError(null); setSaveError(null); setConflictError(null); }}>
-                Discard edits
-              </Button>
+          {current && <span className="text-caption text-text-muted">Active since {formatDate(current.publishedAt)}</span>}
+        </div>
+        {!current && <Alert title="Checkout is unavailable until the first policy is published">Add the five approved documents, save the draft and review the complete collection before publishing.</Alert>}
+        <form onSubmit={saveDraft} aria-label="Edit policy bundle draft" className="grid gap-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="group" aria-label="Policy document view" className="inline-flex border border-border">
+              <Button type="button" variant={editorMode === "edit" ? "primary" : "quiet"} aria-pressed={editorMode === "edit"} disabled={operationBusy || publishDialogOpen} onClick={() => setEditorMode("edit")}>Edit</Button>
+              <Button type="button" variant={editorMode === "preview" ? "primary" : "quiet"} aria-pressed={editorMode === "preview"} disabled={operationBusy || publishDialogOpen} onClick={() => setEditorMode("preview")}>Preview</Button>
             </div>
-          </form>
+            <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:flex-col">
+              <Button type="submit" disabled={operationBusy || publishDialogOpen || !dirty || draftNeedsReload} aria-busy={saving}>{saving ? "Saving…" : draft ? "Save draft" : "Create draft"}</Button>
+              <Button variant="secondary" disabled={!draft || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>Review and publish</Button>
+            </div>
+          </div>
+          <PolicyBundleEditor
+            content={editorMode === "preview" && !draft && current ? current.content : draftContent}
+            savedContent={draft?.content ?? (editorMode === "preview" ? current?.content ?? null : null)}
+            savedLabel={draft ? "Draft saved" : "Published"}
+            selectedSlug={selectedPolicySlug}
+            mode={editorMode}
+            onChange={changeDraftContent}
+            onSelectedSlugChange={setSelectedPolicySlug}
+            disabled={operationBusy || publishDialogOpen || draftNeedsReload}
+          />
+          {editorMode === "preview" && !draft && current && <p className="m-0 text-caption text-text-muted" role="status">Showing the active published version. This text is read-only.</p>}
+          {editorMode === "edit" && !draft && current && <p className="m-0 text-caption text-text-muted">A new draft starts empty. The published policies stay unchanged.</p>}
+          {editorMode === "preview" && dirty && <p className="m-0 text-caption text-warning" role="status">Preview includes unsaved changes. Save the draft to keep them for publication review.</p>}
+          {validationError && <p className="m-0 text-caption text-warning" role="alert">{validationError}</p>}
+          {dirty && <p className="m-0 text-caption text-warning" role="status">Save your changes before reviewing publication.</p>}
+          {sameAsCurrent && <p className="m-0 text-caption text-text-muted">The saved draft matches the active version.</p>}
+          {draftNeedsReload && <p className="m-0 text-caption text-warning">Reload the latest draft before making further changes.</p>}
           {saveError !== null && <Alert title="Draft could not be saved" action={<Button variant="quiet" disabled={operationBusy || publishDialogOpen} onClick={() => { setSaveError(null); void saveDraft(); }}>Try saving again</Button>}>
             {policyApiErrorMessage(saveError, "save")}
           </Alert>}
-          {saveSuccess && <Alert tone="success" title="Draft saved">Revision {draft?.revision} is saved and ready to preview.</Alert>}
-
-          <div className="mt-8 border-t border-border pt-6">
-            <h2 className="mb-3 mt-0 font-display text-title font-normal">Active published version</h2>
-            {current ? <div className="flex flex-wrap items-center gap-3">
-              <Badge tone="success">Version {current.version} · Active</Badge>
-              <span className="text-caption text-text-muted">Published {formatDate(current.publishedAt)}</span>
-            </div> : <Alert title="Set up your first policy">
-              Add the complete, owner-approved five-document bundle. Save it as a draft, inspect the full preview, then review and publish the initial version. Checkout stays unavailable until a policy is active.
-            </Alert>}
-            <p className="mt-3 text-caption text-text-muted">New versions apply to future checkouts. Previously placed orders retain their accepted policy snapshot.</p>
-          </div>
-
-          <section className="mt-8 border-t border-border pt-6" aria-labelledby="publish-heading">
-            <h2 id="publish-heading" className="mb-2 mt-0 font-display text-title font-normal">Publish</h2>
-            <p className="text-body text-text-muted">{current
-              ? "Publishing creates a new immutable version after confirming the saved draft and active version are still current."
-              : "Publishing the reviewed draft creates and activates your first immutable policy version."}</p>
-            {dirty && <p className="text-caption text-warning">Save your edits before publishing.</p>}
-            {sameAsCurrent && <p className="text-caption text-text-muted">The saved draft matches the active version, so there is nothing new to publish.</p>}
-            {draftNeedsReload && <p className="text-caption text-warning">Reload the updated draft revision before making further changes.</p>}
-            <Button disabled={!draft || dirty || operationBusy || publishDialogOpen || draftNeedsReload || sameAsCurrent} onClick={reviewPublication}>
-              Review publication
-            </Button>
-          </section>
-        </div>
-
-        <section className="min-w-0 border-t border-border pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0" aria-labelledby="policy-preview-heading">
-          <div className="mb-4 border-b border-border pb-3">
-            <h2 id="policy-preview-heading" className="m-0 font-display text-title font-normal">Saved draft preview</h2>
-            <p className="mb-0 mt-1 text-caption text-text-muted">This safe preview reflects the complete saved bundle. Raw HTML is displayed as text.</p>
-          </div>
-          {dirty && <p className="mb-4 text-caption text-warning" role="status">The editor has unsaved changes. Save them to update this preview.</p>}
-          {draftNeedsReload && <p className="mb-4 text-caption text-warning" role="status">Preview is paused until the post-publication draft revision is refreshed.</p>}
-          {savedPreview ? <div className="max-h-[44rem] overflow-y-auto border border-border bg-surface-raised p-5 sm:p-7" aria-label="Saved policy preview">
-            <p className="mb-5 border-b border-border pb-3 eyebrow text-text-muted">Legal and Policies · Draft revision {savedPreview.revision}</p>
-            <PolicyBundlePreview content={savedPreview.content} />
-          </div> : <EmptyState title="No saved draft preview">Save policy text to see it formatted here before publishing.</EmptyState>}
-        </section>
+          {saveSuccess && <Alert tone="success" title="Draft saved">The saved draft is ready for review.</Alert>}
+        </form>
+        <p className="m-0 text-caption text-text-muted">The five policies publish together. New versions apply to future checkouts, while existing orders keep the version they accepted.</p>
       </section>
 
-      <section className="border-t border-border pt-8" aria-labelledby="policy-history-heading">
+      <section className="border-t border-border pt-5" aria-labelledby="policy-history-heading">
         <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 id="policy-history-heading" className="m-0 font-display text-title font-normal">Published version history</h2>
-            <p className="mb-0 mt-1 text-caption text-text-muted">Published versions are immutable and remain available for order records.</p>
+            <h2 id="policy-history-heading" className="m-0 font-display text-body-lg font-normal">Published history</h2>
           </div>
+          <Button variant="quiet" aria-expanded={historyOpen} aria-controls="policy-history-content" onClick={() => setHistoryOpen((open) => !open)}>{historyOpen ? "Hide history" : "View history"}</Button>
         </div>
+        {historyOpen && <div id="policy-history-content">
         {history.length === 0 && <EmptyState title="No published versions yet">Published policies will appear here after a version is activated.</EmptyState>}
         {history.length > 0 && <DataTable caption="Published policy versions">
           <thead className="sr-only bg-surface-sunken text-caption text-text-muted md:not-sr-only md:table-header-group"><tr><th className="px-3 py-3 font-normal">Version</th><th className="px-3 py-3 font-normal">Published</th><th className="px-3 py-3 font-normal">Status</th><th className="px-3 py-3 text-right font-normal">Policy</th></tr></thead>
@@ -465,6 +441,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
           </div>
           <PolicyBundlePreview content={selectedVersion.content} />
         </section>}
+        </div>}
       </section>
     </>}
 
