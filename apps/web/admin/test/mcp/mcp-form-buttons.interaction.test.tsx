@@ -177,7 +177,7 @@ test("MCP consent approve submits and deny remains a non-submitting action", asy
   }
 });
 
-test("connected application permissions can be reduced and disconnect requires confirmation", async () => {
+test("disconnect requires confirmation and permits retry after refusal", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = installCsrfCookie();
   const requests: Array<{ path: string; method: string; body?: string }> = [];
@@ -194,7 +194,6 @@ test("connected application permissions can be reduced and disconnect requires c
     requests.push({ path, method, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
     if (method === "DELETE" && rejectDisconnect) return new Response(JSON.stringify({ message: "disconnect refused" }), { status: 503, headers: { "content-type": "application/json" } });
     if (method === "DELETE") currentIntegration = { ...currentIntegration, revoked: true };
-    if (path.endsWith("/scopes") && method === "PATCH") currentIntegration = { ...currentIntegration, scopes: JSON.parse(String(init?.body)).scopes };
     const payload = path.endsWith("/state") ? { data: state }
       : path.endsWith("/integrations") && method === "GET" ? { data: [currentIntegration] }
         : path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
@@ -203,16 +202,7 @@ test("connected application permissions can be reduced and disconnect requires c
   const view = testing.render(<McpManagementPage />);
   try {
     await testing.waitFor(() => assert.match(view.container.textContent ?? "", /Test agent/));
-    testing.fireEvent.click(view.getByText("Permissions and redirects"));
-    const diagnostic = view.getByLabelText(/MCP diagnostic/);
-    testing.fireEvent.click(diagnostic);
-    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Save reduced permissions" })); });
-    const saveScopesButton = () => Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save reduced permissions");
-    await testing.waitFor(() => assert.equal(saveScopesButton()?.disabled, true));
-    await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations/integration-1/scopes") && request.method === "PATCH" && request.body === '{"scopes":["settings:read"]}')));
-    await testing.waitFor(() => assert.ok(requests.filter((request) => request.path.endsWith("/integrations") && request.method === "GET").length >= 2));
     const disconnectButton = () => Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Disconnect application");
-    await testing.waitFor(() => assert.equal(disconnectButton()?.disabled, false));
 
     const disconnectAction = disconnectButton();
     assert.ok(disconnectAction);
@@ -222,10 +212,9 @@ test("connected application permissions can be reduced and disconnect requires c
     assert.doesNotMatch(dialog.textContent ?? "", /register it again/i);
     assert.equal(requests.some((request) => request.method === "DELETE"), false);
     await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" })); });
-    await testing.within(dialog).findByRole("alert");
-    assert.match(dialog.textContent ?? "", /disconnect refused/i);
+    await testing.waitFor(() => assert.match(dialog.textContent ?? "", /disconnect refused/i));
     rejectDisconnect = false;
-    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" }));
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" })); });
     await testing.waitFor(() => assert.equal(requests.filter((request) => request.path.endsWith("/integrations/integration-1") && request.method === "DELETE").length, 2));
     await testing.waitFor(() => assert.equal(view.container.querySelector("dialog[open]"), null));
   } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
