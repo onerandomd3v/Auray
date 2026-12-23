@@ -21,7 +21,7 @@ The public storefront contract is documented in [`docs/api/public-commerce-api.m
 
 ## Local setup and commands
 
-Use the repository's [development guide](../../docs/development/local-development.md) for PostgreSQL setup, migrations, initial policy activation, owner bootstrap and environment configuration. Useful API commands from the repository root:
+Use the repository's [development guide](../../docs/development/local-development.md) for PostgreSQL setup, migrations, authenticated owner policy publication and environment configuration. Useful API commands from the repository root:
 
 ```bash
 pnpm --filter @auray/api dev

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
 import { PolicyError } from "../../src/policies/errors";
 import { getPolicyAdapter } from "../../src/policies/adapter";
 import { createMockPolicyAdapter, mockPolicyAdapter } from "../support/policies/mock-adapter";
 import { createPolicyOperationGuard } from "../../src/policies/operation-guard";
 import { PolicyManagementPage } from "../../src/policies/policy-management-page";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "../../src/policies/types";
+import { policyDocuments } from "../../src/policies/bundle";
+import { PolicyMarkdownPreview } from "../../src/policies/policy-markdown-preview";
 import { BareShell, testing } from "../support/interaction-test-setup";
 
 function renderPolicies(adapter: PolicyAdapter) {
@@ -13,7 +16,23 @@ function renderPolicies(adapter: PolicyAdapter) {
 }
 
 function draft(overrides: Partial<PolicyDraft> = {}): PolicyDraft {
-  return { content: "# Saved draft\n\nSaved paragraph.", revision: 1, updatedAt: "2026-01-10T12:00:00.000Z", updatedBy: 1, ...overrides };
+  return { content: bundleContent("Saved paragraph."), revision: 1, updatedAt: "2026-01-10T12:00:00.000Z", updatedBy: 1, ...overrides };
+}
+
+function bundleContent(marker: string): string {
+  return JSON.stringify({ format: "auray-policy-bundle/v1", documents: policyDocuments.map(({ slug, title }) => ({ slug, content: `# ${title}\n\n${marker}` })) });
+}
+
+function firstDocumentContent(serialized: string): string {
+  return (JSON.parse(serialized) as { documents: Array<{ slug: string; content: string }> }).documents[0]!.content;
+}
+
+function fillAllDocuments(marker: string) {
+  for (const document of policyDocuments) {
+    testing.fireEvent.click(testing.screen.getByRole("tab", { name: new RegExp(document.title) }));
+    testing.fireEvent.change(testing.screen.getByLabelText(`${document.title} (Markdown)`), { target: { value: `# ${document.title}\n\n${marker}` } });
+  }
+  testing.fireEvent.click(testing.screen.getByRole("tab", { name: /Terms and Conditions/ }));
 }
 
 function published(version: number, overrides: Partial<PublishedPolicy> = {}): PublishedPolicy {
@@ -21,7 +40,7 @@ function published(version: number, overrides: Partial<PublishedPolicy> = {}): P
     versionId: `72000000-0000-4000-8000-${String(version).padStart(12, "0")}`,
     version,
     publishedAt: `2026-01-${String(Math.min(version, 28)).padStart(2, "0")}T12:00:00.000Z`,
-    content: `# Published version ${version}\n\nOriginal version ${version} text.`,
+    content: bundleContent(`Original version ${version} text.`),
     ...overrides,
   };
 }
@@ -47,21 +66,77 @@ test("stale draft revisions preserve typed text until the owner confirms loading
     async getVersion() { return current; },
   };
   renderPolicies(adapter);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
-  assert.equal(editor.value, serverDraft.content);
-  serverDraft = draft({ revision: 2, content: "# Newer saved draft\n\nApproved text from another session." });
-  testing.fireEvent.change(editor, { target: { value: "# My local edits\n\nKeep these until I choose to reload." } });
+  const editor = await testing.screen.findByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement;
+  assert.equal(editor.value, firstDocumentContent(serverDraft.content));
+  serverDraft = draft({ revision: 2, content: bundleContent("Approved text from another session.") });
+  testing.fireEvent.change(editor, { target: { value: "# terms-and-conditions\n\nKeep these until I choose to reload." } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save draft" }));
   await testing.screen.findByText("Policy changed in another session");
-  assert.equal(editor.value, "# My local edits\n\nKeep these until I choose to reload.");
+  assert.match(editor.value, /Keep these until I choose to reload/);
   assert.equal(draftReads, 1);
 
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Load latest data" }));
   const reloadDialog = testing.screen.getByRole("dialog", { name: "Load the latest saved policy?" });
   assert.match(reloadDialog.textContent ?? "", /Your typed changes will be discarded/);
   testing.fireEvent.click(testing.within(reloadDialog).getByRole("button", { name: "Load latest draft" }));
-  await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).value, serverDraft.content));
+  await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, firstDocumentContent(serverDraft.content)));
   assert.equal(draftReads, 2);
+});
+
+test("a provisional single-document draft is hidden and must be replaced by a complete bundle", async () => {
+  const adapter = createMockPolicyAdapter();
+  const legacyContent = "# Historical single policy\n\nOriginal wording remains unchanged.";
+  await adapter.saveDraft(legacyContent, null);
+  let publishCalls = 0;
+  const guardedAdapter: PolicyAdapter = { ...adapter, async publish(input) { publishCalls += 1; return adapter.publish(input); } };
+  renderPolicies(guardedAdapter);
+  await testing.screen.findByText("This draft cannot be edited in the current format");
+  assert.doesNotMatch(document.body.textContent ?? "", /Original wording remains unchanged/);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Start a five-document draft" }));
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  assert.equal(publishCalls, 0);
+  assert.equal((await adapter.getDraft())?.content, legacyContent, "the owner must save the replacement explicitly");
+});
+
+test("oversized serialized bundle stays intact and every unsaved document remains editable", async () => {
+  const adapter = createMockPolicyAdapter();
+  renderPolicies(adapter);
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  const longText = "x".repeat(20_000);
+  for (const document of policyDocuments) {
+    testing.fireEvent.click(testing.screen.getByRole("tab", { name: new RegExp(document.title) }));
+    testing.fireEvent.change(testing.screen.getByLabelText(`${document.title} (Markdown)`), { target: { value: `# ${document.title}\n\n${longText}` } });
+  }
+  assert.match(testing.screen.getByRole("alert").textContent ?? "", /complete policy bundle exceeds 100,000 characters/i);
+  for (const document of policyDocuments) {
+    testing.fireEvent.click(testing.screen.getByRole("tab", { name: new RegExp(document.title) }));
+    assert.equal((testing.screen.getByLabelText(`${document.title} (Markdown)`) as HTMLTextAreaElement).value, `# ${document.title}\n\n${longText}`);
+  }
+});
+
+test("policy editor tabs use roving focus and support arrow, Home and End keys", async () => {
+  renderPolicies(createMockPolicyAdapter());
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  const tabs = policyDocuments.map(({ title }) => testing.screen.getByRole("tab", { name: new RegExp(title) }));
+  assert.deepEqual(tabs.map((tab) => (tab as HTMLButtonElement).tabIndex), [0, -1, -1, -1, -1]);
+  tabs[0]!.focus();
+  testing.fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+  assert.equal(document.activeElement, tabs[1]);
+  assert.equal(tabs[1]!.getAttribute("aria-selected"), "true");
+  testing.fireEvent.keyDown(tabs[1]!, { key: "ArrowLeft" });
+  assert.equal(document.activeElement, tabs[0]);
+  testing.fireEvent.keyDown(tabs[0]!, { key: "End" });
+  assert.equal(document.activeElement, tabs[4]);
+  testing.fireEvent.keyDown(tabs[4]!, { key: "Home" });
+  assert.equal(document.activeElement, tabs[0]);
+});
+
+test("Admin Markdown preview recognizes pipe dividers linearly and leaves sentence punctuation outside links", () => {
+  const content = `Introductory line\n${" ".repeat(32_000)}x\n\nA | B\n:--- | ---:\nleft | right\n\nC | D\n--- | ---\nfoo | bar\n\nSee https://example.test/refunds.`;
+  const html = renderToStaticMarkup(<PolicyMarkdownPreview content={content} />);
+  assert.equal((html.match(/<table/g) ?? []).length, 2);
+  assert.match(html, /href="https:\/\/example\.test\/refunds"/);
+  assert.match(html, /<\/a>\.<\/span>/);
 });
 
 test("draft save rejects duplicate submissions while the first save is pending", async () => {
@@ -77,8 +152,8 @@ test("draft save rejects duplicate submissions while the first save is pending",
     },
   };
   renderPolicies(adapter);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)");
-  testing.fireEvent.change(editor, { target: { value: "# Complete policy\n\nAll terms are reviewed." } });
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  fillAllDocuments("All terms are reviewed.");
   const save = testing.screen.getByRole("button", { name: "Create draft" });
   testing.fireEvent.click(save);
   testing.fireEvent.click(save);
@@ -87,7 +162,7 @@ test("draft save rejects duplicate submissions while the first save is pending",
   await testing.act(async () => { pending.resolve(); await pending.promise; });
   await testing.screen.findByText(/Revision 1 is saved and ready to preview/);
   assert.equal(calls, 1);
-  assert.match(testing.screen.getByLabelText("Saved policy preview").textContent ?? "", /Complete policy/);
+  assert.match(testing.screen.getByLabelText("Saved policy preview").textContent ?? "", /All terms are reviewed/);
 });
 
 test("invalid draft text is announced and is not sent to the adapter", async () => {
@@ -98,13 +173,12 @@ test("invalid draft text is announced and is not sent to the adapter", async () 
     async saveDraft(content, revision) { calls += 1; return base.saveDraft(content, revision); },
   };
   renderPolicies(adapter);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)");
-  testing.fireEvent.change(editor, { target: { value: "   \n" } });
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create draft" }));
-  await testing.screen.findByText("Enter the business policy text before saving.");
+  await testing.screen.findByText("Complete the Terms and Conditions before saving or publishing.");
   assert.equal(calls, 0);
-  testing.fireEvent.change(editor, { target: { value: "# Complete policy\n\nReviewed terms." } });
-  assert.equal(testing.screen.queryByText("Enter the business policy text before saving."), null);
+  fillAllDocuments("Reviewed terms.");
+  assert.equal(testing.screen.queryByText("Complete the Terms and Conditions before saving or publishing."), null);
 });
 
 test("failed draft save keeps text and can be retried", async () => {
@@ -119,12 +193,12 @@ test("failed draft save keeps text and can be retried", async () => {
     },
   };
   renderPolicies(adapter);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
-  const content = "# Policy terms\n\nReviewed text to keep.";
-  testing.fireEvent.change(editor, { target: { value: content } });
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  fillAllDocuments("Reviewed text to keep.");
+  const content = bundleContent("Reviewed text to keep.");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Create draft" }));
   await testing.screen.findByText("Draft could not be saved");
-  assert.equal(editor.value, content);
+  assert.equal((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, firstDocumentContent(content));
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Try saving again" }));
   await testing.screen.findByText(/Revision 1 is saved and ready to preview/);
   assert.equal(calls, 2);
@@ -145,7 +219,7 @@ test("workspace read failure is sanitized and retry reloads policy data", async 
   await testing.screen.findByText("Policy data could not be loaded");
   assert.equal(testing.screen.queryByText(/postgres|private|secret/), null);
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Try again" }));
-  await testing.screen.findByLabelText("Policy text (Markdown)");
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   assert.equal(attempts, 2);
 });
 
@@ -158,14 +232,14 @@ test("the runtime policy adapter ignores the obsolete mock mode flag", async () 
 
 test("the owner can review and publish the first policy from an empty workspace", async () => {
   const adapter = createMockPolicyAdapter(null);
-  await adapter.saveDraft("# Owner-approved policy\n\nThese are the terms customers will review.", null);
+  await adapter.saveDraft(bundleContent("These are the terms customers will review."), null);
   renderPolicies(adapter);
-  await testing.screen.findByLabelText("Policy text (Markdown)");
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   assert.ok(testing.screen.getByText("Set up your first policy"));
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
   const dialog = testing.screen.getByRole("dialog", { name: "Publish the initial policy?" });
   assert.match(dialog.textContent ?? "", /no policy is active yet/i);
-  assert.match(dialog.textContent ?? "", /Owner-approved policy/);
+  assert.match(dialog.textContent ?? "", /These are the terms customers will review/);
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Publish initial policy" }));
   await testing.screen.findByText("Version 1 published");
   assert.ok(testing.screen.getByText("Version 1 · Active"));
@@ -173,7 +247,7 @@ test("the owner can review and publish the first policy from an empty workspace"
 
 test("a failed publication leaves confirmation open and permits one retry", async () => {
   const base = createMockPolicyAdapter();
-  await base.saveDraft("# Revised policy\n\nNew reviewed terms.", null);
+  await base.saveDraft(bundleContent("New reviewed terms."), null);
   let calls = 0;
   const adapter: PolicyAdapter = {
     ...base,
@@ -184,7 +258,7 @@ test("a failed publication leaves confirmation open and permits one retry", asyn
     },
   };
   renderPolicies(adapter);
-  await testing.screen.findByLabelText("Policy text (Markdown)");
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
   const dialog = testing.screen.getByRole("dialog", { name: "Publish this policy version?" });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Publish version" }));
@@ -200,10 +274,10 @@ test("a failed publication leaves confirmation open and permits one retry", asyn
 
 test("safe preview renders policy Markdown as elements while keeping raw HTML inert", async () => {
   const adapter = createMockPolicyAdapter();
-  const content = "# Return terms\n\nUse **clear language**.\n\n<script>globalThis.compromised = true</script>";
+  const content = JSON.stringify({ format: "auray-policy-bundle/v1", documents: policyDocuments.map(({ slug }, index) => ({ slug, content: index === 0 ? "# Return terms\n\nUse **clear language**.\n\n<script>globalThis.compromised = true</script>" : `# ${slug}\n\nReviewed` })) });
   await adapter.saveDraft(content, null);
   renderPolicies(adapter);
-  await testing.screen.findByRole("heading", { name: "Return terms" });
+  await testing.screen.findByRole("heading", { name: "Terms and Conditions" });
   const preview = testing.screen.getByLabelText("Saved policy preview");
   assert.ok(testing.within(preview).getByText("clear language", { selector: "strong" }));
   assert.equal(preview.querySelector("script"), null);
@@ -237,18 +311,18 @@ test("published history paginates by the last version without duplicates", async
 test("published history remains immutable and historical versions open read-only", async () => {
   const adapter = createMockPolicyAdapter();
   const versionOne = (await adapter.getCurrent())!;
-  await adapter.saveDraft("# New policy\n\nNew approved terms.", null);
+  await adapter.saveDraft(bundleContent("New approved terms."), null);
   const firstPublish = await adapter.publish({ expectedRevision: 1, expectedActiveVersionId: versionOne.versionId, confirm: true });
-  const secondDraft = await adapter.saveDraft("# Another policy\n\nA later approved policy.", 2);
+  const secondDraft = await adapter.saveDraft(bundleContent("A later approved policy."), 2);
   await adapter.publish({ expectedRevision: secondDraft.revision, expectedActiveVersionId: firstPublish.versionId, confirm: true });
 
   renderPolicies(adapter);
   testing.fireEvent.click(await testing.screen.findByRole("button", { name: "View published version 1" }));
   const historic = await testing.screen.findByRole("region", { name: "Published version 1" });
-  assert.match(historic.textContent ?? "", /Sample business policy/);
+  assert.match(historic.textContent ?? "", /Sample terms copy/);
   assert.equal(historic.querySelector("textarea, input, button[type=submit]"), null);
   assert.equal((await adapter.getVersion(versionOne.versionId)).content, versionOne.content);
-  assert.match((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).value, /Another policy/);
+  assert.match((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, /A later approved policy/);
 });
 
 test("save, publish, and refresh share one duplicate-safe operation guard", () => {
@@ -274,21 +348,21 @@ test("save, publish, and refresh share one duplicate-safe operation guard", () =
 
 test("a workspace refresh waits for a pending draft save before replacing editor state", async () => {
   const base = createMockPolicyAdapter();
-  await base.saveDraft("# Existing policy\n\nCurrent saved terms.", null);
+  await base.saveDraft(bundleContent("Current saved terms."), null);
   const pendingSave = deferred<PolicyDraft>();
   let latestWorkspaceReads = 0;
   const savingAdapter: PolicyAdapter = {
     ...base,
     async saveDraft() { return pendingSave.promise; },
   };
-  const latestDraft = draft({ revision: 6, content: "# Latest workspace\n\nAuthoritative saved terms." });
+  const latestDraft = draft({ revision: 6, content: bundleContent("Authoritative saved terms.") });
   const latestAdapter: PolicyAdapter = {
     ...base,
     async getDraft() { latestWorkspaceReads += 1; return latestDraft; },
     async getDraftPreview() { return latestDraft; },
   };
   const view = testing.render(<PolicyManagementPage adapter={savingAdapter} Shell={BareShell} />);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
+  const editor = await testing.screen.findByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement;
   testing.fireEvent.change(editor, { target: { value: "# Submitted policy\n\nSubmitted terms." } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save draft" }));
   await testing.waitFor(() => assert.equal(editor.disabled, true));
@@ -296,12 +370,12 @@ test("a workspace refresh waits for a pending draft save before replacing editor
   assert.equal(latestWorkspaceReads, 0);
 
   await testing.act(async () => {
-    pendingSave.resolve(await base.saveDraft("# Submitted policy\n\nSubmitted terms.", 1));
+    pendingSave.resolve(await base.saveDraft(bundleContent("Submitted terms."), 1));
     await pendingSave.promise;
   });
-  await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).value, latestDraft.content));
+  await testing.waitFor(() => assert.equal((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, firstDocumentContent(latestDraft.content)));
   assert.equal(latestWorkspaceReads, 1);
-  assert.equal((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).disabled, false);
+  assert.equal((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).disabled, false);
 });
 
 test("a superseding workspace refresh ignores stale results and releases its loading state", async () => {
@@ -311,7 +385,7 @@ test("a superseding workspace refresh ignores stale results and releases its loa
     ...first,
     async getDraft() { return firstDraft.promise; },
   };
-  const latestDraft = draft({ revision: 2, content: "# Latest workspace\n\nCurrent draft text." });
+  const latestDraft = draft({ revision: 2, content: bundleContent("Current draft text.") });
   const second = createMockPolicyAdapter();
   const secondAdapter: PolicyAdapter = {
     ...second,
@@ -321,10 +395,10 @@ test("a superseding workspace refresh ignores stale results and releases its loa
   const view = testing.render(<PolicyManagementPage adapter={firstAdapter} Shell={BareShell} />);
   await testing.screen.findByText("Loading policy management");
   view.rerender(<PolicyManagementPage adapter={secondAdapter} Shell={BareShell} />);
-  await testing.act(async () => { firstDraft.resolve(draft({ content: "# Stale workspace" })); await firstDraft.promise; });
+  await testing.act(async () => { firstDraft.resolve(draft({ content: bundleContent("Stale workspace") })); await firstDraft.promise; });
 
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
-  await testing.waitFor(() => assert.equal(editor.value, latestDraft.content));
+  const editor = await testing.screen.findByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement;
+  await testing.waitFor(() => assert.equal(editor.value, firstDocumentContent(latestDraft.content)));
   assert.equal(editor.disabled, false);
   assert.equal(testing.screen.queryByText("Loading policy management"), null);
   assert.equal(testing.screen.queryByRole("heading", { name: "Stale workspace" }), null);
@@ -338,9 +412,9 @@ test("switching back to the in-flight adapter starts a fresh workspace read inst
     ...oldAdapterBase,
     async getDraft() {
       oldDraftReads += 1;
-      return oldDraftReads === 1 ? firstDraft.promise : draft({ revision: 3, content: "# Refreshed original workspace" });
+      return oldDraftReads === 1 ? firstDraft.promise : draft({ revision: 3, content: bundleContent("Refreshed original workspace") });
     },
-    async getDraftPreview() { return draft({ revision: 3, content: "# Refreshed original workspace" }); },
+    async getDraftPreview() { return draft({ revision: 3, content: bundleContent("Refreshed original workspace") }); },
   };
   const newAdapterBase = createMockPolicyAdapter();
   const newAdapter: PolicyAdapter = { ...newAdapterBase };
@@ -349,19 +423,19 @@ test("switching back to the in-flight adapter starts a fresh workspace read inst
 
   view.rerender(<PolicyManagementPage adapter={newAdapter} Shell={BareShell} />);
   view.rerender(<PolicyManagementPage adapter={oldAdapter} Shell={BareShell} />);
-  await testing.act(async () => { firstDraft.resolve(draft({ content: "# Obsolete original response" })); await firstDraft.promise; });
+  await testing.act(async () => { firstDraft.resolve(draft({ content: bundleContent("Obsolete original response") })); await firstDraft.promise; });
 
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
-  await testing.waitFor(() => assert.equal(editor.value, "# Refreshed original workspace"));
+  const editor = await testing.screen.findByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement;
+  await testing.waitFor(() => assert.equal(editor.value, firstDocumentContent(bundleContent("Refreshed original workspace"))));
   assert.equal(oldDraftReads, 2);
   assert.equal(testing.screen.queryByText("Loading policy management"), null);
 });
 
 test("workspace refresh refuses a preview from a different draft revision", async () => {
-  const savedDraft = draft({ revision: 4, content: "# Draft revision four" });
+  const savedDraft = draft({ revision: 4, content: bundleContent("Draft revision four") });
   const adapter: PolicyAdapter = {
     async getDraft() { return savedDraft; },
-    async getDraftPreview() { return draft({ revision: 5, content: "# Preview revision five" }); },
+    async getDraftPreview() { return draft({ revision: 5, content: bundleContent("Preview revision five") }); },
     async saveDraft() { throw new Error("not expected"); },
     async getCurrent() { return published(1); },
     async publish() { throw new Error("not expected"); },
@@ -371,12 +445,12 @@ test("workspace refresh refuses a preview from a different draft revision", asyn
   renderPolicies(adapter);
   await testing.screen.findByText("Policy data could not be loaded");
   assert.match(testing.screen.getByRole("alert").textContent ?? "", /saved draft changed while its preview was loading/i);
-  assert.equal(testing.screen.queryByLabelText("Policy text (Markdown)"), null);
+  assert.equal(testing.screen.queryByLabelText("Terms and Conditions (Markdown)"), null);
   assert.equal(testing.screen.queryByText("Preview revision five"), null);
 });
 
 test("invalidated history pages cannot append stale rows or leave loading stuck", async () => {
-  const initialDraft = draft({ content: "# New terms\n\nReviewed for publication." });
+  const initialDraft = draft({ content: bundleContent("Reviewed for publication.") });
   const initialCurrent = published(51);
   const versions = Array.from({ length: 50 }, (_, index) => published(51 - index));
   const olderPage = deferred<readonly PublishedPolicy[]>();
@@ -419,7 +493,7 @@ test("invalidated history pages cannot append stale rows or leave loading stuck"
 test("publication freezes the editor until the exact reviewed publication refresh completes", async () => {
   const base = createMockPolicyAdapter();
   const initial = await base.getCurrent();
-  const reviewedContent = "# Reviewed policy\n\nText that must not be replaced.";
+  const reviewedContent = bundleContent("Text that must not be replaced.");
   await base.saveDraft(reviewedContent, null);
   const publishResponse = deferred<PublishedPolicy>();
   const refreshDraft = deferred<PolicyDraft | null>();
@@ -437,7 +511,7 @@ test("publication freezes the editor until the exact reviewed publication refres
     },
   };
   renderPolicies(adapter);
-  const editor = await testing.screen.findByLabelText("Policy text (Markdown)") as HTMLTextAreaElement;
+  const editor = await testing.screen.findByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement;
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
   const dialog = testing.screen.getByRole("dialog", { name: "Publish this policy version?" });
   assert.match(dialog.textContent ?? "", /reviewed draft revision 1 against active version 1/i);
@@ -445,7 +519,7 @@ test("publication freezes the editor until the exact reviewed publication refres
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Publish version" }));
   await testing.waitFor(() => assert.equal(editor.disabled, true));
   testing.fireEvent.change(editor, { target: { value: "# Unsaved text" } });
-  assert.equal(editor.value, reviewedContent);
+  assert.equal(editor.value, firstDocumentContent(reviewedContent));
 
   const published = await base.publish({ expectedRevision: 1, expectedActiveVersionId: initial!.versionId, confirm: true });
   await testing.act(async () => { publishResponse.resolve(published); await publishResponse.promise; });
@@ -455,12 +529,12 @@ test("publication freezes the editor until the exact reviewed publication refres
   assert.ok(refreshedDraft);
   await testing.act(async () => { refreshDraft.resolve(refreshedDraft); await refreshDraft.promise; });
   await testing.screen.findByText("Version 2 published");
-  await testing.waitFor(() => assert.match((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).value, /Reviewed policy/));
-  assert.doesNotMatch((testing.screen.getByLabelText("Policy text (Markdown)") as HTMLTextAreaElement).value, /Unsaved text/);
+  await testing.waitFor(() => assert.match((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, /Text that must not be replaced/));
+  assert.doesNotMatch((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, /Unsaved text/);
 });
 
 test("publication submits the reviewed draft revision and active version even if they change afterward", async () => {
-  const initialDraft = draft({ revision: 7, content: "# Reviewed revision seven" });
+  const initialDraft = draft({ revision: 7, content: bundleContent("Reviewed revision seven") });
   const initialCurrent = published(9);
   let serverDraft = initialDraft;
   let serverCurrent = initialCurrent;
@@ -475,11 +549,11 @@ test("publication submits the reviewed draft revision and active version even if
     async getVersion() { return initialCurrent; },
   };
   renderPolicies(adapter);
-  await testing.screen.findByLabelText("Policy text (Markdown)");
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
   const dialog = testing.screen.getByRole("dialog", { name: "Publish this policy version?" });
   assert.match(dialog.textContent ?? "", /reviewed draft revision 7 against active version 9/i);
-  serverDraft = draft({ revision: 8, content: "# A different saved revision" });
+  serverDraft = draft({ revision: 8, content: bundleContent("A different saved revision") });
   serverCurrent = published(10);
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Publish version" }));
   await testing.within(dialog).findByText("Policy changed before publication");

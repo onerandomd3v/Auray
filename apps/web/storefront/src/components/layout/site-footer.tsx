@@ -66,6 +66,7 @@ export function SiteFooter({ shop, help, store }: SiteFooterProps) {
                 </li>
               ))}
               {store?.supportHours ? <li className="text-small text-ivory/90">{store.supportHours}</li> : null}
+              {store?.businessAddress ? <li className="max-w-xs text-small text-ivory/90">{store.businessAddress}</li> : null}
               {contacts.length === 0 ? (
                 <li>
                   <Link href="/support" className={link}>

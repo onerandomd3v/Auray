@@ -126,8 +126,16 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
     versionId: "00000000-0000-4000-8000-0000000000aa",
     version: 1,
     publishedAt: "2026-11-01T09:00:00Z",
-    content:
-      "# Business Policies (mock)\n\nThis is synthetic placeholder text for development. The real policy is published by the owner from the admin dashboard.\n\n## Orders\n\nYour order total covers products only.\n\n## Delivery\n\nDelivery is arranged by Auray after purchase. We contact you with a quote, and delivery is paid separately outside this website.\n\n## Returns and exchanges\n\nContact our support channels to request a return or exchange.",
+    content: JSON.stringify({
+      format: "auray-policy-bundle/v1",
+      documents: [
+        { slug: "terms-and-conditions", content: "# Terms and Conditions\n\nSynthetic Terms document for automated checkout tests." },
+        { slug: "returns-and-refund", content: "# Returns and Refund Policy\n\nSynthetic Returns document for automated checkout tests." },
+        { slug: "shipping-and-delivery", content: "# Shipping and Delivery Policy\n\nSynthetic Shipping document for automated checkout tests." },
+        { slug: "privacy", content: "# Privacy Policy\n\nSynthetic Privacy document for automated checkout tests." },
+        { slug: "cookies", content: "# Cookie Policy\n\nSynthetic Cookie document for automated checkout tests." },
+      ],
+    }),
   };
   const orders = new Map<string, MockOrder>();
   const idempotency = new Map<string, string>();
@@ -321,7 +329,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       if (!request.customer?.name?.trim()) fieldErrors.push({ path: "customer.name", code: "REQUIRED", message: "Enter your full name." });
       if ((request.customer?.phone ?? "").replace(/\D/g, "").length < 5) fieldErrors.push({ path: "customer.phone", code: "INVALID_PHONE", message: "Enter a valid phone number." });
       if (!request.customer?.deliveryAddress?.line1?.trim()) fieldErrors.push({ path: "customer.deliveryAddress.line1", code: "REQUIRED", message: "Enter your delivery address." });
-      if (request.policyAccepted !== true) fieldErrors.push({ path: "policyAccepted", code: "REQUIRED", message: "Please accept the Business Policies to continue." });
+      if (request.policyAccepted !== true) fieldErrors.push({ path: "policyAccepted", code: "REQUIRED", message: "Please accept the Legal and Policies collection to continue." });
       if (fieldErrors.length) throw problem(422, "VALIDATION_FAILED", "Invalid checkout details", { fieldErrors });
       validateLines(request.items);
 
@@ -398,6 +406,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
         supportPhone: null,
         whatsapp: null,
         supportHours: "Mon–Sat, 9am–6pm (mock)",
+        businessAddress: null,
       };
     },
   };

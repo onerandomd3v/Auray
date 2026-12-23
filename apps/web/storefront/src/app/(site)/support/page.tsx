@@ -62,8 +62,8 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
           </h2>
           <p className="text-body text-text-muted">
             Contact us using the details on this page with your order reference. We&apos;ll review your request under our{" "}
-            <Link href="/policies" className="text-text underline underline-offset-4">
-              Business Policies
+            <Link href="/policies/returns-and-refund" className="text-text underline underline-offset-4">
+              Returns and Refund Policy
             </Link>{" "}
             and let you know the next steps. Your statutory consumer rights are not affected.
           </p>

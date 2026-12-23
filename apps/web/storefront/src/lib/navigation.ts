@@ -11,7 +11,12 @@ export function shopLinks(categories: Category[]): NavLink[] {
 }
 
 export const helpLinks: NavLink[] = [
-  { href: "/policies", label: "Business Policies" },
+  { href: "/policies", label: "Legal and Policies" },
+  { href: "/policies/terms-and-conditions", label: "Terms and Conditions" },
+  { href: "/policies/returns-and-refund", label: "Returns and Refunds" },
+  { href: "/policies/shipping-and-delivery", label: "Shipping and Delivery" },
+  { href: "/policies/privacy", label: "Privacy" },
+  { href: "/policies/cookies", label: "Cookies" },
   { href: "/support", label: "Support" },
 ];
 

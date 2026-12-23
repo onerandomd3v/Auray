@@ -264,6 +264,17 @@ test("API errors map to recoverable checkout states", async () => {
   assert.deepEqual(await placeOrder(rejected, input(), () => {}, allowAll), { kind: "invalid", errors: { phone: "Enter a valid phone number." } });
 });
 
+test("stale-policy refresh never returns a malformed bundle as displayable checkout policy", async () => {
+  const base = mock();
+  const api: StorefrontApi = {
+    ...base,
+    async createCheckout() { throw new ApiError({ status: 409, code: "POLICY_VERSION_STALE", message: "stale" }); },
+    async getCurrentPolicy() { return { ...await base.getCurrentPolicy(), content: JSON.stringify({ format: "auray-policy-bundle/v1", documents: [] }) }; },
+  };
+  const result = await placeOrder(api, input(), () => assert.fail("no order can start before refreshed policy is displayed"), allowAll);
+  assert.deepEqual(result, { kind: "policy_changed", policy: null });
+});
+
 test("a repeated key replays the reference only and never re-issues tokens", async () => {
   const api = mock();
   const key = crypto.randomUUID();

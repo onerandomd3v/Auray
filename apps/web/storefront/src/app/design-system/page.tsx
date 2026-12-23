@@ -325,14 +325,14 @@ export default function DesignSystemPage() {
                   <>
                     I have read and accept the{" "}
                     <a href="#forms" className="link-static">
-                      Business Policies
+                      Legal and Policies
                     </a>{" "}
                     (version 3).
                   </>
                 }
                 description="Required to place your order. This box is never pre-ticked."
               />
-              <Checkbox id="ds-policy-error" label="I accept the Business Policies." error="Please accept the Business Policies to continue." />
+              <Checkbox id="ds-policy-error" label="I accept the Legal and Policies collection." error="Please accept the Legal and Policies collection to continue." />
             </div>
           </Section>
 

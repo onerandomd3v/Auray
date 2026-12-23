@@ -143,11 +143,11 @@ test("checkout: errors are summarised and focused, the review shows the details 
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review your order/ }));
   await settle();
   assert.ok(testing.screen.getByText("WhatsApp: +1 (202) 555-0100"), "an alternate WhatsApp number is retained on review");
-  const box = testing.screen.getByRole("checkbox", { name: /I have read and accept the Business Policies/ }) as HTMLInputElement;
+  const box = testing.screen.getByRole("checkbox", { name: /I have read and accept the Legal and Policies collection/ }) as HTMLInputElement;
   assert.equal(box.checked, false, "acceptance is never pre-ticked");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Place order and pay/ }));
   await settle();
-  assert.match(testing.screen.getByText(/Please read and accept the Business Policies to continue/).textContent ?? "", /accept/);
+  assert.match(testing.screen.getByText(/Please read and accept the Legal and Policies collection to continue/).textContent ?? "", /accept/);
 });
 
 test("checkout error summary excludes cleared and undefined field errors", async () => {

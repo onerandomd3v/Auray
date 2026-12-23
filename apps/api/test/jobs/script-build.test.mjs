@@ -14,7 +14,6 @@ test("API build contains the script entry points in their purpose-specific direc
     "jobs/dispatch-sendbyte-outbox.js",
     "jobs/reconcile-bachs-payments.js",
     "jobs/reconcile-product-media.js",
-    "setup/activate-initial-policy.js",
     "setup/bootstrap-admin.js",
     "maintenance/backfill-customers.js",
     "maintenance/operator-admin-recovery.js",

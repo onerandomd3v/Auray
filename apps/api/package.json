@@ -24,7 +24,6 @@
     "admin:bootstrap": "tsx scripts/setup/bootstrap-admin.ts",
     "admin:operator-recovery": "tsx scripts/maintenance/operator-admin-recovery.ts",
     "admin:rotate-auth-encryption": "tsx scripts/maintenance/rotate-admin-auth-encryption.ts",
-    "policy:activate-initial": "tsx scripts/setup/activate-initial-policy.ts --confirm-initial-activation",
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.scripts.build.json",
     "start": "node dist/main.js"
   },

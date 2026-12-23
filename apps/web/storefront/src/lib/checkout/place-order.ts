@@ -7,6 +7,7 @@ import { paymentState, type PaymentState } from "./payment-state";
 import { receiptHref } from "./receipt-link";
 import { isAssignedCountryCode } from "@auray/geography/countries";
 import { hasSubdivisions } from "@auray/geography/subdivisions";
+import { isDisplayablePolicy } from "../policy/bundle";
 
 export type PlaceOrderInput = {
   lines: unknown;
@@ -78,10 +79,10 @@ export async function placeOrder(
   const country = input?.details && typeof input.details === "object" && "country" in input.details ? String(input.details.country) : "";
   const allowsEmptyState = isAssignedCountryCode(country) && !hasSubdivisions(country);
   const { details, errors } = validateDetails(input?.details, { requireState: !allowsEmptyState });
-  if (input?.policyAccepted !== true) errors.policy = "Please read and accept the Business Policies to continue.";
+  if (input?.policyAccepted !== true) errors.policy = "Please read and accept the Legal and Policies collection to continue.";
   if (!details || errors.policy) return { kind: "invalid", errors };
   if (typeof input.acceptedPolicyVersionId !== "string" || !UUID.test(input.acceptedPolicyVersionId)) {
-    return { kind: "policy_changed", policy: await api.getCurrentPolicy().catch(() => null) };
+    return { kind: "policy_changed", policy: await loadDisplayablePolicy(api) };
   }
   if (typeof input.idempotencyKey !== "string" || !KEY.test(input.idempotencyKey)) {
     return { kind: "error", message: "Something went wrong preparing your order. Please try again.", retryAfterSeconds: null };
@@ -148,7 +149,7 @@ async function mapCheckoutError(api: StorefrontApi, error: unknown): Promise<Pla
       return { kind: "invalid", errors };
     }
     case "POLICY_VERSION_STALE":
-      return { kind: "policy_changed", policy: await api.getCurrentPolicy().catch(() => null) };
+      return { kind: "policy_changed", policy: await loadDisplayablePolicy(api) };
     case "AVAILABILITY_CHANGED":
       return { kind: "unavailable" };
     case "CHECKOUT_ALREADY_IN_PROGRESS":
@@ -157,5 +158,14 @@ async function mapCheckoutError(api: StorefrontApi, error: unknown): Promise<Pla
       return { kind: "error", message: "Too many attempts just now. Please wait a moment and try again.", retryAfterSeconds: error.retryAfterSeconds };
     default:
       return { kind: "error", message: "We couldn't place your order just now. Please try again.", retryAfterSeconds: null };
+  }
+}
+
+async function loadDisplayablePolicy(api: StorefrontApi): Promise<Policy | null> {
+  try {
+    const policy: unknown = await api.getCurrentPolicy();
+    return isDisplayablePolicy(policy) ? policy : null;
+  } catch {
+    return null;
   }
 }

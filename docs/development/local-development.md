@@ -29,14 +29,13 @@ The Admin Business Overview requires compatible API and Admin builds with the au
 
 Customer analytics remain unavailable unless the API environment sets `CUSTOMERS_READS_ENABLED` to the exact string `true`. Keep the gate disabled until customer associations have been reconciled. The inventory warning threshold defaults to 5 and is editable in Admin Settings.
 
-For a new development database, verify `DATABASE_URL` targets `auray_dev` and that `DATABASE_MIGRATION_URL` (when set) reaches that same database, even if it uses a different role or password. Only then apply schema migrations and manually activate the pinned initial policy before testing checkout:
+For a new development database, verify `DATABASE_URL` targets `auray_dev` and that `DATABASE_MIGRATION_URL` (when set) reaches that same database, even if it uses a different role or password. Only then apply schema migrations before bootstrapping the owner and publishing the approved bundle through Admin:
 
 ```powershell
 pnpm --filter @auray/api db:migrate
-pnpm --filter @auray/api policy:activate-initial
 ```
 
-The activation command publishes `docs/features/business-policy.md` as immutable policy version 1. It is idempotent and is not run automatically by migrations or API startup. Checkout remains unavailable until an active policy exists. See [policy versioning](../features/policy-versioning.md) for the controlled source and behavior.
+After migrations, bootstrap the owner, sign into Admin, and publish the complete approved five-document bundle through Policies. Checkout remains unavailable until an owner publishes the initial bundle. If the database contains provisional single-document policy rows, follow the guarded operator procedure in [policy versioning](../features/policy-versioning.md#guarded-provisional-record-cleanup) before publication.
 
 Generate migrations from the schema and review the SQL before applying a change:
 
@@ -72,7 +71,7 @@ The scripts under [`apps/api/scripts`](../../apps/api/scripts/) are grouped by p
 | --- | --- |
 | `workers/` | Long-running minute worker that launches the three recurring jobs independently. |
 | `jobs/` | Bounded one-shot outbox dispatch, customer-auth cleanup, payment reconciliation and separately scheduled media reconciliation. |
-| `setup/` | Explicit initial policy activation and initial owner bootstrap. |
+| `setup/` | Initial owner bootstrap. Policy publication is performed through authenticated Admin. |
 | `maintenance/` | Operator-controlled customer backfill, admin recovery and auth encryption rotation. |
 | `development/` | Local webhook listeners, SendByte secret helper and Bachs sandbox checkout utility. |
 

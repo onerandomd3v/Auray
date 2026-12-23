@@ -89,6 +89,11 @@ export function VariantPicker({ product }: { product: Product }) {
         options={sizes}
         defaultValue={size}
       />
+      <p className="-mt-5 text-caption text-text-muted">
+        Each garment is made to order. Please check your size before ordering. See the{" "}
+        <Link href="/policies/returns-and-refund" className="link-static text-text">Returns and Refund Policy</Link>{" "}
+        for size-related terms.
+      </p>
 
       <input type="hidden" name="variantId" value={variant?.id ?? ""} />
 
@@ -104,7 +109,7 @@ export function VariantPicker({ product }: { product: Product }) {
         <Button type="submit" size="lg" fullWidth disabled={!variantAvailable}>
           {buttonLabel}
         </Button>
-        <p id="bag-note" className="text-caption text-text-muted">
+          <p id="bag-note" className="text-caption text-text-muted">
           Delivery is quoted and paid separately, after you order.
         </p>
       </div>

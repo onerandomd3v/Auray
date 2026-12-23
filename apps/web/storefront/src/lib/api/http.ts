@@ -116,7 +116,7 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
       }
     },
     async getCurrentPolicy() {
-      return (await request<Policy>("/policies/current", { revalidate: 60 })).data;
+      return (await request<Policy>("/policies/current")).data;
     },
     async previewCheckout(items: CartLine[]) {
       return (await request<CheckoutPreview>("/checkouts/preview", { method: "POST", body: { items } })).data;
@@ -155,6 +155,7 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
         supportPhone: info.supportPhone,
         whatsapp: info.whatsappUrl,
         supportHours: null,
+        businessAddress: info.businessAddress,
       } satisfies StoreInfo : null;
     },
   };

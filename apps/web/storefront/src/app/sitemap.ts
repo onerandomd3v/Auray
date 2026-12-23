@@ -17,6 +17,8 @@ export async function buildSitemap(
     { url: at("/"), changeFrequency: "weekly", priority: 1 },
     { url: at("/shop"), changeFrequency: "daily", priority: 0.9 },
     { url: at("/policies"), changeFrequency: "monthly", priority: 0.3 },
+    ...["terms-and-conditions", "returns-and-refund", "shipping-and-delivery", "privacy", "cookies"]
+      .map((slug) => ({ url: at(`/policies/${slug}`), changeFrequency: "monthly" as const, priority: 0.2 })),
     { url: at("/support"), changeFrequency: "yearly", priority: 0.2 },
   ];
   try {

@@ -14,7 +14,7 @@ export function DialogDemo() {
         open={open}
         onClose={() => setOpen(false)}
         title="Our policies were updated"
-        description="Please read the latest Business Policies and accept them again before placing your order."
+        description="Please read the latest Legal and Policies collection and accept it again before placing your order."
         footer={
           <>
             <Button variant="link" onClick={() => setOpen(false)}>
