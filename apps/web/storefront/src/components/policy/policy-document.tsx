@@ -10,7 +10,6 @@ export function PolicyDocument({ load }: { load: PolicyLoad }) {
   const bundle = load.status === "published" ? parsePolicyBundle(load.policy.content) : null;
   const published = load.status === "published" ? formatPublishedDate(load.policy.publishedAt) : "";
   const publishedAt = load.status === "published" ? load.policy.publishedAt : "";
-  const version = load.status === "published" ? load.policy.version : null;
   return <>
     <PageHeader align="editorial" eyebrow="Auray" title="Legal and Policies" description="Read the policies that apply to shopping with Auray." />
     {load.status === "none" && <Alert title="Policies are not available yet">
@@ -23,7 +22,7 @@ export function PolicyDocument({ load }: { load: PolicyLoad }) {
       Checkout remains unavailable until an owner publishes the complete five-document collection.
     </Alert>}
     <section aria-label="Policy documents" className="mt-12 border-t border-border pt-8">
-      {bundle && <p className="mb-6 text-caption text-text-muted">Active version {version}{published ? <> · Published <time dateTime={publishedAt}>{published}</time></> : null}</p>}
+      {bundle && published && <p className="mb-6 text-caption text-text-muted">Published <time dateTime={publishedAt}>{published}</time></p>}
       <ul className="m-0 grid list-none gap-3 p-0 md:grid-cols-2">
         {POLICY_DOCUMENTS.map((document) => (
           <li key={document.slug}>
