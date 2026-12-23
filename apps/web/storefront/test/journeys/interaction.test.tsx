@@ -133,7 +133,7 @@ test("checkout: errors are summarised and focused, the review shows the details 
 
   assert.equal(document.activeElement?.textContent, "Review and pay", "focus moves to the step heading");
   assert.ok(testing.screen.getByText("ada@example.com"));
-  assert.equal(testing.screen.queryByText(/WhatsApp:/), null, "a phone number is not presented as WhatsApp without explicit WhatsApp input");
+  assert.ok(testing.screen.getByText("WhatsApp: 0803 123 4567"), "same-as-phone review shows the synchronized phone value");
   assert.ok(testing.screen.getByText((_, element) => element?.textContent === "Please call first.\nLeave the parcel with reception."), "the plain-text note remains multiline in review");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Edit details" }));
   await settle();
