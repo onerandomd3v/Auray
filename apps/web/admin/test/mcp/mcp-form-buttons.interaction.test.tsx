@@ -123,7 +123,8 @@ test("successful MCP mutation with failed refresh offers refresh without repeati
   };
   const view = testing.render(<McpManagementPage />);
   try {
-    testing.fireEvent.click(await view.findByRole("button", { name: "Turn on access" }));
+    const enableAccess = await view.findByRole("button", { name: "Turn on access" });
+    await testing.act(async () => { testing.fireEvent.click(enableAccess); });
     const dialog = view.getByRole("dialog", { name: "Turn on MCP access?" });
     testing.fireEvent.change(testing.within(dialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
     testing.fireEvent.change(testing.within(dialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
@@ -307,7 +308,7 @@ test("a refresh started before a confirmed access change cannot overwrite the ne
   let enabled = false;
   let rejectAccess = true;
   let holdStateRead = false;
-  let releaseStateRead: ((response: Response) => void) | null = null;
+  const releaseStateRead: { current?: (response: Response) => void } = {};
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     const method = String(init?.method ?? "GET");
@@ -317,7 +318,7 @@ test("a refresh started before a confirmed access change cannot overwrite the ne
     }
     if (path.endsWith("/state") && holdStateRead) {
       holdStateRead = false;
-      return new Promise<Response>((resolve) => { releaseStateRead = resolve; });
+      return new Promise<Response>((resolve) => { releaseStateRead.current = resolve; });
     }
     const payload = path.endsWith("/state") ? { data: { ...state, ownerAccessEnabled: enabled } }
       : path.endsWith("/integrations") || path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
@@ -329,19 +330,22 @@ test("a refresh started before a confirmed access change cannot overwrite the ne
     const dialog = view.getByRole("dialog", { name: "Turn on MCP access?" });
     testing.fireEvent.change(testing.within(dialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
     testing.fireEvent.change(testing.within(dialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
-    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" }));
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" })); });
     await testing.within(dialog).findByRole("alert");
     holdStateRead = true;
-    testing.fireEvent.click(view.getByRole("button", { name: "Refresh settings" }));
-    await testing.waitFor(() => assert.ok(releaseStateRead));
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Refresh settings" })); });
+    await testing.waitFor(() => assert.ok(releaseStateRead.current));
     rejectAccess = false;
-    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" }));
-    await testing.waitFor(() => assert.equal(view.queryByRole("dialog", { name: "Turn on MCP access?" }), null));
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" })); });
+    await testing.waitFor(() => assert.equal(view.container.querySelector("dialog[open]"), null));
     assert.ok(view.getByText("Owner access on"));
-    releaseStateRead!(new Response(JSON.stringify({ data: { ...state, ownerAccessEnabled: false } }), { status: 200, headers: { "content-type": "application/json" } }));
-    await testing.waitFor(() => assert.ok(view.getByText("Owner access on")));
-    assert.equal(view.queryByRole("button", { name: "Turn on access" }), null);
-  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+    releaseStateRead.current?.(new Response(JSON.stringify({ data: { ...state, ownerAccessEnabled: false } }), { status: 200, headers: { "content-type": "application/json" } }));
+    await testing.waitFor(() => assert.ok(view.container.textContent?.includes("Owner access on")));
+    assert.equal(Array.from(view.container.querySelectorAll("button")).some((button) => button.textContent?.trim() === "Turn on access"), false);
+  } finally {
+    releaseStateRead.current?.(new Response(JSON.stringify({ data: { ...state, ownerAccessEnabled: false } }), { status: 200, headers: { "content-type": "application/json" } }));
+    view.unmount(); globalThis.fetch = originalFetch; restoreCookie();
+  }
 });
 
 test("MCP approval list gives a concise summary and links to full details", async () => {
