@@ -47,7 +47,9 @@ test("unpublished, unavailable and provisional single-document data never become
   assert.match(noneHtml, /href="\/policies\/privacy"/);
 
   const empty = await loadCurrentPolicy(withPolicy(async () => ({ ...v2, content: "   " })));
-  assert.deepEqual(empty, { status: "none" });
+  assert.deepEqual(empty, { status: "unavailable" });
+  const malformedBundle = await loadCurrentPolicy(withPolicy(async () => ({ ...v2, content: JSON.stringify({ format: "auray-policy-bundle/v1", documents: [] }) })));
+  assert.deepEqual(malformedBundle, { status: "unavailable" });
   const down = await loadCurrentPolicy(withPolicy(async () => Promise.reject(new ApiError({ status: 503, code: "SERVICE_UNAVAILABLE", message: "down" }))));
   assert.deepEqual(down, { status: "unavailable" });
   assert.match(renderToStaticMarkup(<PolicyDocument load={down} />), /Try again/);
@@ -83,6 +85,14 @@ test("policy Markdown renders accessible tables and escaped content without exec
   assert.deepEqual(policyOutline(hostile).map((heading) => heading.id), ["policy-orders"]);
   assert.doesNotMatch(renderToStaticMarkup(<PolicyText content={v2.content} />), /id="policy-/);
   assert.equal(formatPublishedDate("not a date"), "");
+});
+
+test("policy Markdown divider checks handle long near-matches and keep trailing URL punctuation in text", () => {
+  const content = `Introductory line\n${" ".repeat(32_000)}x\n\nA | B\n:--- | ---:\nleft | right\n\nC | D\n--- | ---\nfoo | bar\n\nSee https://example.test/refunds.`;
+  const html = renderToStaticMarkup(<PolicyText content={content} />);
+  assert.equal((html.match(/<table/g) ?? []).length, 2);
+  assert.match(html, /href="https:\/\/example\.test\/refunds"/);
+  assert.match(html, /<\/a>\.<\/span>/);
 });
 
 test("policy contact uses a support-page link when owner-managed contacts are unavailable", () => {

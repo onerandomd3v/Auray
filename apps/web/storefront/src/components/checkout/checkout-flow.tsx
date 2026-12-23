@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { loadBag, type BagResult } from "../../app/(site)/cart/actions";
 import { placeOrderAction, resumePaymentAction } from "../../app/(site)/checkout/actions";
 import type { Policy } from "../../lib/api/types";
+import { isDisplayablePolicy } from "../../lib/policy/bundle";
 import { EMPTY_DETAILS, retryKeyAfterSameWhatsappChange, validateDetails, type DetailsDraft, type DetailsErrors, type DetailsField } from "../../lib/checkout/details";
 import type { PlaceOrderResult } from "../../lib/checkout/place-order";
 import { useBag, useHydrated } from "../../lib/cart/store";
@@ -35,7 +36,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   const [draft, setDraft] = useState<DetailsDraft>(EMPTY_DETAILS);
   const [errors, setErrors] = useState<DetailsErrors>({});
   const [showErrorSummary, setShowErrorSummary] = useState(false);
-  const [policy, setPolicy] = useState(initialPolicy);
+  const [policy, setPolicy] = useState<Policy | null>(() => isDisplayablePolicy(initialPolicy) ? initialPolicy : null);
   const [accepted, setAccepted] = useState(false);
   const [key, setKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -141,6 +142,12 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
   };
 
   const place = async () => {
+    if (!policy || !isDisplayablePolicy(policy)) {
+      setAccepted(false);
+      setKey(null);
+      setNotice({ tone: "danger", title: "Our Legal and Policies collection is unavailable", body: "We could not verify and display the current policy collection. Refresh checkout before placing an order." });
+      return;
+    }
     if (!accepted) {
       setErrors((e) => ({ ...e, policy: "Please read and accept the Legal and Policies collection to continue." }));
       return;
@@ -184,14 +191,12 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         return;
       }
       case "policy_changed":
-        if (result.policy) setPolicy(result.policy);
+        setPolicy(isDisplayablePolicy(result.policy) ? result.policy : null);
         setAccepted(false);
         setKey(null);
-        setNotice({
-          tone: "warning",
-          title: "Our Legal and Policies collection has been updated",
-          body: "Please read the new version below and accept it to continue.",
-        });
+        setNotice(result.policy && isDisplayablePolicy(result.policy)
+          ? { tone: "warning", title: "Our Legal and Policies collection has been updated", body: "Please read the new version below and accept it to continue." }
+          : { tone: "danger", title: "Our Legal and Policies collection is unavailable", body: "We could not verify and display the current policy collection. Refresh checkout before placing an order." });
         return;
       case "unavailable":
         setKey(null);
@@ -306,7 +311,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
 
         {pendingOrder ? null : step === "details" ? (
           <DetailsForm draft={draft} errors={errors} showSummary={showErrorSummary} disabled={submitting} onChange={update} onSameWhatsappChange={changeSameWhatsapp} onPhoneRegionChange={changePhoneRegion} onSubdivisionRequirementChange={setStateRequired} onSubmit={toReview} />
-        ) : (
+        ) : policy ? (
           <ReviewStep
             draft={draft}
             policy={policy}
@@ -323,6 +328,10 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
             onEdit={toDetails}
             onPlace={place}
           />
+        ) : (
+          <Alert tone="danger" title="Our Legal and Policies collection is unavailable" action={<Button size="sm" variant="secondary" onClick={() => window.location.reload()}>Refresh checkout</Button>}>
+            We could not verify and display the complete current policy collection. You cannot accept or place an order until checkout has a valid policy bundle.
+          </Alert>
         )}
       </div>
 

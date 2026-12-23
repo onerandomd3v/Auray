@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../components/button";
 import { Alert } from "../components/feedback";
 import { TextareaField } from "../components/form-field";
@@ -8,6 +8,7 @@ import { createEmptyPolicyBundle, parsePolicyBundleDraft, policyDocuments, seria
 
 export function PolicyBundleEditor({ content, onChange, disabled }: { content: string; onChange(value: string): void; disabled: boolean }) {
   const [selectedSlug, setSelectedSlug] = useState<string>(policyDocuments[0].slug);
+  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const bundle = parsePolicyBundleDraft(content);
   if (!bundle) {
     return <div className="flex flex-col gap-4">
@@ -22,10 +23,35 @@ export function PolicyBundleEditor({ content, onChange, disabled }: { content: s
   return <div className="flex min-w-0 flex-col gap-4">
     <p className="mb-0 text-caption text-text-muted">Edit each approved document separately. Save and preview the complete five-document bundle before publication.</p>
     <div role="tablist" aria-label="Policy documents" className="flex flex-wrap gap-2 border-b border-border pb-3">
-      {policyDocuments.map((document) => {
+      {policyDocuments.map((document, index) => {
         const entry = bundle.documents.find(({ slug }) => slug === document.slug)!;
         const complete = Boolean(entry.content.trim());
-        return <button key={document.slug} role="tab" type="button" aria-selected={selected.slug === document.slug} aria-controls={`policy-panel-${document.slug}`} id={`policy-tab-${document.slug}`} disabled={disabled} onClick={() => setSelectedSlug(document.slug)} className={`min-h-11 border px-3 text-small ${selected.slug === document.slug ? "border-olive bg-olive text-ivory" : "border-border bg-surface-raised text-text"}`}>
+        const isSelected = selected.slug === document.slug;
+        return <button
+          key={document.slug}
+          ref={(element) => { if (element) tabRefs.current.set(document.slug, element); else tabRefs.current.delete(document.slug); }}
+          role="tab"
+          type="button"
+          aria-selected={isSelected}
+          aria-controls={`policy-panel-${document.slug}`}
+          id={`policy-tab-${document.slug}`}
+          tabIndex={isSelected ? 0 : -1}
+          disabled={disabled}
+          onClick={() => setSelectedSlug(document.slug)}
+          onKeyDown={(event) => {
+            const nextIndex = event.key === "ArrowRight" ? (index + 1) % policyDocuments.length
+              : event.key === "ArrowLeft" ? (index + policyDocuments.length - 1) % policyDocuments.length
+              : event.key === "Home" ? 0
+              : event.key === "End" ? policyDocuments.length - 1
+              : -1;
+            if (nextIndex < 0) return;
+            event.preventDefault();
+            const next = policyDocuments[nextIndex]!;
+            setSelectedSlug(next.slug);
+            tabRefs.current.get(next.slug)?.focus();
+          }}
+          className={`min-h-11 border px-3 text-small ${isSelected ? "border-olive bg-olive text-ivory" : "border-border bg-surface-raised text-text"}`}
+        >
           {document.title}{complete ? "" : " · Incomplete"}
         </button>;
       })}

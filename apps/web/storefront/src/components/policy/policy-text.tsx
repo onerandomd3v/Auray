@@ -148,7 +148,19 @@ function headingId(text: string, seen: Map<string, number>): string {
 }
 
 function isTableDivider(line: string): boolean {
-  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+  const cells = tableCells(line);
+  return cells.length > 1 && cells.every(isDividerCell);
+}
+
+function isDividerCell(cell: string): boolean {
+  let start = cell.startsWith(":") ? 1 : 0;
+  const end = cell.length - (cell.endsWith(":") ? 1 : 0);
+  if (end - start < 3) return false;
+  while (start < end) {
+    if (cell[start] !== "-") return false;
+    start += 1;
+  }
+  return true;
 }
 
 function tableCells(line: string): string[] {
@@ -158,7 +170,13 @@ function tableCells(line: string): string[] {
 function inline(text: string): ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|https:\/\/[^\s|]+)/g).map((part, n) => {
     if (part.startsWith("**") && part.endsWith("**")) return <strong key={n} className="font-semibold text-text">{part.slice(2, -2)}</strong>;
-    if (part.startsWith("https://")) return <a key={n} href={part} target="_blank" rel="noreferrer" className="link-static break-all text-text">{part}</a>;
+    if (part.startsWith("https://")) {
+      const suffix = /[.,!?;:]+$/.exec(part)?.[0] ?? "";
+      const url = suffix ? part.slice(0, -suffix.length) : part;
+      return url.length > "https://".length
+        ? <span key={n}><a href={url} target="_blank" rel="noreferrer" className="link-static break-all text-text">{url}</a>{suffix}</span>
+        : part;
+    }
     return part;
   });
 }

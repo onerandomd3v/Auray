@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
 import { PolicyError } from "../../src/policies/errors";
 import { getPolicyAdapter } from "../../src/policies/adapter";
 import { createMockPolicyAdapter, mockPolicyAdapter } from "../support/policies/mock-adapter";
@@ -7,6 +8,7 @@ import { createPolicyOperationGuard } from "../../src/policies/operation-guard";
 import { PolicyManagementPage } from "../../src/policies/policy-management-page";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "../../src/policies/types";
 import { policyDocuments } from "../../src/policies/bundle";
+import { PolicyMarkdownPreview } from "../../src/policies/policy-markdown-preview";
 import { BareShell, testing } from "../support/interaction-test-setup";
 
 function renderPolicies(adapter: PolicyAdapter) {
@@ -94,6 +96,47 @@ test("a provisional single-document draft is hidden and must be replaced by a co
   await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   assert.equal(publishCalls, 0);
   assert.equal((await adapter.getDraft())?.content, legacyContent, "the owner must save the replacement explicitly");
+});
+
+test("oversized serialized bundle stays intact and every unsaved document remains editable", async () => {
+  const adapter = createMockPolicyAdapter();
+  renderPolicies(adapter);
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  const longText = "x".repeat(20_000);
+  for (const document of policyDocuments) {
+    testing.fireEvent.click(testing.screen.getByRole("tab", { name: new RegExp(document.title) }));
+    testing.fireEvent.change(testing.screen.getByLabelText(`${document.title} (Markdown)`), { target: { value: `# ${document.title}\n\n${longText}` } });
+  }
+  assert.match(testing.screen.getByRole("alert").textContent ?? "", /complete policy bundle exceeds 100,000 characters/i);
+  for (const document of policyDocuments) {
+    testing.fireEvent.click(testing.screen.getByRole("tab", { name: new RegExp(document.title) }));
+    assert.equal((testing.screen.getByLabelText(`${document.title} (Markdown)`) as HTMLTextAreaElement).value, `# ${document.title}\n\n${longText}`);
+  }
+});
+
+test("policy editor tabs use roving focus and support arrow, Home and End keys", async () => {
+  renderPolicies(createMockPolicyAdapter());
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
+  const tabs = policyDocuments.map(({ title }) => testing.screen.getByRole("tab", { name: new RegExp(title) }));
+  assert.deepEqual(tabs.map((tab) => (tab as HTMLButtonElement).tabIndex), [0, -1, -1, -1, -1]);
+  tabs[0]!.focus();
+  testing.fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+  assert.equal(document.activeElement, tabs[1]);
+  assert.equal(tabs[1]!.getAttribute("aria-selected"), "true");
+  testing.fireEvent.keyDown(tabs[1]!, { key: "ArrowLeft" });
+  assert.equal(document.activeElement, tabs[0]);
+  testing.fireEvent.keyDown(tabs[0]!, { key: "End" });
+  assert.equal(document.activeElement, tabs[4]);
+  testing.fireEvent.keyDown(tabs[4]!, { key: "Home" });
+  assert.equal(document.activeElement, tabs[0]);
+});
+
+test("Admin Markdown preview recognizes pipe dividers linearly and leaves sentence punctuation outside links", () => {
+  const content = `Introductory line\n${" ".repeat(32_000)}x\n\nA | B\n:--- | ---:\nleft | right\n\nC | D\n--- | ---\nfoo | bar\n\nSee https://example.test/refunds.`;
+  const html = renderToStaticMarkup(<PolicyMarkdownPreview content={content} />);
+  assert.equal((html.match(/<table/g) ?? []).length, 2);
+  assert.match(html, /href="https:\/\/example\.test\/refunds"/);
+  assert.match(html, /<\/a>\.<\/span>/);
 });
 
 test("draft save rejects duplicate submissions while the first save is pending", async () => {

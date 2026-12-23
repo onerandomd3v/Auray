@@ -80,7 +80,19 @@ function parseBlocks(content: string): Block[] {
 }
 
 function isTableDivider(line: string): boolean {
-  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+  const cells = tableCells(line);
+  return cells.length > 1 && cells.every(isDividerCell);
+}
+
+function isDividerCell(cell: string): boolean {
+  let start = cell.startsWith(":") ? 1 : 0;
+  const end = cell.length - (cell.endsWith(":") ? 1 : 0);
+  if (end - start < 3) return false;
+  while (start < end) {
+    if (cell[start] !== "-") return false;
+    start += 1;
+  }
+  return true;
 }
 
 function tableCells(line: string): string[] {
@@ -93,7 +105,13 @@ function inline(text: string): ReactNode[] {
     if (piece.startsWith("**") && piece.endsWith("**")) return <strong key={index}>{piece.slice(2, -2)}</strong>;
     if (piece.startsWith("*") && piece.endsWith("*")) return <em key={index}>{piece.slice(1, -1)}</em>;
     if (piece.startsWith("`") && piece.endsWith("`")) return <code key={index} className="break-all bg-surface-sunken px-1">{piece.slice(1, -1)}</code>;
-    if (piece.startsWith("https://")) return <a key={index} href={piece} target="_blank" rel="noreferrer" className="link-static break-all text-text">{piece}</a>;
+    if (piece.startsWith("https://")) {
+      const suffix = /[.,!?;:]+$/.exec(piece)?.[0] ?? "";
+      const url = suffix ? piece.slice(0, -suffix.length) : piece;
+      return url.length > "https://".length
+        ? <span key={index}><a href={url} target="_blank" rel="noreferrer" className="link-static break-all text-text">{url}</a>{suffix}</span>
+        : piece;
+    }
     return piece;
   });
 }

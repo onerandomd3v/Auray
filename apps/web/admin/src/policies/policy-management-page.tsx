@@ -329,10 +329,11 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   function changeDraftContent(value: string) {
     if (operationGuard.current?.current() || publishDialogOpen) return;
-    const content = value.slice(0, maximumPolicyLength + 1);
-    draftContentRef.current = content;
-    setDraftContent(content);
-    setValidationError(null);
+    draftContentRef.current = value;
+    setDraftContent(value);
+    setValidationError(value.length > maximumPolicyLength
+      ? `The complete policy bundle exceeds ${maximumPolicyLength.toLocaleString()} characters. Shorten the documents before saving.`
+      : null);
     setSaveError(null);
     setSaveSuccess(false);
   }

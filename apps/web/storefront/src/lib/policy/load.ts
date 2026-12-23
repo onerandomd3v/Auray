@@ -1,5 +1,6 @@
 import { ApiError } from "../api/errors";
 import type { Policy, StorefrontApi } from "../api/types";
+import { isDisplayablePolicy } from "./bundle";
 
 export type PolicyLoad =
   /** The active, immutable published version. The only text the storefront ever shows. */
@@ -12,7 +13,7 @@ export type PolicyLoad =
 export async function loadCurrentPolicy(api: StorefrontApi): Promise<PolicyLoad> {
   try {
     const policy = await api.getCurrentPolicy();
-    if (!policy || typeof policy.content !== "string" || !policy.content.trim()) return { status: "none" };
+    if (!isDisplayablePolicy(policy)) return { status: "unavailable" };
     return { status: "published", policy };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.code === "NOT_FOUND")) return { status: "none" };
