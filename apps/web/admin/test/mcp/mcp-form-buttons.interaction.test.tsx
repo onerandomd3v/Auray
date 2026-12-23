@@ -206,15 +206,22 @@ test("connected application permissions can be reduced and disconnect requires c
     testing.fireEvent.click(view.getByText("Permissions and redirects"));
     const diagnostic = view.getByLabelText(/MCP diagnostic/);
     testing.fireEvent.click(diagnostic);
-    testing.fireEvent.click(view.getByRole("button", { name: "Save reduced permissions" }));
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Save reduced permissions" })); });
+    const saveScopesButton = () => Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Save reduced permissions");
+    await testing.waitFor(() => assert.equal(saveScopesButton()?.disabled, true));
     await testing.waitFor(() => assert.ok(requests.some((request) => request.path.endsWith("/integrations/integration-1/scopes") && request.method === "PATCH" && request.body === '{"scopes":["settings:read"]}')));
+    await testing.waitFor(() => assert.ok(requests.filter((request) => request.path.endsWith("/integrations") && request.method === "GET").length >= 2));
+    const disconnectButton = () => Array.from(view.container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Disconnect application");
+    await testing.waitFor(() => assert.equal(disconnectButton()?.disabled, false));
 
-    testing.fireEvent.click(view.getByRole("button", { name: "Disconnect application" }));
+    const disconnectAction = disconnectButton();
+    assert.ok(disconnectAction);
+    await testing.act(async () => { testing.fireEvent.click(disconnectAction); });
     const dialog = view.getByRole("dialog", { name: "Disconnect application?" });
     assert.match(dialog.textContent ?? "", /blocked from future requests immediately/i);
     assert.doesNotMatch(dialog.textContent ?? "", /register it again/i);
     assert.equal(requests.some((request) => request.method === "DELETE"), false);
-    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" }));
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Disconnect application" })); });
     await testing.within(dialog).findByRole("alert");
     assert.match(dialog.textContent ?? "", /disconnect refused/i);
     rejectDisconnect = false;
