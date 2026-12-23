@@ -56,6 +56,8 @@ export function McpManagementPage() {
   const [actionActivity, setActionActivity] = useState<ActionActivity[]>([]);
   const [actionsError, setActionsError] = useState("");
   const [activityError, setActivityError] = useState("");
+  const [actionsLoading, setActionsLoading] = useState(true);
+  const [actionNotice, setActionNotice] = useState("");
   const [writePassword, setWritePassword] = useState("");
   const [writeCode, setWriteCode] = useState("");
   const [loading, setLoading] = useState(true);
@@ -81,13 +83,32 @@ export function McpManagementPage() {
   const [rejectSaving, setRejectSaving] = useState(false);
   const refreshVersion = useRef(0);
   const mutationInFlight = useRef(false);
+  const refreshHistory = useCallback((version: number) => {
+    setActionsLoading(true);
+    setActionsError("");
+    setActivityError("");
+    void jsonRequest("/api/admin/mcp/actions").then((response) => {
+      if (version === refreshVersion.current) setActions(apiData<PendingAction[]>(response) ?? []);
+    }).catch(() => {
+      if (version === refreshVersion.current) setActionsError("Pending approvals could not be loaded.");
+    }).finally(() => {
+      if (version === refreshVersion.current) setActionsLoading(false);
+    });
+    void jsonRequest("/api/admin/mcp/activity").then((response) => {
+      if (version === refreshVersion.current) setActivity(apiData<Activity[]>(response) ?? []);
+    }).catch(() => {
+      if (version === refreshVersion.current) setActivityError((current) => current ? `${current} Recent application activity could not be loaded.` : "Recent application activity could not be loaded.");
+    });
+    void jsonRequest("/api/admin/mcp/actions/activity").then((response) => {
+      if (version === refreshVersion.current) setActionActivity(apiData<ActionActivity[]>(response) ?? []);
+    }).catch(() => {
+      if (version === refreshVersion.current) setActivityError((current) => current ? `${current} Approval history could not be loaded.` : "Approval history could not be loaded.");
+    });
+  }, []);
   const load = useCallback(async (): Promise<boolean> => {
     const version = ++refreshVersion.current;
-    setLoading(true); setError("");
-    setActionsError(""); setActivityError("");
-    const historyPromise = Promise.allSettled([
-      jsonRequest("/api/admin/mcp/activity"), jsonRequest("/api/admin/mcp/actions"), jsonRequest("/api/admin/mcp/actions/activity"),
-    ]);
+    setLoading(true);
+    refreshHistory(version);
     const [statusResult, integrationsResult] = await Promise.allSettled([
       jsonRequest("/api/admin/mcp/state"), jsonRequest("/api/admin/mcp/integrations"),
     ]);
@@ -103,19 +124,10 @@ export function McpManagementPage() {
     if (criticalReadFailed) setError(statusResult.status === "rejected"
       ? (statusResult.reason instanceof Error ? statusResult.reason.message : "MCP state could not be loaded.")
       : (integrationsResult.status === "rejected" && integrationsResult.reason instanceof Error ? integrationsResult.reason.message : "Connected applications could not be loaded."));
-    else setMutationNeedsRefresh(false);
+    else { setMutationNeedsRefresh(false); setError(""); }
     setLoading(false);
-    void historyPromise.then(([activityResult, actionsResult, actionActivityResult]) => {
-      if (version !== refreshVersion.current) return;
-      if (activityResult.status === "fulfilled") setActivity(apiData<Activity[]>(activityResult.value) ?? []);
-      else setActivityError("Recent application activity could not be loaded.");
-      if (actionActivityResult.status === "fulfilled") setActionActivity(apiData<ActionActivity[]>(actionActivityResult.value) ?? []);
-      else setActivityError((current) => current ? `${current} Approval history could not be loaded.` : "Approval history could not be loaded.");
-      if (actionsResult.status === "fulfilled") setActions(apiData<PendingAction[]>(actionsResult.value) ?? []);
-      else setActionsError("Pending approvals could not be loaded.");
-    });
     return !criticalReadFailed;
-  }, []);
+  }, [refreshHistory]);
   useEffect(() => { void load(); }, [load]);
 
   async function submit(path: string, method: string, body: unknown, protective = false): Promise<SubmitResult> {
@@ -126,16 +138,18 @@ export function McpManagementPage() {
     }
     if (mutationInFlight.current) return { requestSucceeded: false, stateConfirmed: false, error: "Another MCP change is still being saved." };
     mutationInFlight.current = true;
-    ++refreshVersion.current;
+    const requestVersion = ++refreshVersion.current;
     setSaving(true); setError("");
     try {
       try { await jsonRequest(path, method, body); }
       catch (cause) {
         const message = cause instanceof Error ? cause.message : "The MCP change could not be saved.";
+        if (requestVersion === refreshVersion.current) { setLoading(false); refreshHistory(requestVersion); }
         setError(message);
         return { requestSucceeded: false, stateConfirmed: false, error: message };
       }
       const version = ++refreshVersion.current;
+      refreshHistory(version);
       let stateConfirmed = false;
       try {
         const requestBody = typeof body === "object" && body !== null ? body as Record<string, unknown> : {};
@@ -185,9 +199,13 @@ export function McpManagementPage() {
     try {
       const response = await jsonRequest(`/api/admin/mcp/actions/${encodeURIComponent(rejectTarget.id)}/decision`, "POST", { decision: "rejected", password: rejectPassword, code: rejectCode });
       const authoritative = apiData<PendingAction>(response);
+      const version = ++refreshVersion.current;
+      setLoading(false);
       if (authoritative.status !== "pending") setActions((current) => current.filter((entry) => entry.id !== rejectTarget.id));
       else setActions((current) => current.map((entry) => entry.id === rejectTarget.id ? authoritative : entry));
+      setActionNotice(authoritative.status === "rejected" ? "" : `The request was not rejected. Current status: ${authoritative.status}.`);
       setRejectTarget(null); setRejectPassword(""); setRejectCode("");
+      refreshHistory(version);
     } catch (cause) {
       setRejectError(cause instanceof Error ? cause.message : "The action could not be rejected.");
     } finally { setRejectSaving(false); }
@@ -280,7 +298,7 @@ export function McpManagementPage() {
   return <div className="grid gap-8">
     <PageHeader title="MCP" description="Manage connected applications and the business actions they can request." />
     {error && <Feedback title="MCP settings need attention" action={<Button variant="quiet" disabled={loading || saving} onClick={() => void load()}>Refresh settings</Button>}>{error}</Feedback>}
-    {loading && !state ? <LoadingState label="Loading MCP settings" /> : state ? <>
+    {loading && !state && !error ? <LoadingState label="Loading MCP settings" /> : state ? <>
       <section className="grid gap-5 border-b border-border pb-6" aria-labelledby="mcp-access-title">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div><h2 id="mcp-access-title" className="m-0 font-display text-title font-normal">MCP access</h2><p className="mb-0 mt-1 text-small text-text-muted">Availability and owner access are separate controls.</p></div>
@@ -289,7 +307,7 @@ export function McpManagementPage() {
         {!state.endpointConfigured && <p className="m-0 border border-warning-border bg-warning-bg p-3 text-small">The public endpoint or OAuth setup is incomplete. Ask your technical administrator to finish deployment setup before enabling access.</p>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="m-0 max-w-prose text-small text-text-muted">Owner access controls whether connected applications can request authorization.</p>
-          <Button variant={state.ownerAccessEnabled ? "danger" : "primary"} disabled={saving || (mutationNeedsRefresh && !state.ownerAccessEnabled) || (!state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled))} onClick={() => { setDialogError(""); setGateDialog(state.ownerAccessEnabled ? "access-off" : "access-on"); }}>{state.ownerAccessEnabled ? "Turn off access" : "Turn on access"}</Button>
+          <Button variant={state.ownerAccessEnabled || mutationNeedsRefresh ? "danger" : "primary"} disabled={saving || (!mutationNeedsRefresh && !state.ownerAccessEnabled && (!state.endpointConfigured || !state.deploymentEnabled))} onClick={() => { setDialogError(""); setGateDialog(state.ownerAccessEnabled || mutationNeedsRefresh ? "access-off" : "access-on"); }}>{state.ownerAccessEnabled || mutationNeedsRefresh ? "Turn off access" : "Turn on access"}</Button>
         </div>
       </section>
 
@@ -301,7 +319,7 @@ export function McpManagementPage() {
         <dl className="grid gap-3 text-small sm:grid-cols-2"><div><dt className="text-caption text-text-muted">Owner gate</dt><dd className="m-0">{state.writeGateEnabled ? "On" : "Off"}</dd></div><div><dt className="text-caption text-text-muted">Deployment and capability allowlist</dt><dd className="m-0">{state.writeDeploymentConfigured ? "Configured" : "Disabled or unavailable"}</dd></div></dl>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="m-0 max-w-prose text-caption text-text-muted">Turning this gate off invalidates pending approvals. Enabling it requires owner password and authenticator verification.</p>
-          <Button variant={state.writeGateEnabled ? "danger" : "secondary"} disabled={saving || (mutationNeedsRefresh && !state.writeGateEnabled) || (!state.writeGateEnabled && !state.writeDeploymentConfigured)} onClick={() => { setDialogError(""); setGateDialog(state.writeGateEnabled ? "writes-off" : "writes-on"); }}>{state.writeGateEnabled ? "Turn off business changes" : "Turn on business changes"}</Button>
+          <Button variant={state.writeGateEnabled || mutationNeedsRefresh ? "danger" : "secondary"} disabled={saving || (!mutationNeedsRefresh && !state.writeGateEnabled && !state.writeDeploymentConfigured)} onClick={() => { setDialogError(""); setGateDialog(state.writeGateEnabled || mutationNeedsRefresh ? "writes-off" : "writes-on"); }}>{state.writeGateEnabled || mutationNeedsRefresh ? "Turn off business changes" : "Turn on business changes"}</Button>
         </div>
       </section>
 
@@ -319,7 +337,8 @@ export function McpManagementPage() {
       <section className="grid gap-4 border-b border-border pb-6" aria-labelledby="mcp-approvals-title">
         <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 id="mcp-approvals-title" className="m-0 font-display text-title font-normal">Pending approvals</h2><p className="mb-0 mt-1 text-small text-text-muted">Open a request to inspect the exact changes, expected state and approval requirements.</p></div><Badge tone={actions.length ? "warning" : "neutral"}>{actions.length} pending</Badge></div>
         {actionsError && <Feedback title="Pending approvals unavailable">{actionsError}</Feedback>}
-        {actions.length === 0 && !actionsError ? <p className="m-0 border-y border-border py-5 text-small text-text-muted">No pending approvals.</p> : <ul className="m-0 divide-y divide-border p-0">{actions.map((action) => <li key={action.id} className="grid gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><h3 className="m-0 text-body">{action.capability.replaceAll("_", " ")}</h3><Badge tone="warning">{action.risk} risk</Badge></div><p className="mb-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Connected application"} · expires {new Date(action.expiresAt).toLocaleString()}</p><p className="mb-0 mt-2 max-w-prose text-small"><strong>Impact</strong> {actionConsequence(action)}</p><p className="mb-0 mt-1 max-w-prose text-caption text-text-muted">{action.authorizationBasis === "integration_delegated" ? "Uses owner-granted delegation. Auray cannot independently verify the application’s client confirmation." : "Requires independent owner approval in Auray Admin."}</p></div><div className="flex flex-wrap gap-2"><a className="inline-flex min-h-11 items-center justify-center border border-border px-4 py-2 text-small underline" href={`/mcp/approvals/${action.id}`}>Review request</a>{action.risk === "sensitive" && <Button variant="danger" disabled={rejectSaving} onClick={() => { setRejectError(""); setRejectTarget(action); }}>Reject request</Button>}</div></li>)}</ul>}
+        {actionNotice && <Feedback title="Approval decision">{actionNotice}</Feedback>}
+        {actionsLoading && actions.length === 0 && !actionsError ? <p className="m-0 border-y border-border py-5 text-small text-text-muted">Loading pending approvals…</p> : actions.length === 0 && !actionsError ? <p className="m-0 border-y border-border py-5 text-small text-text-muted">No pending approvals.</p> : <ul className="m-0 divide-y divide-border p-0">{actions.map((action) => <li key={action.id} className="grid gap-3 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><div className="flex flex-wrap items-center gap-2"><h3 className="m-0 text-body">{action.capability.replaceAll("_", " ")}</h3><Badge tone="warning">{action.risk} risk</Badge></div><p className="mb-0 mt-1 text-small text-text-muted">{action.integrationName ?? "Connected application"} · expires {new Date(action.expiresAt).toLocaleString()}</p><p className="mb-0 mt-2 max-w-prose text-small"><strong>Impact</strong> {actionConsequence(action)}</p><p className="mb-0 mt-1 max-w-prose text-caption text-text-muted">{action.authorizationBasis === "integration_delegated" ? "Uses owner-granted delegation. Auray cannot independently verify the application’s client confirmation." : "Requires independent owner approval in Auray Admin."}</p></div><div className="flex flex-wrap gap-2"><a className="inline-flex min-h-11 items-center justify-center border border-border px-4 py-2 text-small underline" href={`/mcp/approvals/${action.id}`}>Review request</a>{action.risk === "sensitive" && <Button variant="danger" disabled={rejectSaving} onClick={() => { setRejectError(""); setRejectTarget(action); }}>Reject request</Button>}</div></li>)}</ul>}
       </section>
 
       <section className="border-b border-border pb-6" aria-labelledby="mcp-activity-title">

@@ -102,12 +102,18 @@ test("MCP gate failures stay in the dialog and cancellation clears credentials a
 test("successful MCP mutation with failed refresh offers refresh without repeating the mutation", async () => {
   const originalFetch = globalThis.fetch;
   const restoreCookie = installCsrfCookie();
+  const requests: Array<{ path: string; method: string }> = [];
+  const heldHistory: Array<(response: Response) => void> = [];
   let serverEnabled = false;
   let failNextStateRead = false;
   let accessWrites = 0;
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     const method = String(init?.method ?? "GET");
+    requests.push({ path, method });
+    if (accessWrites > 0 && method === "GET" && (path.endsWith("/activity") || path.endsWith("/actions/activity"))) {
+      return new Promise<Response>((resolve) => { heldHistory.push(resolve); });
+    }
     if (path.endsWith("/access") && method === "PATCH") {
       accessWrites += 1;
       serverEnabled = JSON.parse(String(init?.body))?.enabled === true;
@@ -131,13 +137,91 @@ test("successful MCP mutation with failed refresh offers refresh without repeati
     await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Confirm and turn on" })); });
     await testing.within(dialog).findByText(/gate change was accepted, but current MCP state could not be confirmed/i);
     assert.equal(testing.within(dialog).queryByRole("button", { name: "Confirm and turn on" }), null);
-    const refresh = testing.within(dialog).getByRole("button", { name: "Refresh settings" });
+    await testing.waitFor(() => {
+      for (const path of ["/actions", "/activity", "/actions/activity"]) {
+        assert.ok(requests.filter((request) => request.method === "GET" && request.path.endsWith(path)).length >= 2, `${path} refreshes independently after the mutation`);
+      }
+    });
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Cancel" })); });
+    const shutdown = view.getByRole("button", { name: "Turn off access" });
+    assert.equal(shutdown.hasAttribute("disabled"), false, "uncertain state keeps the protective access shutdown available");
+    await testing.act(async () => { testing.fireEvent.click(shutdown); });
+    assert.ok(view.getByRole("dialog", { name: "Turn off MCP access?" }));
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Cancel" })); });
+    const refresh = view.getAllByRole("button", { name: "Refresh settings" })[0];
     assert.equal(accessWrites, 1);
     await testing.act(async () => { testing.fireEvent.click(refresh); });
-    await testing.waitFor(() => assert.equal(view.queryByRole("dialog", { name: "Turn on MCP access?" }), null));
+    await testing.waitFor(() => assert.equal(view.queryByRole("dialog"), null));
     assert.equal(accessWrites, 1, "refresh confirms state without resubmitting the mutation");
     assert.ok(view.getByText("Owner access on"));
-  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+  } finally { for (const release of heldHistory) release(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } })); view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("pending approvals settle independently from application and approval history", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  let releaseActions: ((response: Response) => void) | undefined;
+  const releaseHistory: Array<(response: Response) => void> = [];
+  const action = {
+    id: "123e4567-e89b-12d3-a456-426614174010", capability: "update_business_settings", status: "pending", risk: "sensitive",
+    authorizationBasis: "owner_verified", integrationName: "Test agent", oauthClientId: "https://agent.example.test/client", target: "business-settings",
+    requiredScopes: ["settings:write"], createdAt: "2026-12-17T10:00:00.000Z", expiresAt: new Date(Date.now() + 60_000).toISOString(), arguments: {}, expectedState: {},
+  };
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    if (path.endsWith("/actions")) return new Promise<Response>((resolve) => { releaseActions = resolve; });
+    if (path.endsWith("/activity") || path.endsWith("/actions/activity")) return new Promise<Response>((resolve) => { releaseHistory.push(resolve); });
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/integrations") || path.endsWith("/activity") || path.endsWith("/actions/activity") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await testing.waitFor(() => assert.ok(releaseActions));
+    await view.findByRole("heading", { name: "Pending approvals" });
+    assert.ok(view.getByText("Loading pending approvals…"));
+    assert.equal(view.queryByText("No pending approvals."), null);
+    releaseActions?.(new Response(JSON.stringify({ data: [action] }), { status: 200, headers: { "content-type": "application/json" } }));
+    await view.findByRole("heading", { name: "update business settings" });
+    assert.equal(view.queryByText("Loading pending approvals…"), null);
+  } finally {
+    releaseActions?.(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } }));
+    for (const release of releaseHistory) release(new Response(JSON.stringify({ data: [] }), { status: 200, headers: { "content-type": "application/json" } }));
+    view.unmount(); globalThis.fetch = originalFetch; restoreCookie();
+  }
+});
+
+test("a failed protective mutation releases loading owned by a superseded refresh", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  let stateReads = 0;
+  let releaseRefresh: ((response: Response) => void) | undefined;
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    if (path.endsWith("/state") && method === "GET") {
+      stateReads += 1;
+      if (stateReads === 1) throw new Error("state unavailable");
+      if (stateReads === 2) return new Promise<Response>((resolve) => { releaseRefresh = resolve; });
+    }
+    if (path.endsWith("/access") && method === "PATCH") return new Response(JSON.stringify({ message: "shutdown refused" }), { status: 503, headers: { "content-type": "application/json" } });
+    const payload = path.endsWith("/state") ? { data: state } : path.endsWith("/integrations") || path.endsWith("/activity") || path.endsWith("/actions") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await view.findByText("Reload the current state or use a protective control to disable MCP access or business changes.");
+    await testing.act(async () => { testing.fireEvent.click(view.getAllByRole("button", { name: "Refresh settings" })[0]); });
+    await testing.waitFor(() => assert.ok(releaseRefresh));
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Turn off access" })); });
+    const dialog = view.getByRole("dialog", { name: "Turn off MCP access?" });
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Turn off" })); });
+    await testing.within(dialog).findByText("shutdown refused");
+    assert.equal(view.getAllByRole("button", { name: "Refresh settings" })[0].hasAttribute("disabled"), false, "the failed mutation releases the stale refresh loading state");
+  } finally {
+    releaseRefresh?.(new Response(JSON.stringify({ data: state }), { status: 200, headers: { "content-type": "application/json" } }));
+    view.unmount(); globalThis.fetch = originalFetch; restoreCookie();
+  }
 });
 
 test("MCP consent approve submits and deny remains a non-submitting action", async () => {
@@ -299,6 +383,46 @@ test("a loaded sensitive request can be rejected with owner verification without
     assert.equal(JSON.parse(decision?.body ?? "{}").decision, "rejected");
     assert.equal(JSON.parse(decision?.body ?? "{}").password, "owner-password");
     assert.equal(requests.some((request) => request.path.endsWith(`/actions/${pending.id}`) && request.method === "GET"), false);
+  } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
+});
+
+test("rejection reports an authoritative non-rejected status and clears credentials", async () => {
+  const originalFetch = globalThis.fetch;
+  const restoreCookie = installCsrfCookie();
+  let decisionRecorded = false;
+  const pending = {
+    id: "123e4567-e89b-12d3-a456-426614174020", capability: "update_business_settings", status: "pending", risk: "sensitive",
+    authorizationBasis: "owner_verified", integrationName: "Test agent", oauthClientId: "https://agent.example.test/client", target: "business-settings",
+    requiredScopes: ["settings:write"], createdAt: "2026-12-17T10:00:00.000Z", expiresAt: new Date(Date.now() + 60_000).toISOString(), arguments: {}, expectedState: {},
+  };
+  const stillPending = { ...pending, id: "123e4567-e89b-12d3-a456-426614174021", capability: "update_product_content" };
+  globalThis.fetch = async (input, init) => {
+    const path = String(input);
+    const method = String(init?.method ?? "GET");
+    if (path.endsWith("/decision") && method === "POST") {
+      decisionRecorded = true;
+      return new Response(JSON.stringify({ data: { ...pending, status: "approved" } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const payload = path.endsWith("/state") ? { data: state }
+      : path.endsWith("/actions") ? { data: decisionRecorded ? [stillPending] : [pending, stillPending] }
+        : path.endsWith("/integrations") || path.endsWith("/activity") || path.endsWith("/actions/activity") ? { data: [] } : { data: {} };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const view = testing.render(<McpManagementPage />);
+  try {
+    await testing.waitFor(() => assert.equal(view.getAllByRole("button", { name: "Reject request" }).length, 2));
+    await testing.act(async () => { testing.fireEvent.click(view.getAllByRole("button", { name: "Reject request" })[0]); });
+    const dialog = view.getByRole("dialog", { name: "Reject pending request?" });
+    testing.fireEvent.change(testing.within(dialog).getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
+    testing.fireEvent.change(testing.within(dialog).getByLabelText("Authenticator code"), { target: { value: "123456" } });
+    await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Reject request" })); });
+    await testing.waitFor(() => assert.ok(view.getByText("The request was not rejected. Current status: approved.")));
+    assert.equal(view.queryByRole("dialog", { name: "Reject pending request?" }), null);
+    assert.equal(view.getAllByRole("button", { name: "Reject request" }).length, 1, "the terminal approval is removed from pending actions");
+    await testing.act(async () => { testing.fireEvent.click(view.getByRole("button", { name: "Reject request" })); });
+    const nextDialog = view.getByRole("dialog", { name: "Reject pending request?" });
+    assert.equal((testing.within(nextDialog).getByLabelText("Confirm owner password") as HTMLInputElement).value, "");
+    assert.equal((testing.within(nextDialog).getByLabelText("Authenticator code") as HTMLInputElement).value, "");
   } finally { view.unmount(); globalThis.fetch = originalFetch; restoreCookie(); }
 });
 
