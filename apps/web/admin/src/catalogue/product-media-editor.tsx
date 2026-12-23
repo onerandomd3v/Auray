@@ -42,10 +42,11 @@ function mediaMessage(error: unknown): string {
   return userMessage(error);
 }
 
-export function ProductMediaEditor({ adapter, productId, processImage = cropProductImage }: {
+export function ProductMediaEditor({ adapter, productId, processImage = cropProductImage, onDirtyChange }: {
   adapter: CatalogueAdapter;
   productId: string;
   processImage?: typeof cropProductImage;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [media, setMedia] = useState<ProductMedia[]>([]);
   const [loading, setLoading] = useState(true);
@@ -83,6 +84,9 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
   const cropDrag = useRef<{ x: number; y: number; offsetX: number; offsetY: number } | null>(null);
   const previewUrls = useRef(new Set<string>());
   const cropSource = cropQueue[0] ?? null;
+  const hasPendingChanges = uploads.length > 0 || cropQueue.length > 0 || Object.entries(altDrafts).some(([id, value]) => media.find((item) => item.id === id)?.altText !== value);
+
+  useEffect(() => { onDirtyChange?.(hasPendingChanges || cropBusy || uploadingId !== null); }, [hasPendingChanges, cropBusy, uploadingId, onDirtyChange]);
 
   const releaseUrl = useCallback((url: string) => {
     if (!url.startsWith("blob:")) return;
@@ -345,7 +349,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
         const next = { ...current }; delete next[item.id]; return next;
       });
       setAltErrors((current) => { const next = { ...current }; delete next[item.id]; return next; });
-      setNotice("Alternative text saved.");
+      setNotice("Image description saved.");
     } catch (error) {
       setMediaError(mediaMessage(error));
     } finally {
@@ -381,14 +385,14 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
   const cropOffsetYPercent = cropLimits.y ? Math.round(cropY * 100) : 0;
 
   return <div className="grid min-w-0 gap-5">
-    <p className="m-0 text-small text-text-muted">Use JPEG, PNG or WebP images up to 10 MB. Alternative text should describe the garment.</p>
+    <p className="m-0 text-small text-text-muted">JPEG, PNG or WebP, up to 10 MB per image. Add a short image description for each photo.</p>
     {loadError && <Feedback title="Product images could not be loaded" action={<Button type="button" variant="quiet" onClick={() => void load()}>Try again</Button>}>{loadError}</Feedback>}
     {mediaError && <Feedback title="Image changes could not be saved" action={<Button type="button" variant="quiet" onClick={() => void load()}>Refresh images</Button>}>{mediaError}</Feedback>}
     {selectionErrors.length > 0 && <Feedback title="Some files were not added"><ul className="m-0 list-disc pl-5">{selectionErrors.map((error) => <li key={error}>{error}</li>)}</ul></Feedback>}
     {notice && <Feedback tone="success" title="Image updated">{notice}</Feedback>}
     <div>
-      <label htmlFor={`product-images-${productId}`} className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 border border-border-strong bg-surface-raised px-4 py-2 text-small text-text hover:bg-surface-sunken focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-text">
-        <ImagePlus aria-hidden="true" size={16} /> Choose images
+      <label htmlFor={`product-images-${productId}`} className="flex min-h-40 cursor-pointer flex-col items-center justify-center gap-3 border border-dashed border-border-strong bg-surface-raised px-5 py-7 text-center text-small text-text hover:bg-surface-sunken focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-text">
+        <ImagePlus aria-hidden="true" size={24} /><strong>Choose product images</strong><span className="text-caption text-text-muted">Select one or more photos from your device</span>
         <input
           ref={inputRef}
           id={`product-images-${productId}`}
@@ -396,6 +400,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
           type="file"
           accept="image/jpeg,image/png,image/webp"
           multiple
+          aria-label="Choose product images"
           disabled={cropBusy}
           aria-describedby={`product-images-hint-${productId}`}
           onChange={(event) => chooseFiles(event.currentTarget.files)}
@@ -413,7 +418,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
       {uploads.map((upload) => <article key={upload.id} className="min-w-0 border border-border p-3">
         <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={upload.previewUrl} alt="" width={900} height={1200} unoptimized />
         <p className="mt-3 mb-2 break-words text-caption text-text-muted">{upload.file.name}</p>
-        <label className="grid min-w-0 gap-1 text-caption text-text" htmlFor={`upload-alt-${upload.id}`}>Alternative text <span className="text-text-muted">Required</span></label>
+        <label className="grid min-w-0 gap-1 text-caption text-text" htmlFor={`upload-alt-${upload.id}`}>Image description <span className="text-text-muted">Required</span></label>
         <input
           id={`upload-alt-${upload.id}`}
           className="mt-1 min-h-12 w-full min-w-0 border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger"
@@ -446,7 +451,8 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
           {item.storageState === "uploading" || item.storageState === "deleting"
             ? <div className="grid aspect-[3/4] place-content-center bg-surface-sunken p-4 text-center text-small text-text-muted" role="status">{item.storageState === "uploading" ? activeUpload ? "Image upload is in progress. This gallery updates automatically when it finishes." : "Upload was interrupted. Remove this image to clean it up." : "Image removal is pending. Use Remove image to retry."}</div>
             : <Image className="aspect-[3/4] w-full bg-surface-sunken object-cover" src={item.url} alt={item.altText} width={900} height={1200} unoptimized />}
-          <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Alternative text</label>
+          {index === 0 && item.storageState === "ready" && <span className="mt-3 inline-flex w-fit border border-border px-2 py-1 text-caption">Cover image</span>}
+          <label className="mt-3 grid min-w-0 gap-1 text-caption text-text" htmlFor={`media-alt-${item.id}`}>Image description</label>
           <input
             id={`media-alt-${item.id}`}
             className="min-h-12 w-full min-w-0 border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger"
@@ -524,7 +530,7 @@ export function ProductMediaEditor({ adapter, productId, processImage = cropProd
             <input id={`crop-vertical-${productId}`} type="range" min="-100" max="100" step="1" value={cropOffsetYPercent} aria-valuetext={`${cropOffsetYPercent} percent from centre`} onChange={(event) => setCropPosition("y", Number(event.currentTarget.value))} />
           </label>
         </fieldset>
-        <label className="mt-5 grid gap-1 text-caption text-text" htmlFor={`crop-alt-${productId}`}>Alternative text <span className="text-text-muted">Required</span></label>
+        <label className="mt-5 grid gap-1 text-caption text-text" htmlFor={`crop-alt-${productId}`}>Image description <span className="text-text-muted">Required</span></label>
         <input
           id={`crop-alt-${productId}`}
           className="min-h-12 w-full border border-border-strong bg-surface-raised px-3 py-2 text-body-lg text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-text aria-[invalid=true]:border-danger"
