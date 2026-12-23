@@ -12,6 +12,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { DATABASE, type Database } from "../database/database.module.js";
 import type { AdminCredential } from "../admin-auth/admin-auth.service.js";
+import { validatePolicyBundle } from "./policy-bundle.js";
 
 export interface PolicyAcceptanceInput {
   acceptedPolicyVersionId: unknown;
@@ -275,74 +276,13 @@ export class PolicyService {
    * performed. The pinned source revision/hash prevents a deployment from
    * silently publishing an edited policy.
    */
-  async activateInitialPolicy(content: string): Promise<{
-    versionId: string;
-    version: 1;
-    outcome: "activated" | "already_active" | "already_published_superseded";
-  }> {
+  async activateInitialPolicy(content: string): Promise<never> {
     const canonicalContent = normalizePolicyLineEndings(content);
     const contentSha256 = sha256(canonicalContent);
     if (contentSha256 !== INITIAL_POLICY_CONTENT_SHA256) {
       throw new ConflictException({ code: "INITIAL_POLICY_SOURCE_MISMATCH" });
     }
-
-    const database = this.databaseOrThrow();
-    return database.transaction(async (tx) => {
-      await tx.execute(sql`set transaction isolation level read committed`);
-      await this.lockPolicyWriter(tx);
-      const [versionOne] = await this.query<{
-        id: string;
-        version_number: number;
-        content: string;
-        content_sha256: string;
-      }>(tx, "select id, version_number, content, content_sha256 from policy_versions where version_number = 1");
-      const [active] = await this.query<{ policy_version_id: string }>(
-        tx,
-        "select policy_version_id from active_policy where id = 1 for update",
-      );
-
-      if (versionOne) {
-        if (versionOne.content !== canonicalContent || versionOne.content_sha256 !== contentSha256) {
-          throw new ConflictException({ code: "INITIAL_POLICY_VERSION_MISMATCH" });
-        }
-        if (active?.policy_version_id === versionOne.id) {
-          return { versionId: versionOne.id, version: 1, outcome: "already_active" };
-        }
-        if (active) return { versionId: versionOne.id, version: 1, outcome: "already_published_superseded" };
-        throw new ConflictException({ code: "INITIAL_POLICY_VERSION_INCONSISTENT" });
-      }
-      if (active) throw new ConflictException({ code: "INITIAL_POLICY_ALREADY_SUPERSEDED" });
-
-      const existingVersions = await this.query<{ id: string }>(tx, "select id from policy_versions limit 1");
-      if (existingVersions.length > 0) throw new ConflictException({ code: "INITIAL_POLICY_ALREADY_SUPERSEDED" });
-
-      const [published] = await this.query<{ id: string }>(
-        tx,
-        `insert into policy_versions(version_number, content, content_sha256, published_by)
-         values (1, $1, $2, null) returning id`,
-        [canonicalContent, contentSha256],
-      );
-      if (!published) throw new InternalServerErrorException();
-      await this.query(
-        tx,
-        `insert into active_policy(id, policy_version_id, activated_by)
-         values (1, $1, null)`,
-        [published.id],
-      );
-      await this.writeAudit(tx, "policy.initial_version_published", published.id, {
-        version: 1,
-        sourcePath: INITIAL_POLICY_SOURCE_PATH,
-        sourceCommit: INITIAL_POLICY_SOURCE_COMMIT,
-        contentSha256,
-      });
-      await this.writeAudit(tx, "policy.initial_version_activated", published.id, {
-        version: 1,
-        sourcePath: INITIAL_POLICY_SOURCE_PATH,
-        sourceCommit: INITIAL_POLICY_SOURCE_COMMIT,
-        contentSha256,
-      });
-      return { versionId: published.id, version: 1, outcome: "activated" };
-    });
+    throw new ConflictException({ code: "INITIAL_POLICY_ACTIVATION_RETIRED" });
   }
 
   /**
@@ -358,6 +298,9 @@ export class PolicyService {
   ): Promise<PublishedPolicy> {
     if (typeof content !== "string" || content.trim().length === 0) {
       throw new UnprocessableEntityException({ code: "POLICY_CONTENT_REQUIRED" });
+    }
+    if (!validatePolicyBundle(content)) {
+      throw new UnprocessableEntityException({ code: "POLICY_BUNDLE_INVALID" });
     }
     if (actorAdminId !== 1) {
       throw new UnprocessableEntityException({ code: "POLICY_PUBLISHER_INVALID" });

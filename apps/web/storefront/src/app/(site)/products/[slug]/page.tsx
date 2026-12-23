@@ -76,8 +76,8 @@ export default async function ProductPage({ params }: Params) {
                   content: (
                     <>
                       Contact us with your order reference and we&apos;ll guide you through our{" "}
-                      <Link href="/policies" className="link-static text-text">
-                        Business Policies
+                      <Link href="/policies/returns-and-refund" className="link-static text-text">
+                        Returns and Refund Policy
                       </Link>
                       .
                     </>

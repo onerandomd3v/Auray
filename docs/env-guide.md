@@ -15,7 +15,7 @@ Use the steps below for your deployment type, then follow the provider and appli
 1. Install the pinned Node.js and pnpm versions, then install dependencies with `pnpm install --frozen-lockfile`.
 2. Copy `apps/api/.env.example` to ignored `apps/api/.env.local`. Copy the Storefront and Admin templates to each app's ignored `.env.local` when using those apps. Never add credentials to Git.
 3. Set `AURAY_LOCAL_DB_PASSWORD`, `DATABASE_URL` and `AURAY_TEST_DATABASE_URL` in the API file. Use the dedicated local Compose database and the separate disposable `auray_test` database described in [development](development/local-development.md).
-4. Before migrations, verify that `DATABASE_URL` and `DATABASE_MIGRATION_URL` (when set) both target the intended development database. Then apply migrations and, for a new database, activate the initial policy as described in [development](development/local-development.md).
+4. Before migrations, verify that `DATABASE_URL` and `DATABASE_MIGRATION_URL` (when set) both target the intended development database. Apply migrations, bootstrap the owner and publish the initial policy bundle through Admin as described in [development](development/local-development.md).
 5. Set server-side API origins for the web apps. Use Bachs and SendByte sandbox credentials only for workflows that need those providers. Local mock imagery works without R2. Run `pnpm dev` and the verification commands below.
 
 ### VPS deployment
@@ -180,7 +180,7 @@ For staging migrations, use the reviewed one-off migration job with a Neon direc
 
 Production PostgreSQL is attached only to the internal `data` network. Do not publish its port. `DATABASE_URL` inside the API and migration containers must use the Compose service hostname, not `localhost`. The VPS runtime role should have only connection, schema usage, table DML and sequence privileges, with matching default privileges for objects created by the migration administrator. Keep the PostgreSQL initialization superuser out of API runtime. Runtime and migration roles may use different credentials, but both connections must resolve to the same intended database before any migration starts. Verify database name and server identity using the verification step above. For managed databases where pooled runtime and direct migration endpoints differ, also verify the same provider project and branch. Compose health and config validation do not prove target identity. Use URL-encoded passwords in connection URLs. Generate passwords with the commands below and store them in the approved secret manager.
 
-Local development PostgreSQL is isolated on loopback port 5433. The integration-test override uses loopback port 55432 and a separate Compose project/database. Follow [development](development/local-development.md) for migration and initial policy setup. The initial owner bootstrap variables are temporary command environment only and are described there.
+Local development PostgreSQL is isolated on loopback port 5433. The integration-test override uses loopback port 55432 and a separate Compose project/database. Follow [development](development/local-development.md) for migrations, owner setup and authenticated policy publication. The initial owner bootstrap variables are temporary command environment only and are described there.
 
 ### Admin authentication and request signing
 

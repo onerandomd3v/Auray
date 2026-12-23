@@ -4,15 +4,15 @@ import { api } from "../../../lib/api";
 import { loadCurrentPolicy } from "../../../lib/policy/load";
 
 export const metadata: Metadata = {
-  title: "Business Policies",
-  description: "Auray's current Business Policies: orders, payment, delivery, returns and exchanges.",
+  title: "Legal and Policies",
+  description: "Read Auray's Terms and Conditions, Returns and Refund, Shipping and Delivery, Privacy and Cookie policies.",
   alternates: { canonical: "/policies" },
 };
 
 // Rendered per request (see the (site) layout); the API client caches the policy for 60 seconds, so a new
 // publication shows within a minute without a deploy.
 
-/** Show the active published policy from the API; drafts are never public. */
+/** Show the central policy directory; individual policy text comes from the active database bundle. */
 export default async function PoliciesPage() {
   const load = await loadCurrentPolicy(api());
   return (

@@ -142,7 +142,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
 
   const place = async () => {
     if (!accepted) {
-      setErrors((e) => ({ ...e, policy: "Please read and accept the Business Policies to continue." }));
+      setErrors((e) => ({ ...e, policy: "Please read and accept the Legal and Policies collection to continue." }));
       return;
     }
     const idempotencyKey = key ?? crypto.randomUUID();
@@ -189,7 +189,7 @@ export function CheckoutFlow({ initialPolicy }: { initialPolicy: Policy }) {
         setKey(null);
         setNotice({
           tone: "warning",
-          title: "Our Business Policies have been updated",
+          title: "Our Legal and Policies collection has been updated",
           body: "Please read the new version below and accept it to continue.",
         });
         return;

@@ -78,7 +78,7 @@ export async function placeOrder(
   const country = input?.details && typeof input.details === "object" && "country" in input.details ? String(input.details.country) : "";
   const allowsEmptyState = isAssignedCountryCode(country) && !hasSubdivisions(country);
   const { details, errors } = validateDetails(input?.details, { requireState: !allowsEmptyState });
-  if (input?.policyAccepted !== true) errors.policy = "Please read and accept the Business Policies to continue.";
+  if (input?.policyAccepted !== true) errors.policy = "Please read and accept the Legal and Policies collection to continue.";
   if (!details || errors.policy) return { kind: "invalid", errors };
   if (typeof input.acceptedPolicyVersionId !== "string" || !UUID.test(input.acceptedPolicyVersionId)) {
     return { kind: "policy_changed", policy: await api.getCurrentPolicy().catch(() => null) };

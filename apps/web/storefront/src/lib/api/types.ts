@@ -144,6 +144,7 @@ export type StoreInfo = {
   supportPhone: string | null;
   whatsapp: string | null;
   supportHours: string | null;
+  businessAddress: string | null;
 };
 
 /** Everything the storefront reads from or sends to the API. */

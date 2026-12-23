@@ -73,7 +73,7 @@ export function parseRetryAfter(header: string | null, now: number = Date.now())
 export function errorMessage(error: ApiError): string {
   switch (error.code) {
     case "POLICY_VERSION_STALE":
-      return "Our Business Policies were updated. Please read the latest version and accept it to place your order.";
+      return "Our Legal and Policies collection was updated. Please read the latest version and accept it to place your order.";
     case "AVAILABILITY_CHANGED":
       return "Some items in your bag changed while you were checking out. Please review your bag.";
     case "CHECKOUT_ALREADY_IN_PROGRESS":

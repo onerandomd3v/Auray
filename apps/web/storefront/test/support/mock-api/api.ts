@@ -321,7 +321,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
       if (!request.customer?.name?.trim()) fieldErrors.push({ path: "customer.name", code: "REQUIRED", message: "Enter your full name." });
       if ((request.customer?.phone ?? "").replace(/\D/g, "").length < 5) fieldErrors.push({ path: "customer.phone", code: "INVALID_PHONE", message: "Enter a valid phone number." });
       if (!request.customer?.deliveryAddress?.line1?.trim()) fieldErrors.push({ path: "customer.deliveryAddress.line1", code: "REQUIRED", message: "Enter your delivery address." });
-      if (request.policyAccepted !== true) fieldErrors.push({ path: "policyAccepted", code: "REQUIRED", message: "Please accept the Business Policies to continue." });
+      if (request.policyAccepted !== true) fieldErrors.push({ path: "policyAccepted", code: "REQUIRED", message: "Please accept the Legal and Policies collection to continue." });
       if (fieldErrors.length) throw problem(422, "VALIDATION_FAILED", "Invalid checkout details", { fieldErrors });
       validateLines(request.items);
 
@@ -398,6 +398,7 @@ export function createMockApi({ resolveImage, latencyMs = 0, now = () => new Dat
         supportPhone: null,
         whatsapp: null,
         supportHours: "Mon–Sat, 9am–6pm (mock)",
+        businessAddress: null,
       };
     },
   };

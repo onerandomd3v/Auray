@@ -7,11 +7,12 @@ import { AdminShell } from "../components/admin-shell";
 import { Button } from "../components/button";
 import { ConfirmationDialog } from "../components/confirmation-dialog";
 import { DataTable } from "../components/data-table";
-import { TextareaField } from "../components/form-field";
 import { PageHeader } from "../components/page-header";
 import { createPolicyOperationGuard, type PolicyOperationKind, type PolicyOperationLease } from "./operation-guard";
 import { isPolicyConflict, policyApiErrorMessage, PolicyError } from "./errors";
-import { PolicyMarkdownPreview } from "./policy-markdown-preview";
+import { PolicyBundleEditor } from "./policy-bundle-editor";
+import { PolicyBundlePreview } from "./policy-bundle-preview";
+import { createEmptyPolicyBundle, serializePolicyBundleDraft, validatePolicyBundleDraft } from "./bundle";
 import { usePolicyAdapter } from "./use-policy-adapter";
 import type { PolicyAdapter, PolicyDraft, PublishedPolicy } from "./types";
 
@@ -123,7 +124,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       setDraft(nextDraft);
       setSavedPreview(nextPreview);
       if (replaceEditor) {
-        const content = nextDraft?.content ?? "";
+        const content = nextDraft?.content ?? serializePolicyBundleDraft(createEmptyPolicyBundle());
         draftContentRef.current = content;
         setDraftContent(content);
       }
@@ -254,6 +255,9 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   function reviewPublication() {
     if (!adapter || operationBusy || !draft || dirty || draftContentRef.current !== draft.content || draftNeedsReload) return;
+    const invalid = validatePolicyContent(draft.content);
+    setValidationError(invalid);
+    if (invalid) return;
     setPublicationReview({
       draftRevision: draft.revision,
       draftContent: draft.content,
@@ -335,8 +339,8 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 
   return <Shell>
     <PageHeader eyebrow="Owner settings" title="Policies" description={current
-      ? "Review the active business policy, edit a draft and publish future changes."
-      : "Set up, review and publish the first customer-facing business policy."} />
+      ? "Review the active five-document collection, edit a draft and publish future changes."
+      : "Set up, review and publish the first customer-facing policy collection."} />
 
     {adapterError !== null && <Alert title="Policy management is unavailable" action={<Button variant="quiet" onClick={integration.retry}>Try again</Button>}>
       The policy workspace could not be initialized. No policy data is available in this build.
@@ -370,26 +374,16 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             {draft && <Badge tone="neutral">Revision {draft.revision}</Badge>}
           </div>
 
-          <form onSubmit={saveDraft} aria-label="Edit business policy draft">
-            <TextareaField
-              id="policy-draft-content"
-              label="Policy text (Markdown)"
-              hint="Use headings, paragraphs, and simple lists. HTML is shown as text and never executed."
-              error={validationError ?? undefined}
-              value={draftContent}
-              onChange={(event) => changeDraftContent(event.target.value)}
-              disabled={operationBusy || publishDialogOpen || draftNeedsReload}
-              rows={18}
-              maxLength={maximumPolicyLength + 1}
-              spellCheck
-            />
+          <form onSubmit={saveDraft} aria-label="Edit policy bundle draft">
+            <PolicyBundleEditor content={draftContent} onChange={changeDraftContent} disabled={operationBusy || publishDialogOpen || draftNeedsReload} />
+            {validationError && <p className="mt-3 text-caption text-warning" role="alert">{validationError}</p>}
             <p className="mt-1 text-right text-caption text-text-muted" aria-live="polite">{draftContent.length.toLocaleString()} / {maximumPolicyLength.toLocaleString()} characters</p>
-            {!draft && <p className="mt-2 text-caption text-text-muted">The current published version is not copied into a new draft. Start with the complete policy text you want to save.</p>}
+            {!draft && <p className="mt-2 text-caption text-text-muted">The current published version is not copied into a new draft. Enter the exact approved text for each of the five documents.</p>}
             <div className="mt-4 flex flex-wrap items-center gap-3 max-sm:flex-col max-sm:items-stretch">
               <Button type="submit" disabled={operationBusy || publishDialogOpen || !dirty || draftNeedsReload} aria-busy={saving}>
                 {saving ? "Saving…" : draft ? "Save draft" : "Create draft"}
               </Button>
-              <Button variant="secondary" disabled={!dirty || operationBusy || publishDialogOpen || draftNeedsReload} onClick={() => { const content = draft?.content ?? ""; draftContentRef.current = content; setDraftContent(content); setValidationError(null); setSaveError(null); setConflictError(null); }}>
+              <Button variant="secondary" disabled={!dirty || operationBusy || publishDialogOpen || draftNeedsReload} onClick={() => { const content = draft?.content ?? serializePolicyBundleDraft(createEmptyPolicyBundle()); draftContentRef.current = content; setDraftContent(content); setValidationError(null); setSaveError(null); setConflictError(null); }}>
                 Discard edits
               </Button>
             </div>
@@ -405,7 +399,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
               <Badge tone="success">Version {current.version} · Active</Badge>
               <span className="text-caption text-text-muted">Published {formatDate(current.publishedAt)}</span>
             </div> : <Alert title="Set up your first policy">
-              Add the complete, owner-approved policy text customers should review. Save it as a draft, inspect the preview, then review and publish the initial version. Checkout stays unavailable until it is active.
+              Add the complete, owner-approved five-document bundle. Save it as a draft, inspect the full preview, then review and publish the initial version. Checkout stays unavailable until a policy is active.
             </Alert>}
             <p className="mt-3 text-caption text-text-muted">New versions apply to future checkouts. Previously placed orders retain their accepted policy snapshot.</p>
           </div>
@@ -427,13 +421,13 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
         <section className="min-w-0 border-t border-border pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0" aria-labelledby="policy-preview-heading">
           <div className="mb-4 border-b border-border pb-3">
             <h2 id="policy-preview-heading" className="m-0 font-display text-title font-normal">Saved draft preview</h2>
-            <p className="mb-0 mt-1 text-caption text-text-muted">This safe preview reflects the latest saved text. Raw HTML is displayed as text.</p>
+            <p className="mb-0 mt-1 text-caption text-text-muted">This safe preview reflects the complete saved bundle or a preserved legacy version. Raw HTML is displayed as text.</p>
           </div>
           {dirty && <p className="mb-4 text-caption text-warning" role="status">The editor has unsaved changes. Save them to update this preview.</p>}
           {draftNeedsReload && <p className="mb-4 text-caption text-warning" role="status">Preview is paused until the post-publication draft revision is refreshed.</p>}
           {savedPreview ? <div className="max-h-[44rem] overflow-y-auto border border-border bg-surface-raised p-5 sm:p-7" aria-label="Saved policy preview">
-            <p className="mb-5 border-b border-border pb-3 eyebrow text-text-muted">Business Policies · Draft revision {savedPreview.revision}</p>
-            <PolicyMarkdownPreview content={savedPreview.content} />
+            <p className="mb-5 border-b border-border pb-3 eyebrow text-text-muted">Legal and Policies · Draft revision {savedPreview.revision}</p>
+            <PolicyBundlePreview content={savedPreview.content} />
           </div> : <EmptyState title="No saved draft preview">Save policy text to see it formatted here before publishing.</EmptyState>}
         </section>
       </section>
@@ -468,7 +462,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
             <div><h3 id="historical-policy-heading" className="m-0 font-display text-title font-normal">Published version {selectedVersion.version}</h3><p className="mb-0 mt-1 text-caption text-text-muted">Published {formatDate(selectedVersion.publishedAt)} · Read only</p></div>
             <Button variant="quiet" onClick={() => { setSelectedVersion(null); setSelectedVersionId(null); setSelectedVersionError(null); }}>Close version</Button>
           </div>
-          <PolicyMarkdownPreview content={selectedVersion.content} />
+          <PolicyBundlePreview content={selectedVersion.content} />
         </section>}
       </section>
     </>}
@@ -477,8 +471,8 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       open={publishDialogOpen}
       title={publicationReview?.activeVersionId === null ? "Publish the initial policy?" : "Publish this policy version?"}
       description={publicationReview?.activeVersionId === null
-        ? "This exact saved draft becomes the first active Business Policy for future checkouts. Review the full text before publishing; the published version cannot be edited or removed."
-        : "This exact saved draft becomes the active Business Policy for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."}
+        ? "This exact saved draft becomes the first active Legal and Policies collection for future checkouts. Review all five documents before publishing; the published version cannot be edited or removed."
+        : "This exact saved draft becomes the active Legal and Policies collection for future checkouts. Existing orders keep the exact version they accepted. The published version cannot be edited or removed."}
       confirmLabel={publicationReview?.activeVersionId === null ? "Publish initial policy" : "Publish version"}
       cancelLabel="Continue editing"
       pending={publishing}
@@ -488,8 +482,8 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
       {publishError !== null && <div className="mt-4"><Alert title={isPolicyConflict(publishError) ? "Policy changed before publication" : "Publication failed"}>
         {policyApiErrorMessage(publishError, "publish")}
       </Alert></div>}
-      {publicationReview && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing reviewed draft revision {publicationReview.draftRevision}{publicationReview.activeVersion === null ? "; no policy is active yet." : ` against active version ${publicationReview.activeVersion}.`} The server will verify both preconditions again.</p>}
-      {publicationReview && <div className="mt-4 max-h-52 overflow-y-auto border border-border bg-surface-raised p-4" aria-label="Policy text to publish"><PolicyMarkdownPreview content={publicationReview.draftContent} /></div>}
+      {publicationReview && <p className="mt-4 border-t border-border pt-4 text-caption text-text-muted">Publishing reviewed draft revision {publicationReview.draftRevision}{publicationReview.activeVersion === null ? ". No policy is active yet." : ` against active version ${publicationReview.activeVersion}.`} The server will verify both preconditions again.</p>}
+      {publicationReview && <div className="mt-4 max-h-52 overflow-y-auto border border-border bg-surface-raised p-4" aria-label="Policy bundle to publish"><PolicyBundlePreview content={publicationReview.draftContent} /></div>}
     </ConfirmationDialog>
 
     <ConfirmationDialog
@@ -505,7 +499,8 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
 }
 
 function validatePolicyContent(content: string): string | null {
-  if (content.trim().length === 0) return "Enter the business policy text before saving.";
+  const bundleError = validatePolicyBundleDraft(content);
+  if (bundleError) return bundleError;
   if (content.length > maximumPolicyLength) return `Keep the policy text within ${maximumPolicyLength.toLocaleString()} characters.`;
   if (content.includes("\0")) return "Remove unsupported null characters from the policy text.";
   return null;

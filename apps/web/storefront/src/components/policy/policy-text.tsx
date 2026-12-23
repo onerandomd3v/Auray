@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import { cx } from "../ui/cx";
 
 /**
- * Renders the published policy text (a small Markdown subset: headings, paragraphs, bullet and numbered
- * lists, **bold**). It builds React elements only and never injects HTML, so policy text cannot run script.
+ * Renders published policy Markdown headings, paragraphs, lists, tables and **bold** text as React elements.
+ * It never injects HTML, so policy text cannot run script.
  * `headingOffset` shifts heading levels to fit the page outline (e.g. 2 makes "#" an h3).
  * Headings get stable ids (see `policyOutline`) so a contents list can link to them.
  */
@@ -15,7 +15,7 @@ export function PolicyText({
 }: {
   content: string;
   headingOffset?: number;
-  /** "compact" inside checkout; "page" for the standalone Business Policies page. */
+  /** "compact" inside checkout; "page" for a standalone policy document. */
   size?: "compact" | "page";
   className?: string;
 }) {
@@ -56,6 +56,24 @@ export function PolicyText({
       i++;
       continue;
     }
+    if (i + 1 < lines.length && isTableDivider(lines[i + 1] ?? "")) {
+      const headers = tableCells(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && (lines[i] ?? "").includes("|")) {
+        rows.push(tableCells(lines[i] ?? ""));
+        i++;
+      }
+      blocks.push(
+        <div key={`table-${i}`} className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-small">
+            <thead><tr>{headers.map((cell, index) => <th key={index} scope="col" className="border-b border-border px-3 py-2 font-semibold text-text">{inline(cell)}</th>)}</tr></thead>
+            <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{headers.map((_, columnIndex) => <td key={columnIndex} className="border-b border-border px-3 py-2 align-top">{inline(row[columnIndex] ?? "")}</td>)}</tr>)}</tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
     if (LIST.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
       const items: string[] = [];
@@ -74,7 +92,7 @@ export function PolicyText({
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !LIST.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !LIST.test(lines[i]) && !(i + 1 < lines.length && isTableDivider(lines[i + 1] ?? ""))) {
       para.push(lines[i].trim());
       i++;
     }
@@ -121,14 +139,18 @@ function headingId(text: string, seen: Map<string, number>): string {
   return n ? `${base}-${n + 1}` : base;
 }
 
+function isTableDivider(line: string): boolean {
+  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+}
+
+function tableCells(line: string): string[] {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
 function inline(text: string): ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, n) =>
-    part.startsWith("**") && part.endsWith("**") ? (
-      <strong key={n} className="font-semibold text-text">
-        {part.slice(2, -2)}
-      </strong>
-    ) : (
-      part
-    ),
-  );
+  return text.split(/(\*\*[^*]+\*\*|https:\/\/[^\s|]+)/g).map((part, n) => {
+    if (part.startsWith("**") && part.endsWith("**")) return <strong key={n} className="font-semibold text-text">{part.slice(2, -2)}</strong>;
+    if (part.startsWith("https://")) return <a key={n} href={part} target="_blank" rel="noreferrer" className="link-static break-all text-text">{part}</a>;
+    return part;
+  });
 }

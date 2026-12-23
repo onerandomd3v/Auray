@@ -23,14 +23,13 @@ pnpm --filter @auray/admin dev
 pnpm --filter @auray/api dev
 ```
 
-Before starting database-backed workflows, configure `apps/api/.env.local` and start the dedicated local PostgreSQL database as described in the [development guide](docs/development/local-development.md). For a new development database, apply its migrations and manually activate the initial policy:
+Before starting database-backed workflows, configure `apps/api/.env.local` and start the dedicated local PostgreSQL database as described in the [development guide](docs/development/local-development.md). For a new development database, apply its migrations, bootstrap and secure the owner account, then publish the approved five-document bundle through Admin → Policies:
 
 ```bash
 pnpm --filter @auray/api db:migrate
-pnpm --filter @auray/api policy:activate-initial
 ```
 
-`db:migrate` uses `DATABASE_MIGRATION_URL` when set and otherwise uses `DATABASE_URL`; policy activation uses `DATABASE_URL`. Before migration, verify the runtime and migration URLs both reach the intended development database, even if their credentials differ. Verify the policy command's `DATABASE_URL` separately. The activation command publishes the pinned policy from `docs/features/business-policy.md` as version 1, which checkout displays for customer acceptance. It is a manual first-run step; migrations and API startup do not activate the policy automatically. Keep the separate `auray_test` database for integration tests. See the [environment configuration guide](docs/env-guide.md) for the full variable reference and production checklist, and the [development guide](docs/development/local-development.md) for database creation, owner bootstrap, and the local workflow.
+`db:migrate` uses `DATABASE_MIGRATION_URL` when set and otherwise uses `DATABASE_URL`. Verify the runtime and migration URLs both reach the intended development database, even if their credentials differ. Migrations and API startup never publish policies. Keep the separate `auray_test` database for integration tests. See the [policy publication procedure](docs/features/policy-versioning.md#owner-publication-procedure), the [environment configuration guide](docs/env-guide.md), and the [development guide](docs/development/local-development.md).
 
 Storefront and Admin use the NestJS API at runtime. Configure their server-side API origins and, for Admin, the authenticated BFF settings in the app-specific `.env.example` files. Automated suites retain synthetic fixtures under app test directories; no runtime flag enables mock commerce or owner data.
 

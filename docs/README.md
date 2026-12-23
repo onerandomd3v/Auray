@@ -37,8 +37,9 @@ Application-specific setup is also documented in the [API README](../apps/api/RE
 ## Features and business rules
 
 - [Product requirements](features/product-requirements.md) — approved product scope and acceptance invariants.
-- [Business policy](features/business-policy.md) — canonical owner-approved initial policy text.
-- [Policy versioning](features/policy-versioning.md) — initial activation, immutable versions, publication and checkout acceptance.
+- [Policy sources](policies/README.md) — five finalized Markdown documents used for owner publication.
+- [Historical business policy](features/business-policy.md) — preserved hash-pinned legacy source, retired from current publication.
+- [Policy versioning](features/policy-versioning.md) — bundle structure, owner publication for empty and active databases, immutable versions, checkout acceptance and historical provenance.
 - [Guest order lifecycle](features/guest-order-lifecycle.md) — checkout, stock reservations, payment reconciliation and private receipt access.
 - [Customer management](features/customer-management.md) — internal customer records, association and owner API.
 - [Customer order portal](features/customer-order-portal.md) — passwordless authentication, order grants, refund projections and release gates.

@@ -4,7 +4,7 @@ import Link from "next/link";
 import type { Policy } from "../../lib/api/types";
 import { countryName } from "../../lib/checkout/countries";
 import type { DetailsDraft } from "../../lib/checkout/details";
-import { PolicyText } from "../policy/policy-text";
+import { PolicyBundleText } from "../policy/policy-bundle-text";
 import { ArrowDisc, Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Price } from "../ui/price";
@@ -39,7 +39,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
           <p className="text-small text-text">{draft.name}</p>
           <p className="text-small text-text">{draft.email}</p>
           <p className="text-small text-text">{draft.phone}</p>
-          <p className="text-small text-text">WhatsApp: {draft.whatsapp || draft.phone}</p>
+          {draft.whatsapp ? <p className="text-small text-text">WhatsApp: {draft.whatsapp}</p> : null}
         </div>
         <div className="flex flex-col gap-2">
           <h3 className="text-caption text-text-muted">Deliver to</h3>
@@ -60,7 +60,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
       <section aria-labelledby="policy-title" className="flex flex-col gap-5">
         <div className="flex items-baseline justify-between gap-4">
           <h2 id="policy-title" className="font-display text-title text-text">
-            Business Policies
+            Legal and Policies
           </h2>
           <Link href="/policies" target="_blank" rel="noopener" className="link-static inline-flex min-h-6 items-center text-caption text-text">
             Open in a new tab<span className="sr-only"> (version {policy.version})</span>
@@ -69,10 +69,10 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
         <div
           tabIndex={0}
           role="region"
-          aria-label={`Business Policies, version ${policy.version}`}
+            aria-label={`Legal and Policies, version ${policy.version}`}
           className="max-h-72 overflow-y-auto border border-border bg-surface-raised p-5 focus-visible:outline-offset-2"
         >
-          <PolicyText content={policy.content} headingOffset={2} />
+          <PolicyBundleText content={policy.content} headingOffset={2} />
         </div>
         <Checkbox
           id="policy-accepted"
@@ -81,7 +81,7 @@ export function ReviewStep({ draft, policy, accepted, policyError, totalKobo, di
           disabled={submitting}
           onChange={(e) => onAcceptedChange(e.target.checked)}
           error={policyError}
-          label={`I have read and accept the Business Policies (version ${policy.version}).`}
+          label={`I have read and accept the Legal and Policies collection (version ${policy.version}).`}
           description="Required to place your order. This does not sign you up to any marketing."
         />
       </section>

@@ -24,6 +24,7 @@ import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../../src/catalogue
 import { InventoryReservationService } from "../../src/inventory/inventory-reservation.service.js";
 import { queryInventoryAnalytics } from "../../src/analytics/queries/inventory-analytics.js";
 import { INITIAL_POLICY_CONTENT_SHA256, INITIAL_POLICY_FILE_PATH, INITIAL_POLICY_SOURCE_COMMIT, INITIAL_POLICY_SOURCE_PATH, PolicyService, type PolicyTransaction } from "../../src/policies/policy.service.js";
+import { POLICY_DOCUMENTS, serializePolicyBundle } from "../../src/policies/policy-bundle.js";
 import { CommerceService } from "../../src/commerce/commerce.service.js";
 import { PaymentService } from "../../src/commerce/payment.service.js";
 import { RefundService } from "../../src/commerce/refund.service.js";
@@ -152,6 +153,10 @@ function wrongTotpCode(secret: string, timeMs = Date.now()): string {
     if (matchingTotpStep(secret, code, timeMs) === undefined) return code;
   }
   throw new Error("No invalid TOTP code exists for the test window.");
+}
+
+function policyBundleContent(marker: string): string {
+  return serializePolicyBundle(POLICY_DOCUMENTS.map(({ slug }) => ({ slug, content: `# ${slug}\n\n${marker}` })));
 }
 
 async function rollbackAndRelease(client: PoolClient): Promise<void> {
@@ -4033,30 +4038,27 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     assert.ok(ownerSelectedLogin.challengeToken, "only the owner-selected password can start login after operator recovery");
   });
   const policyService = new PolicyService(db);
-  const approvedPolicyContent = await readFile(new URL(`../../../../${INITIAL_POLICY_FILE_PATH}`, import.meta.url), "utf8");
-  const initialActivations = await Promise.all([
-    policyService.activateInitialPolicy(approvedPolicyContent),
-    policyService.activateInitialPolicy(approvedPolicyContent),
-  ]);
-  assert.equal(initialActivations.filter((result) => result.outcome === "activated").length, 1,
-    "concurrent initial activations publish version 1 once");
-  assert.equal(initialActivations[0]!.versionId, initialActivations[1]!.versionId);
-  const policyId = initialActivations[0]!.versionId;
-  assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 1);
-  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), 2);
-  assert.equal(INITIAL_POLICY_SOURCE_PATH, "docs/business-policy.md", "the approved commit retains its original source path");
-  const initialPolicyAudits = await pool.query<{ details: Record<string, unknown> }>(
-    "select details from audit_events where action like 'policy.initial_%'",
+  const historicalPolicyContent = await readFile(new URL(`../../../../${INITIAL_POLICY_FILE_PATH}`, import.meta.url), "utf8");
+  await assert.rejects(policyService.activateInitialPolicy(historicalPolicyContent), { status: 409 },
+    "the preserved hash-pinned single policy can no longer be activated");
+  const approvedPolicyContent = serializePolicyBundle(await Promise.all(POLICY_DOCUMENTS.map(async ({ slug }) => ({
+    slug,
+    content: await readFile(new URL(`../../../../docs/policies/${slug}.md`, import.meta.url), "utf8"),
+  }))));
+  const policyHash = createHash("sha256").update(approvedPolicyContent).digest("hex");
+  const { rows: initialPolicyRows } = await pool.query<{ id: string }>(
+    "insert into policy_versions(version_number,content,content_sha256,published_by) values(1,$1,$2,1) returning id",
+    [approvedPolicyContent, policyHash],
   );
-  for (const { details } of initialPolicyAudits.rows) {
-    assert.deepEqual(details, {
-      version: 1,
-      sourcePath: INITIAL_POLICY_SOURCE_PATH,
-      sourceCommit: INITIAL_POLICY_SOURCE_COMMIT,
-      contentSha256: INITIAL_POLICY_CONTENT_SHA256,
-    });
-  }
-  await assert.rejects(policyService.activateInitialPolicy(`${approvedPolicyContent}Changed`), { status: 409 });
+  const policyId = initialPolicyRows[0]!.id;
+  await pool.query("insert into active_policy(id,policy_version_id,activated_by) values(1,$1,1)", [policyId]);
+  assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 1);
+  assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), 0,
+    "test setup does not record the retired source as active policy provenance");
+  assert.equal(INITIAL_POLICY_SOURCE_PATH, "docs/business-policy.md", "the approved commit retains its original source path");
+  assert.equal(INITIAL_POLICY_SOURCE_COMMIT, "bb51f71413b67dd90f2331c98768c223bd05dd77");
+  assert.equal(INITIAL_POLICY_CONTENT_SHA256, "8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b");
+  await assert.rejects(policyService.activateInitialPolicy(`${historicalPolicyContent}Changed`), { status: 409 });
   const { rows: categoryRows } = await pool.query<{ id: string }>(
     "insert into product_categories (slug, name) values ('test-category', 'Test category') returning id",
   );
@@ -5384,16 +5386,15 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "accepted policy text cannot be changed after order creation",
       );
 
-      const secondPolicy = await db.transaction((tx) => policyService.publishVersionInTransaction(tx, "Revised policy version 2", adminId));
+      const secondPolicy = await db.transaction((tx) => policyService.publishVersionInTransaction(tx, policyBundleContent("Revised policy version 2"), adminId));
       assert.equal(secondPolicy.version, 2);
       const auditCountBeforeSeedReplay = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count);
-      const seedReplay = await policyService.activateInitialPolicy(approvedPolicyContent);
-      assert.equal(seedReplay.outcome, "already_published_superseded");
+      await assert.rejects(policyService.activateInitialPolicy(historicalPolicyContent), { status: 409 });
       assert.equal((await policyService.current()).versionId, secondPolicy.versionId,
-        "repeating initial activation never re-points a later active policy to version 1");
+        "the retired single-policy activator cannot re-point a later active policy");
       assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where version_number = 1")).rows[0]!.count), 1);
       assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), auditCountBeforeSeedReplay,
-        "an idempotent seed replay writes no duplicate audit events");
+        "retired activation writes no provenance or activation audit events");
       const storedSnapshot = (await pool.query<{ accepted_policy_version_id: string; accepted_policy_content: string; policy_accepted_at: Date }>(
         "select accepted_policy_version_id,accepted_policy_content,policy_accepted_at from orders where checkout_attempt_id=$1",
         [checkoutId],
@@ -5459,7 +5460,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const publicationReady = new Promise<void>((resolveReady) => { markFirstPublicationReady = resolveReady; });
       const publicationMayCommit = new Promise<void>((resolveCommit) => { allowFirstPublicationCommit = resolveCommit; });
       const publisherWaiting = db.transaction(async (tx) => {
-        const published = await policyService.publishVersionInTransaction(tx, "Revised policy version 3", adminId);
+        const published = await policyService.publishVersionInTransaction(tx, policyBundleContent("Revised policy version 3"), adminId);
         markFirstPublicationReady();
         await publicationMayCommit;
         return published;
@@ -5484,7 +5485,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       const publisherReady = new Promise<void>((resolveReady) => { markFirstPublicationReady = resolveReady; });
       const publisherCanCommit = new Promise<void>((resolveCommit) => { allowFirstPublicationCommit = resolveCommit; });
       const publisherFirst = db.transaction(async (tx) => {
-        const published = await policyService.publishVersionInTransaction(tx, "Revised policy version 4", adminId);
+        const published = await policyService.publishVersionInTransaction(tx, policyBundleContent("Revised policy version 4"), adminId);
         markFirstPublicationReady();
         await publisherCanCommit;
         return published;
@@ -5511,7 +5512,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "stale checkout cannot persist an order");
 
       await assert.rejects(db.transaction(async (tx) => {
-        await policyService.publishVersionInTransaction(tx, "Rolled back policy version", adminId);
+        await policyService.publishVersionInTransaction(tx, policyBundleContent("Rolled back policy version"), adminId);
         throw new Error("rollback policy publication");
       }), /rollback policy publication/);
       assert.equal((await policyService.current()).versionId, fourthPolicy.versionId,
@@ -7745,7 +7746,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         const publisherReady = new Promise<void>((resolve) => { markPublisherReady = resolve; });
         const publisherCanCommit = new Promise<void>((resolve) => { allowPublisherCommit = resolve; });
         const publisher = database.transaction(async (tx) => {
-          const published = await policyService.publishVersionInTransaction(tx, "Policy publication wins first", adminId);
+          const published = await policyService.publishVersionInTransaction(tx, policyBundleContent("Policy publication wins first"), adminId);
           markPublisherReady();
           await publisherCanCommit;
           return published;
@@ -7773,7 +7774,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
           acceptedPolicyVersionId: checkoutPolicy.versionId, policyAccepted: true,
         });
         await waitForPostgresWaitEvent(pool, "PgSleep", "%insert into orders%");
-        const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, "Checkout commits first", adminId));
+        const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, policyBundleContent("Checkout commits first"), adminId));
         await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
         const checkoutFirst = await checkoutFirstPromise;
         const publishedAfterCheckout = await publisherWaiting;
@@ -7921,7 +7922,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(publicPolicy.data.content.includes("Private draft text"), false,
         "the public policy endpoint serves only the active published text");
       assert.equal((await send("/admin/policies/draft", "PUT", { content: "Stale edit", expectedRevision: null })).status, 409);
-      const saved = await send("/admin/policies/draft", "PUT", { content: "Policy version from owner", expectedRevision: 1 });
+      const nextBundle = policyBundleContent("Policy version from owner");
+      const saved = await send("/admin/policies/draft", "PUT", { content: nextBundle, expectedRevision: 1 });
       assert.equal(saved.status, 200);
       assert.equal(((await saved.json()) as { data: { revision: number } }).data.revision, 2);
       assert.equal((await send("/admin/policies/publish", "POST", { expectedRevision: 2, expectedActiveVersionId: activeBefore.versionId })).status, 422,
@@ -7941,7 +7943,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "publishing advances the draft revision to invalidate stale tabs");
       const publishedRow = (await pool.query<{ content: string; published_by: number; content_sha256: string }>(
         "select content,published_by,content_sha256 from policy_versions where id=$1", [published.versionId])).rows[0]!;
-      assert.equal(publishedRow.content, "Policy version from owner");
+      assert.equal(publishedRow.content, nextBundle);
       assert.equal(publishedRow.published_by, adminId,
         "publisher identity comes from the server-verified owner session");
       assert.equal(publishedRow.content_sha256, createHash("sha256").update(publishedRow.content).digest("hex"));
@@ -8000,7 +8002,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         assert.equal(event.details.previousVersionId, activeBefore.versionId);
         assert.equal(event.details.contentSha256, publishedRow.content_sha256);
       }
-      const next = await send("/admin/policies/draft", "PUT", { content: "Policy after publication", expectedRevision: 3 });
+      const next = await send("/admin/policies/draft", "PUT", { content: policyBundleContent("Policy after publication"), expectedRevision: 3 });
       assert.equal(next.status, 200);
       await pool.query(`create or replace function reject_test_audit() returns trigger language plpgsql as $$
         begin if new.action='policy.version_activated' then raise exception 'simulated publication audit failure'; end if; return new; end; $$`);
@@ -8036,7 +8038,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal((await policyService.draft())!.revision, 6);
       const countBeforePagination = Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count);
       for (let index = 1; index <= 51; index += 1)
-        await db.transaction((tx) => policyService.publishVersionInTransaction(tx, `Pagination policy ${index}`, adminId));
+        await db.transaction((tx) => policyService.publishVersionInTransaction(tx, policyBundleContent(`Pagination policy ${index}`), adminId));
       const expectedHistory = (await pool.query<{ id: string; version_number: number }>(
         "select id,version_number from policy_versions order by version_number desc")).rows;
       assert.equal(expectedHistory.length, countBeforePagination + 51,

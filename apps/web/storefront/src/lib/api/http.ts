@@ -155,6 +155,7 @@ export function createLiveApi(baseUrl: string, fetchImpl?: typeof fetch): Storef
         supportPhone: info.supportPhone,
         whatsapp: info.whatsappUrl,
         supportHours: null,
+        businessAddress: info.businessAddress,
       } satisfies StoreInfo : null;
     },
   };

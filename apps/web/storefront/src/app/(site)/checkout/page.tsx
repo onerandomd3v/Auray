@@ -20,7 +20,7 @@ export default async function CheckoutPage() {
         <CheckoutFlow initialPolicy={policy} />
       ) : (
         <Alert tone="danger" title="Checkout is unavailable right now">
-          We couldn&apos;t load our Business Policies, which you need to accept before ordering. Please try again in a few minutes.
+          We couldn&apos;t load the Legal and Policies collection, which you need to accept before ordering. Please try again in a few minutes.
         </Alert>
       )}
     </div>
