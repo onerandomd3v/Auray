@@ -40,7 +40,7 @@ export function serializePolicyBundleDraft(bundle: PolicyBundle): string {
 
 export function validatePolicyBundleDraft(content: string): string | null {
   const bundle = parsePolicyBundleDraft(content);
-  if (!bundle) return "Start a new five-document policy bundle before saving or publishing this legacy single-document draft.";
+  if (!bundle) return "Start a new five-document policy bundle before saving or publishing.";
   const blank = bundle.documents.find((document) => !document.content.trim());
   if (blank) return `Complete the ${policyDocuments.find(({ slug }) => slug === blank.slug)?.title ?? "policy"} before saving or publishing.`;
   if (bundle.documents.some((document) => document.content.includes("\0"))) return "Remove unsupported null characters from policy text.";

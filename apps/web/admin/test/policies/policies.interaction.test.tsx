@@ -81,19 +81,19 @@ test("stale draft revisions preserve typed text until the owner confirms loading
   assert.equal(draftReads, 2);
 });
 
-test("legacy drafts and versions remain readable but cannot be published as the new collection", async () => {
+test("a provisional single-document draft is hidden and must be replaced by a complete bundle", async () => {
   const adapter = createMockPolicyAdapter();
   const legacyContent = "# Historical single policy\n\nOriginal wording remains unchanged.";
   await adapter.saveDraft(legacyContent, null);
   let publishCalls = 0;
   const guardedAdapter: PolicyAdapter = { ...adapter, async publish(input) { publishCalls += 1; return adapter.publish(input); } };
   renderPolicies(guardedAdapter);
-  await testing.screen.findByText("This draft uses the retired single-policy format");
-  assert.match(testing.screen.getByText("View preserved legacy draft text").parentElement?.textContent ?? "", /Original wording remains unchanged/);
-  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Review publication" }));
-  await testing.screen.findByText(/Start a new five-document policy bundle/);
+  await testing.screen.findByText("This draft cannot be edited in the current format");
+  assert.doesNotMatch(document.body.textContent ?? "", /Original wording remains unchanged/);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Start a five-document draft" }));
+  await testing.screen.findByLabelText("Terms and Conditions (Markdown)");
   assert.equal(publishCalls, 0);
-  assert.equal((await adapter.getDraft())?.content, legacyContent);
+  assert.equal((await adapter.getDraft())?.content, legacyContent, "the owner must save the replacement explicitly");
 });
 
 test("draft save rejects duplicate submissions while the first save is pending", async () => {
@@ -234,7 +234,7 @@ test("safe preview renders policy Markdown as elements while keeping raw HTML in
   const content = JSON.stringify({ format: "auray-policy-bundle/v1", documents: policyDocuments.map(({ slug }, index) => ({ slug, content: index === 0 ? "# Return terms\n\nUse **clear language**.\n\n<script>globalThis.compromised = true</script>" : `# ${slug}\n\nReviewed` })) });
   await adapter.saveDraft(content, null);
   renderPolicies(adapter);
-  await testing.screen.findByRole("heading", { name: "Return terms" });
+  await testing.screen.findByRole("heading", { name: "Terms and Conditions" });
   const preview = testing.screen.getByLabelText("Saved policy preview");
   assert.ok(testing.within(preview).getByText("clear language", { selector: "strong" }));
   assert.equal(preview.querySelector("script"), null);
@@ -276,7 +276,7 @@ test("published history remains immutable and historical versions open read-only
   renderPolicies(adapter);
   testing.fireEvent.click(await testing.screen.findByRole("button", { name: "View published version 1" }));
   const historic = await testing.screen.findByRole("region", { name: "Published version 1" });
-  assert.match(historic.textContent ?? "", /Sample business policy/);
+  assert.match(historic.textContent ?? "", /Sample terms copy/);
   assert.equal(historic.querySelector("textarea, input, button[type=submit]"), null);
   assert.equal((await adapter.getVersion(versionOne.versionId)).content, versionOne.content);
   assert.match((testing.screen.getByLabelText("Terms and Conditions (Markdown)") as HTMLTextAreaElement).value, /A later approved policy/);

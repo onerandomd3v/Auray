@@ -25,6 +25,7 @@ Read `README.md`, `docs/features/product-requirements.md`, `docs/architecture/sy
 - Email is required during guest checkout; no mandatory OTP. SendByte emails use an outbox and retries; email failures never reverse checkout/payment.
 - New owner-authorized NGN card refund intents carry organization-borne fee terms in the NestJS domain boundary. Confirmed success must match the approved recipient amount and authoritative zero-refund-fee evidence. Preserve and reconcile historical intents using their persisted original terms. Customer and MCP refund initiation remain prohibited.
 - Admin uses host-only HttpOnly Secure cookies and server-side authorization. Guest order access requires unguessable private read-only tokens.
+- Only complete five-document policy bundles are official. Provisional single-document policy data must fail closed and must not be rendered or accepted by checkout. Clean it only through the guarded owner-approved operator procedure.
 - Protect sensitive endpoints from CSRF, abuse and data leaks; do not log secrets, tokens or personal data.
 
 ## Development and verification

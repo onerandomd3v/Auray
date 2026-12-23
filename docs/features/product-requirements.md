@@ -34,7 +34,7 @@
 
 ## Approved policy sources
 
-The initial approved documents are [`Terms and Conditions`](../policies/terms-and-conditions.md), [`Returns and Refund Policy`](../policies/returns-and-refund.md), [`Shipping and Delivery Policy`](../policies/shipping-and-delivery.md), [`Privacy Policy`](../policies/privacy.md) and [`Cookie Policy`](../policies/cookies.md). Preserve their approved wording when entering or reviewing a draft. [`business-policy.md`](business-policy.md) is retained unchanged for historical hash verification and old publication audit provenance. It is not a current policy source and cannot be activated through the retired setup operation.
+The initial approved documents are [`Terms and Conditions`](../policies/terms-and-conditions.md), [`Returns and Refund Policy`](../policies/returns-and-refund.md), [`Shipping and Delivery Policy`](../policies/shipping-and-delivery.md), [`Privacy Policy`](../policies/privacy.md) and [`Cookie Policy`](../policies/cookies.md). Preserve their approved wording when entering or reviewing a draft. Only a complete five-document bundle is an official published version. Provisional single-document records must be cleaned up through the guarded operator procedure in [policy versioning](policy-versioning.md) before the first official version can be published.
 
 ## Provider integration
 - **Bachs**: narrow PaymentGateway interface for checkout, signed events, server reconciliation **and owner-authorized refunds**; authenticate and reconcile refund outcomes against the originating product payment with idempotency and exact amounts/currencies. Provider refund API support and merchant permissions must be verified before coding against them.

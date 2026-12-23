@@ -7,9 +7,14 @@ type Block =
   | { kind: "table"; headers: string[]; rows: string[][] };
 
 /** Render a deliberately small Markdown subset as React nodes; raw HTML and links stay inert text. */
-export function PolicyMarkdownPreview({ content, className = "" }: { content: string; className?: string }) {
+export function PolicyMarkdownPreview({ content, className = "", skipDocumentTitle = false }: { content: string; className?: string; skipDocumentTitle?: boolean }) {
+  const blocks = parseBlocks(content);
+  if (skipDocumentTitle) {
+    const titleIndex = blocks.findIndex((block) => block.kind === "heading" && block.depth === 1);
+    if (titleIndex >= 0) blocks.splice(titleIndex, 1);
+  }
   return <div className={`policy-prose min-w-0 break-words ${className}`}>
-    {parseBlocks(content).map((block, index) => {
+    {blocks.map((block, index) => {
       if (block.kind === "heading") {
         const Tag = (block.depth <= 2 ? "h2" : block.depth === 3 ? "h3" : "h4") as "h2" | "h3" | "h4";
         return <Tag key={`heading-${index}`} className="mb-3 mt-6 font-display font-normal text-title first:mt-0">{inline(block.text)}</Tag>;

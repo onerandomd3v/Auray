@@ -23,7 +23,7 @@ import type Provider from "oidc-provider";
 import { CatalogueService, PRODUCT_CURSOR_MAX_LENGTH } from "../../src/catalogue/catalogue.service.js";
 import { InventoryReservationService } from "../../src/inventory/inventory-reservation.service.js";
 import { queryInventoryAnalytics } from "../../src/analytics/queries/inventory-analytics.js";
-import { INITIAL_POLICY_CONTENT_SHA256, INITIAL_POLICY_FILE_PATH, INITIAL_POLICY_SOURCE_COMMIT, INITIAL_POLICY_SOURCE_PATH, PolicyService, type PolicyTransaction } from "../../src/policies/policy.service.js";
+import { PolicyService, type PolicyTransaction } from "../../src/policies/policy.service.js";
 import { POLICY_DOCUMENTS, serializePolicyBundle } from "../../src/policies/policy-bundle.js";
 import { CommerceService } from "../../src/commerce/commerce.service.js";
 import { PaymentService } from "../../src/commerce/payment.service.js";
@@ -4045,9 +4045,6 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
     assert.ok(ownerSelectedLogin.challengeToken, "only the owner-selected password can start login after operator recovery");
   });
   const policyService = new PolicyService(db);
-  const historicalPolicyContent = await readFile(new URL(`../../../../${INITIAL_POLICY_FILE_PATH}`, import.meta.url), "utf8");
-  await assert.rejects(policyService.activateInitialPolicy(historicalPolicyContent), { status: 409 },
-    "the preserved hash-pinned single policy can no longer be activated");
   const approvedPolicyContent = serializePolicyBundle(await Promise.all(POLICY_DOCUMENTS.map(async ({ slug }) => ({
     slug,
     content: await readFile(new URL(`../../../../docs/policies/${slug}.md`, import.meta.url), "utf8"),
@@ -4061,11 +4058,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
   await pool.query("insert into active_policy(id,policy_version_id,activated_by) values(1,$1,1)", [policyId]);
   assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 1);
   assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), 0,
-    "test setup does not record the retired source as active policy provenance");
-  assert.equal(INITIAL_POLICY_SOURCE_PATH, "docs/business-policy.md", "the approved commit retains its original source path");
-  assert.equal(INITIAL_POLICY_SOURCE_COMMIT, "bb51f71413b67dd90f2331c98768c223bd05dd77");
-  assert.equal(INITIAL_POLICY_CONTENT_SHA256, "8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b");
-  await assert.rejects(policyService.activateInitialPolicy(`${historicalPolicyContent}Changed`), { status: 409 });
+    "test setup does not invent initial-publication audit records");
   const { rows: categoryRows } = await pool.query<{ id: string }>(
     "insert into product_categories (slug, name) values ('test-category', 'Test category') returning id",
   );
@@ -5395,13 +5388,9 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
 
       const secondPolicy = await db.transaction((tx) => policyService.publishVersionInTransaction(tx, policyBundleContent("Revised policy version 2"), adminId));
       assert.equal(secondPolicy.version, 2);
-      const auditCountBeforeSeedReplay = Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count);
-      await assert.rejects(policyService.activateInitialPolicy(historicalPolicyContent), { status: 409 });
       assert.equal((await policyService.current()).versionId, secondPolicy.versionId,
-        "the retired single-policy activator cannot re-point a later active policy");
+        "a later official version remains active");
       assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where version_number = 1")).rows[0]!.count), 1);
-      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.initial_%'")).rows[0]!.count), auditCountBeforeSeedReplay,
-        "retired activation writes no provenance or activation audit events");
       const storedSnapshot = (await pool.query<{ accepted_policy_version_id: string; accepted_policy_content: string; policy_accepted_at: Date }>(
         "select accepted_policy_version_id,accepted_policy_content,policy_accepted_at from orders where checkout_attempt_id=$1",
         [checkoutId],
@@ -5473,7 +5462,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         return published;
       });
       try {
-        await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
+        await waitForLockWaiters(pool, 1, "from active_policy a");
         assert.equal((await policyService.current()).versionId, current.versionId,
           "the publisher cannot change the pointer while an accepting checkout holds FOR SHARE");
       } finally {
@@ -7782,7 +7771,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         });
         await waitForPostgresWaitEvent(pool, "PgSleep", "%insert into orders%");
         const publisherWaiting = database.transaction((tx) => policyService.publishVersionInTransaction(tx, policyBundleContent("Checkout commits first"), adminId));
-        await waitForLockWaiters(pool, 1, "from active_policy where id = 1 for update");
+        await waitForLockWaiters(pool, 1, "from active_policy a");
         const checkoutFirst = await checkoutFirstPromise;
         const publishedAfterCheckout = await publisherWaiting;
         if (checkoutFirst.replay) assert.fail("checkout-first publication race must create a new order");

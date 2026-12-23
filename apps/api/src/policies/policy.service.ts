@@ -44,11 +44,6 @@ type AcceptedPolicyRow = PolicyRow & { acceptedAt: string };
 type SqlExecutor = Pick<Database, "execute">;
 export type PolicyTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
-export const INITIAL_POLICY_FILE_PATH = "docs/features/business-policy.md";
-// Audit provenance identifies the file at the pinned approval commit.
-export const INITIAL_POLICY_SOURCE_PATH = "docs/business-policy.md";
-export const INITIAL_POLICY_SOURCE_COMMIT = "bb51f71413b67dd90f2331c98768c223bd05dd77";
-export const INITIAL_POLICY_CONTENT_SHA256 = "8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b";
 const POLICY_WRITER_ADVISORY_LOCK = 397397;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_POLICY_CONTENT_LENGTH = 100_000;
@@ -115,11 +110,13 @@ export class PolicyService {
       if (!draft) throw new ConflictException({ code: "POLICY_DRAFT_NOT_FOUND" });
       if (draft.revision !== expectedRevision)
         throw new ConflictException({ code: "POLICY_DRAFT_STALE", currentRevision: draft.revision });
-      const [active] = await this.query<{ policy_version_id: string; content_sha256: string }>(tx,
-        `select a.policy_version_id, p.content_sha256 from active_policy a
+      const [active] = await this.query<{ policy_version_id: string; content_sha256: string; content: string }>(tx,
+        `select a.policy_version_id, p.content_sha256, p.content from active_policy a
          join policy_versions p on p.id=a.policy_version_id where a.id=1 for update of a`);
       let published: PublishedPolicy;
       if (active) {
+        if (!validatePolicyBundle(active.content))
+          throw new ConflictException({ code: "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED" });
         if (expectedActiveVersionId === null || active.policy_version_id !== expectedActiveVersionId.toLowerCase())
           throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: active.policy_version_id });
         if (active.content_sha256 === sha256(draft.content))
@@ -130,7 +127,7 @@ export class PolicyService {
           throw new ConflictException({ code: "POLICY_ACTIVE_VERSION_STALE", currentVersionId: null });
         const existingVersions = await this.query<{ id: string }>(tx, "select id from policy_versions limit 1");
         if (existingVersions.length > 0)
-          throw new ConflictException({ code: "INITIAL_POLICY_VERSION_INCONSISTENT" });
+          throw new ConflictException({ code: "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED" });
         const contentSha256 = sha256(draft.content);
         const [initial] = await this.query<PublishedPolicy>(tx,
           `insert into policy_versions(version_number, content, content_sha256, published_by)
@@ -161,10 +158,20 @@ export class PolicyService {
   async history(beforeVersion?: number): Promise<PublishedPolicy[]> {
     if (beforeVersion !== undefined && (!Number.isSafeInteger(beforeVersion) || beforeVersion < 1))
       throw new UnprocessableEntityException({ code: "POLICY_HISTORY_CURSOR_INVALID" });
-    return this.query<PublishedPolicy>(this.databaseOrThrow(),
-      `select id as "versionId", version_number as "version", published_at as "publishedAt", content
-       from policy_versions where ($1::bigint is null or version_number < $1)
-       order by version_number desc limit 50`, [beforeVersion ?? null]);
+    const database = this.databaseOrThrow();
+    const official: PublishedPolicy[] = [];
+    let cursor = beforeVersion ?? null;
+    while (official.length < 50) {
+      const versions = await this.query<PublishedPolicy>(database,
+        `select id as "versionId", version_number as "version", published_at as "publishedAt", content
+         from policy_versions where ($1::bigint is null or version_number < $1)
+         order by version_number desc limit 100`, [cursor]);
+      if (versions.length === 0) break;
+      official.push(...versions.filter((version) => validatePolicyBundle(version.content)));
+      if (versions.length < 100) break;
+      cursor = versions[versions.length - 1]!.version;
+    }
+    return official.slice(0, 50);
   }
 
   async version(versionId: string): Promise<PublishedPolicy> {
@@ -172,7 +179,7 @@ export class PolicyService {
     const [version] = await this.query<PublishedPolicy>(this.databaseOrThrow(),
       `select id as "versionId", version_number as "version", published_at as "publishedAt", content
        from policy_versions where id=$1`, [versionId.toLowerCase()]);
-    if (!version) throw new NotFoundException({ code: "POLICY_VERSION_NOT_FOUND" });
+    if (!version || !validatePolicyBundle(version.content)) throw new NotFoundException({ code: "POLICY_VERSION_NOT_FOUND" });
     return version;
   }
 
@@ -208,6 +215,7 @@ export class PolicyService {
     `);
     const row = rows.rows[0] as unknown as PolicyRow | undefined;
     if (!row) throw new NotFoundException({ code: "ACTIVE_POLICY_NOT_FOUND" });
+    if (!validatePolicyBundle(row.content)) throw new ServiceUnavailableException({ code: "OFFICIAL_POLICY_NOT_PUBLISHED" });
     return row;
   }
 
@@ -218,7 +226,10 @@ export class PolicyService {
        from active_policy a
        join policy_versions p on p.id=a.policy_version_id
        where a.id=1`);
-    return rows[0] ?? null;
+    const current = rows[0] ?? null;
+    if (current && !validatePolicyBundle(current.content))
+      throw new ConflictException({ code: "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED" });
+    return current;
   }
 
   /**
@@ -257,6 +268,7 @@ export class PolicyService {
     );
     const active = policyRows[0];
     if (!active) throw new ServiceUnavailableException({ code: "ACTIVE_POLICY_UNAVAILABLE" });
+    if (!validatePolicyBundle(active.content)) throw new ServiceUnavailableException({ code: "OFFICIAL_POLICY_NOT_PUBLISHED" });
 
     if (active.versionId !== input.acceptedPolicyVersionId.toLowerCase()) {
       throw new ConflictException({
@@ -268,21 +280,6 @@ export class PolicyService {
     const acceptedAt = new Date(active.acceptedAt);
     if (!Number.isFinite(acceptedAt.getTime())) throw new InternalServerErrorException();
     return { versionId: active.versionId, content: active.content, acceptedAt };
-  }
-
-  /**
-   * Activate the one approved initial copy from the controlled setup command.
-   * Input bytes must be UTF-8 text with CRLF normalized to LF; no trimming is
-   * performed. The pinned source revision/hash prevents a deployment from
-   * silently publishing an edited policy.
-   */
-  async activateInitialPolicy(content: string): Promise<never> {
-    const canonicalContent = normalizePolicyLineEndings(content);
-    const contentSha256 = sha256(canonicalContent);
-    if (contentSha256 !== INITIAL_POLICY_CONTENT_SHA256) {
-      throw new ConflictException({ code: "INITIAL_POLICY_SOURCE_MISMATCH" });
-    }
-    throw new ConflictException({ code: "INITIAL_POLICY_ACTIVATION_RETIRED" });
   }
 
   /**
@@ -307,11 +304,14 @@ export class PolicyService {
     }
 
     await this.lockPolicyWriter(tx);
-    const [active] = await this.query<{ policy_version_id: string }>(
+    const [active] = await this.query<{ policy_version_id: string; content: string }>(
       tx,
-      "select policy_version_id from active_policy where id = 1 for update",
+      `select a.policy_version_id, p.content from active_policy a
+       join policy_versions p on p.id=a.policy_version_id where a.id=1 for update of a`,
     );
-    if (!active) throw new ConflictException({ code: "INITIAL_POLICY_NOT_ACTIVATED" });
+    if (!active) throw new ConflictException({ code: "ACTIVE_POLICY_NOT_FOUND" });
+    if (!validatePolicyBundle(active.content))
+      throw new ConflictException({ code: "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED" });
     const [current] = await this.query<{ version_number: number }>(
       tx,
       "select version_number from policy_versions where id = $1",
@@ -374,11 +374,6 @@ export class PolicyService {
   private async query<T>(tx: SqlExecutor, text: string, values: unknown[] = []): Promise<T[]> {
     return (await tx.execute(bindSql(text, values))).rows as T[];
   }
-}
-
-function normalizePolicyLineEndings(content: string): string {
-  if (typeof content !== "string") throw new ConflictException({ code: "INITIAL_POLICY_SOURCE_INVALID" });
-  return content.replace(/\r\n/g, "\n");
 }
 
 function sha256(content: string): string {

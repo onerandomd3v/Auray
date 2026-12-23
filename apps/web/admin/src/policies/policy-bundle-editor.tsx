@@ -11,10 +11,7 @@ export function PolicyBundleEditor({ content, onChange, disabled }: { content: s
   const bundle = parsePolicyBundleDraft(content);
   if (!bundle) {
     return <div className="flex flex-col gap-4">
-      <Alert title="This draft uses the retired single-policy format">
-        Published legacy versions remain in history, and this draft is preserved until you choose to replace it. New publication requires all five documents.
-      </Alert>
-      {content ? <details className="border border-border p-3"><summary className="cursor-pointer text-small">View preserved legacy draft text</summary><pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words text-caption">{content}</pre></details> : null}
+      {content.trim() ? <Alert title="This draft cannot be edited in the current format">Start a new five-document draft to continue. The saved draft text is not displayed.</Alert> : null}
       <Button type="button" variant="secondary" disabled={disabled} onClick={() => onChange(serializePolicyBundleDraft(createEmptyPolicyBundle()))}>
         Start a five-document draft
       </Button>

@@ -421,7 +421,7 @@ export function PolicyManagementPage({ adapter: providedAdapter, Shell = AdminSh
         <section className="min-w-0 border-t border-border pt-6 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0" aria-labelledby="policy-preview-heading">
           <div className="mb-4 border-b border-border pb-3">
             <h2 id="policy-preview-heading" className="m-0 font-display text-title font-normal">Saved draft preview</h2>
-            <p className="mb-0 mt-1 text-caption text-text-muted">This safe preview reflects the complete saved bundle or a preserved legacy version. Raw HTML is displayed as text.</p>
+            <p className="mb-0 mt-1 text-caption text-text-muted">This safe preview reflects the complete saved bundle. Raw HTML is displayed as text.</p>
           </div>
           {dirty && <p className="mb-4 text-caption text-warning" role="status">The editor has unsaved changes. Save them to update this preview.</p>}
           {draftNeedsReload && <p className="mb-4 text-caption text-warning" role="status">Preview is paused until the post-publication draft revision is refreshed.</p>}

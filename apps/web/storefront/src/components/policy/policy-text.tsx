@@ -12,16 +12,19 @@ export function PolicyText({
   headingOffset = 1,
   size = "compact",
   className,
+  skipDocumentTitle = false,
 }: {
   content: string;
   headingOffset?: number;
   /** "compact" inside checkout; "page" for a standalone policy document. */
   size?: "compact" | "page";
   className?: string;
+  skipDocumentTitle?: boolean;
 }) {
   const blocks: ReactNode[] = [];
   const ids = new Map<string, number>();
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  let skippedTitle = false;
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -31,6 +34,11 @@ export function PolicyText({
     }
     const heading = HEADING.exec(line);
     if (heading) {
+      if (skipDocumentTitle && !skippedTitle && heading[1].length === 1) {
+        skippedTitle = true;
+        i++;
+        continue;
+      }
       const level = Math.min(heading[1].length + headingOffset, 6);
       const Tag = `h${level}` as "h2";
       const id = headingId(heading[2], ids);

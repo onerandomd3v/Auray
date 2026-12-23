@@ -36,7 +36,10 @@ export function policyApiErrorMessage(error: unknown, action: "load" | "save" | 
   if (code === "POLICY_DRAFT_UNCHANGED") {
     return "This draft matches the active version. Save a policy change before publishing.";
   }
-  if (code === "INITIAL_POLICY_NOT_ACTIVATED" || code === "ACTIVE_POLICY_NOT_FOUND") {
+  if (code === "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED") {
+    return "This database contains a provisional policy record. Follow the documented policy database cleanup procedure before publishing the first official collection.";
+  }
+  if (code === "ACTIVE_POLICY_NOT_FOUND") {
     return "No policy version is active yet. Save your complete policy draft, review its preview, and publish the initial version from this page.";
   }
   if (code === "POLICY_DRAFT_NOT_FOUND" && action === "preview") {

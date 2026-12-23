@@ -34,7 +34,7 @@ test("text field without error is not marked invalid", () => {
 });
 
 test("policy checkbox starts unchecked", () => {
-  const html = renderToStaticMarkup(<Checkbox id="policy" name="policyAccepted" label="I accept the Business Policies" />);
+  const html = renderToStaticMarkup(<Checkbox id="policy" name="policyAccepted" label="I accept the Legal and Policies collection" />);
   assert.match(html, /type="checkbox"/);
   assert.doesNotMatch(html, /checked=""/);
 });

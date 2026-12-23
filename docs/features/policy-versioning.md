@@ -6,7 +6,7 @@ The database is the only runtime source of policy wording. `policy_drafts` store
 
 New versions contain a JSON envelope in the existing `content` field with format `auray-policy-bundle/v1` and exactly five unique documents in canonical order: `terms-and-conditions`, `returns-and-refund`, `shipping-and-delivery`, `privacy`, and `cookies`. Each document keeps its exact Markdown text in its `content` value. The API validates the format, uniqueness and completeness before publication. The public API and checkout contract continue to carry the exact versioned `content` string.
 
-Historical versions whose `content` is a legacy single Markdown document remain readable in Admin history and continue to support existing order snapshots and checkout acceptance. They are not rewritten or reinterpreted as one of the new five documents. The storefront's five individual pages show a clear unpublished/legacy state until an owner publishes a complete bundle. The former `policy:activate-initial` command and `PolicyService.activateInitialPolicy` operation fail closed. The hash-pinned [`business-policy.md`](business-policy.md) remains unchanged as a historical source only.
+Only a valid five-document bundle is an official policy version. A provisional single-document record is never rendered, returned as the current policy, accepted by checkout or eligible as the active version for publishing. Checkout returns an unavailable-policy error until the first official bundle is published. If provisional rows exist in a pre-launch database, complete the guarded cleanup below before publishing version 1.
 
 ## Owner publication procedure
 
@@ -20,12 +20,60 @@ For an empty database:
 4. Review the complete publication preview and explicitly confirm. The API creates version 1, switches the active pointer and records publication and activation audit events in one owner-authorized transaction. Checkout remains unavailable before this succeeds.
 5. Read the public policy endpoint and five storefront routes. Confirm every document matches its source and the reported version is 1.
 
-For a database with a currently active legacy or bundle version:
+For a database that contains provisional policy records, publication is blocked until the data is proven safe to remove. Do not use Admin history as evidence that a single-document record is official. Do not remove any policy version referenced by an order or checkout attempt. After completing the preconditions below, use the explicit operator transaction to clear only unreferenced provisional policy rows. The next authenticated owner publication then creates official version 1.
 
-1. Do not run or restore the retired initial-activation command. It has no package-script entry and the service operation rejects the old source even when its pinned hash matches.
-2. Confirm the current version and inspect history in Admin. Existing versions, source hashes, provenance events and order acceptance snapshots remain unchanged.
-3. Save and review the full five-document bundle through Admin → Policies, then explicitly publish it against the version shown by the workspace. The new bundle becomes the next version. Existing orders retain the exact version and content they accepted.
-4. Verify all five public routes and the public API return the new version. Begin a checkout using the previous version ID and confirm the API returns `409 POLICY_VERSION_STALE`. Reload the current policy and obtain fresh affirmative checkout acceptance.
+### Guarded provisional-record cleanup
+
+This procedure is for a pre-launch database that is confirmed to contain no customer purchases governed by a provisional policy. It is an operator-run data change and is never part of deployment, migrations, API startup or CI. Do not run it against production without the business owner's explicit authorization, a verified backup and a reviewed maintenance window. If any precondition is false or uncertain, stop and preserve the database for owner review.
+
+1. Confirm the database identity and environment using the provider console and application/migration configuration. Take a database backup and verify that it can be restored to an isolated database.
+2. Run read-only inspection queries. The version count is expected to include only provisional rows before official publication.
+
+```sql
+select p.id, p.version_number, p.published_at,
+       (a.policy_version_id = p.id) as is_active,
+       (select count(*) from orders o where o.accepted_policy_version_id = p.id) as order_references,
+       (select count(*) from checkout_attempts c where c.policy_version_id = p.id) as checkout_references
+from policy_versions p
+left join active_policy a on a.policy_version_id = p.id
+order by p.version_number;
+
+select count(*) as order_count from orders;
+select count(*) as checkout_count from checkout_attempts;
+select count(*) as policy_draft_count from policy_drafts;
+```
+
+3. If any order references a provisional version, any checkout attempt references it, any order exists whose association cannot be ruled out, or the returned rows do not match the expected provisional records, stop. Do not delete, rewrite, detach or reassign records. Escalate for owner review and a separately approved data-preservation plan.
+4. When all checks are clear, run the following single transaction as the database owner. It locks the relevant tables, repeats the order and checkout reference checks under lock, removes the singleton active pointer, temporarily disables only the append-only policy-version trigger, deletes the unreferenced provisional versions, clears the provisional draft and restores the trigger. Existing audit events are retained unchanged. Any failed check aborts the transaction.
+
+```sql
+begin;
+lock table active_policy, policy_versions, policy_drafts, orders, checkout_attempts in share row exclusive mode;
+
+do $$
+begin
+  if exists (
+    select 1 from policy_versions p
+    where exists (select 1 from orders o where o.accepted_policy_version_id = p.id)
+       or exists (select 1 from checkout_attempts c where c.policy_version_id = p.id)
+  ) then
+    raise exception 'provisional policy cleanup stopped: a version is referenced by an order or checkout attempt';
+  end if;
+  if exists (select 1 from policy_versions where content like '{"format":"auray-policy-bundle/v1"%') then
+    raise exception 'provisional policy cleanup stopped: an official bundle already exists';
+  end if;
+end $$;
+
+delete from active_policy where id = 1;
+alter table policy_versions disable trigger policy_versions_append_only;
+delete from policy_versions;
+alter table policy_versions enable trigger policy_versions_append_only;
+delete from policy_drafts where id = 1;
+commit;
+```
+
+5. Verify `policy_versions`, `active_policy` and `policy_drafts` are empty and the append-only trigger is enabled. Keep the backup and the unchanged audit events according to the organization's retention policy.
+6. Bootstrap and authenticate the owner if needed. Enter all five exact approved Markdown sources, save and inspect the full draft preview, then explicitly publish from Admin. Verify official version 1, the public API and five routes. Checkout must remain unavailable until that publication commits.
 
 These steps are for an authorized owner or operator. Never publish or activate policies from a migration or deployment job. Do not run production migrations or publish a production policy as part of code implementation or CI.
 
@@ -46,7 +94,3 @@ The validation service locks only `active_policy(id = 1)` with `FOR SHARE`, then
 Authenticated owner routes provide draft editing, complete-bundle preview, publication and immutable history. The Admin UI edits one document at a time while saving the exact complete bundle to the existing draft row. An authorized publish verifies the saved draft revision, owner session and expected active version inside a transaction, creates the next immutable version, switches the active pointer and writes publication and activation audit events atomically. Drafts and history remain private. Public reads join only through the active pointer, so draft text is never returned.
 
 The Admin BFF retains its fixed allowlist under `/v1/admin/policies`. Owner reads require the BFF transport key and a live session. Mutations additionally require the exact Admin Origin and browser CSRF header. A stale draft revision, stale active version or unchanged content returns 409 and cannot create a duplicate version. Published history remains immutable at the database level.
-
-## Historical initial-source provenance
-
-The former initial source remains at `docs/features/business-policy.md` exactly as recorded in history. Its source commit is `bb51f71413b67dd90f2331c98768c223bd05dd77`, its original audit source path is `docs/business-policy.md`, and its pinned UTF-8 SHA-256 is `8a49586dfced74433b143b398240b7cebde6bb8bb0bbeb158cee27d9e2e7966b`. The API regression test reads that preserved file, verifies the pinned digest through the retired activation guard, and confirms activation fails. Existing database audit records retain their original source path, commit and content hash. Do not update the file, constants, or historical events to the new bundle.

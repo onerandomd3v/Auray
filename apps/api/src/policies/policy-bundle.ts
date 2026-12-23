@@ -17,7 +17,7 @@ export function serializePolicyBundle(documents: readonly PolicyDocument[]): str
   return JSON.stringify({ format: "auray-policy-bundle/v1", documents });
 }
 
-/** Returns null for legacy single-document content or malformed/incomplete draft content. */
+/** Returns null for malformed or incomplete bundle content. */
 export function parsePolicyBundle(content: string): PolicyBundle | null {
   let value: unknown;
   try { value = JSON.parse(content); } catch { return null; }

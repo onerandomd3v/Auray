@@ -5,7 +5,16 @@ const sampleActivePolicy: PublishedPolicy = Object.freeze({
   versionId: "71000000-0000-4000-8000-000000000001",
   version: 1,
   publishedAt: "2026-01-15T10:00:00.000Z",
-  content: "# Sample business policy\n\nThis is temporary development copy. It is not the approved customer policy.\n\n- Review the approved policy before publication.\n- Published versions are read-only.",
+  content: JSON.stringify({
+    format: "auray-policy-bundle/v1",
+    documents: [
+      { slug: "terms-and-conditions", content: "# Terms and Conditions\n\nSample terms copy." },
+      { slug: "returns-and-refund", content: "# Returns and Refund Policy\n\nSample returns copy." },
+      { slug: "shipping-and-delivery", content: "# Shipping and Delivery Policy\n\nSample delivery copy." },
+      { slug: "privacy", content: "# Privacy Policy\n\nSample privacy copy." },
+      { slug: "cookies", content: "# Cookie Policy\n\nSample cookie copy." },
+    ],
+  }),
 });
 
 function copyPublished(policy: PublishedPolicy): PublishedPolicy {

@@ -7,12 +7,6 @@ import { Alert } from "../ui/alert";
 import { ButtonLink } from "../ui/button";
 import { PolicyText } from "./policy-text";
 
-const confirmedContact = {
-  supportEmail: "aurayfahion@gmail.com",
-  supportPhone: "07013448376",
-  businessAddress: "Shop 2001, Aguda Complex, Surulere, Lagos State, Nigeria",
-} as const;
-
 /** Renders one document from the same active immutable bundle used by all five pages and checkout. */
 export function PublishedPolicyDocument({ load, slug, store }: { load: PolicyLoad; slug: string; store: StoreInfo | null }) {
   const metadata = POLICY_DOCUMENTS.find((entry) => entry.slug === slug);
@@ -35,7 +29,7 @@ export function PublishedPolicyDocument({ load, slug, store }: { load: PolicyLoa
     {!document && load.status === "published" && <Alert title="This document is not in the active policy bundle">An owner must publish the complete five-document collection before this page can display policy text.</Alert>}
     {document && <>
       <article aria-label={`${metadata.title}, version ${version ?? ""}`} className="policy-print-content mt-8 border-t border-border pt-8">
-        <PolicyText content={document.content} headingOffset={1} size="page" />
+        <PolicyText content={document.content} headingOffset={1} size="page" skipDocumentTitle />
       </article>
       <section className="mt-14 border-t border-border pt-7" aria-labelledby="policy-contact-heading">
         <h2 id="policy-contact-heading" className="font-display text-title font-normal text-text">Questions about this policy?</h2>
@@ -50,12 +44,13 @@ export function PublishedPolicyDocument({ load, slug, store }: { load: PolicyLoa
 }
 
 export function PolicyContact({ store }: { store: StoreInfo | null }) {
-  const email = store?.supportEmail ?? confirmedContact.supportEmail;
-  const phone = store?.supportPhone ?? confirmedContact.supportPhone;
-  const address = store?.businessAddress ?? confirmedContact.businessAddress;
+  const email = store?.supportEmail?.trim();
+  const phone = store?.supportPhone?.trim();
+  const address = store?.businessAddress?.trim();
+  if (!email && !phone && !address) return <p className="text-small text-text-muted">Contact information is unavailable. <Link className="link-static text-text" href="/support">Visit the support page</Link>.</p>;
   return <address className="flex flex-col gap-2 not-italic text-small text-text-muted">
-    <a href={`mailto:${email}`} className="link-static w-fit text-text">{email}</a>
-    <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="link-static w-fit text-text">{phone}</a>
-    <span>{address}</span>
+    {email ? <a href={`mailto:${email}`} className="link-static w-fit text-text">{email}</a> : null}
+    {phone ? <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="link-static w-fit text-text">{phone}</a> : null}
+    {address ? <span>{address}</span> : null}
   </address>;
 }

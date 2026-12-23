@@ -20,7 +20,7 @@ export function PolicyDocument({ load }: { load: PolicyLoad }) {
       Please try again in a moment or contact Auray for assistance.
     </Alert>}
     {load.status === "published" && !bundle && <Alert title="The complete policy collection is not published yet">
-      The active version predates the five-document collection. The older published version remains in force for checkout until an owner publishes the complete collection.
+      Checkout remains unavailable until an owner publishes the complete five-document collection.
     </Alert>}
     <section aria-label="Policy documents" className="mt-12 border-t border-border pt-8">
       {bundle && <p className="mb-6 text-caption text-text-muted">Active version {version}{published ? <> · Published <time dateTime={publishedAt}>{published}</time></> : null}</p>}

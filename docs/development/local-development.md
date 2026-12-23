@@ -35,7 +35,7 @@ For a new development database, verify `DATABASE_URL` targets `auray_dev` and th
 pnpm --filter @auray/api db:migrate
 ```
 
-After migrations, bootstrap the owner, sign into Admin, and publish the complete approved five-document bundle through Policies. The former hash-pinned single-document activation command has been retired and cannot activate the historical business-policy file. Checkout remains unavailable until an owner publishes the initial bundle. See the [policy publication procedure](../features/policy-versioning.md#owner-publication-procedure) for empty and already-active databases.
+After migrations, bootstrap the owner, sign into Admin, and publish the complete approved five-document bundle through Policies. Checkout remains unavailable until an owner publishes the initial bundle. If the database contains provisional single-document policy rows, follow the guarded operator procedure in [policy versioning](../features/policy-versioning.md#guarded-provisional-record-cleanup) before publication.
 
 Generate migrations from the schema and review the SQL before applying a change:
 
