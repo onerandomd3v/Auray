@@ -32,7 +32,7 @@ test("action detail GET is read-only and only explicit approval submits a decisi
     assert.deepEqual(requests.map((request) => request.method), ["GET"]);
     testing.fireEvent.change(view.getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
     testing.fireEvent.change(view.getByLabelText("Authenticator code"), { target: { value: "123456" } });
-    testing.fireEvent.click(view.getByRole("button", { name: "Approve exact action" }));
+    testing.fireEvent.click(view.getByRole("button", { name: "Approve exact request" }));
     await testing.waitFor(() => assert.ok(requests.some((request) => request.method === "POST" && request.path.endsWith("/decision"))));
     assert.equal(JSON.parse(requests.find((request) => request.method === "POST")?.body ?? "{}").decision, "approved");
   } finally {
@@ -71,7 +71,7 @@ test("expired decision response remains authoritative when refresh fails", async
     await view.findByRole("heading", { name: "create product draft" });
     testing.fireEvent.change(view.getByLabelText("Confirm owner password"), { target: { value: "owner-password" } });
     testing.fireEvent.change(view.getByLabelText("Authenticator code"), { target: { value: "123456" } });
-    testing.fireEvent.click(view.getByRole("button", { name: "Approve exact action" }));
+    testing.fireEvent.click(view.getByRole("button", { name: "Approve exact request" }));
     await view.findByText("The action expired before the decision was recorded.");
     assert.ok(view.getByText("expired"));
     assert.equal(view.queryByText(/Action approved/), null);
