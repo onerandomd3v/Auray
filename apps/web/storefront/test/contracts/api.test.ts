@@ -247,7 +247,7 @@ test("live client reads all categories and maps owner-managed public store infor
   assert.deepEqual((await live.listCategories()).data.map((category) => category.slug), ["women", "men"]);
   assert.equal(calls.filter((call) => call.url.includes("/catalog/categories")).length, 2);
   const info = await live.getStoreInfo();
-  assert.deepEqual(info, { storeName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348000000000", whatsapp: "https://wa.me/2348000000000", supportHours: null });
+  assert.deepEqual(info, { storeName: "Auray", supportEmail: "help@example.test", supportPhone: "+2348000000000", whatsapp: "https://wa.me/2348000000000", supportHours: null, businessAddress: "Lagos" });
   assert.ok(calls.some((call) => call.url === "http://localhost:4000/v1/store-info"));
 });
 
@@ -280,7 +280,7 @@ test("retry-after parsing and navigation", () => {
     { slug: "dresses", name: "Dresses", description: null, parentSlug: "women" },
   ]);
   assert.deepEqual(links.map((l) => l.href), ["/shop", "/shop/women"]);
-  assert.deepEqual(helpLinks.map((l) => l.href), ["/policies", "/support"]);
+  assert.deepEqual(helpLinks.map((l) => l.href), ["/policies", "/policies/terms-and-conditions", "/policies/returns-and-refund", "/policies/shipping-and-delivery", "/policies/privacy", "/policies/cookies", "/support"]);
 });
 
 test("all runtime environments require the NestJS API and ignore obsolete mock flags", async () => {
