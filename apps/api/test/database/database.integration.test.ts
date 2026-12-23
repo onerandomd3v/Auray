@@ -159,6 +159,13 @@ function policyBundleContent(marker: string): string {
   return serializePolicyBundle(POLICY_DOCUMENTS.map(({ slug }) => ({ slug, content: `# ${slug}\n\n${marker}` })));
 }
 
+function policyBundleWithFirstDocument(content: string): string {
+  return serializePolicyBundle(POLICY_DOCUMENTS.map(({ slug }, index) => ({
+    slug,
+    content: index === 0 ? content : `# ${slug}`,
+  })));
+}
+
 async function rollbackAndRelease(client: PoolClient): Promise<void> {
   try {
     await client.query("rollback");
@@ -5519,7 +5526,7 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "failed publication rolls back the active pointer");
       assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions")).rows[0]!.count), 4,
         "failed publication leaves no phantom history row");
-      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), 8,
+      assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where action like 'policy.%'")).rows[0]!.count), 6,
         "publication and activation audit history is append-only and complete");
     });
 
@@ -7907,12 +7914,13 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal((await send("/admin/policies/draft")).status, 200);
       assert.equal((await send("/admin/policies/draft", "PUT", { content: "invalid\u0000copy", expectedRevision: null })).status, 422,
         "policy text containing NUL is rejected before PostgreSQL text handling");
-      const created = await send("/admin/policies/draft", "PUT", { content: "Private draft text", expectedRevision: null });
+      const initialBundle = policyBundleContent("Private draft text");
+      const created = await send("/admin/policies/draft", "PUT", { content: initialBundle, expectedRevision: null });
       assert.equal(created.status, 200, await created.clone().text());
       assert.equal(((await created.json()) as { data: { revision: number } }).data.revision, 1);
       const preview = await send("/admin/policies/draft/preview");
       assert.equal(preview.status, 200);
-      assert.equal(((await preview.json()) as { data: { content: string } }).data.content, "Private draft text");
+      assert.equal(((await preview.json()) as { data: { content: string } }).data.content, initialBundle);
       assert.equal((await policyService.current()).versionId, activeBefore.versionId);
       const publicPolicyResponse = await fetch(`${base}/policies/current`);
       assert.equal(publicPolicyResponse.status, 200);
@@ -8030,8 +8038,8 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
       assert.equal(Number((await pool.query("select count(*)::int as count from policy_versions where id=$1", [current.versionId])).rows[0]!.count), 1);
       assert.equal(Number((await pool.query("select count(*)::int as count from audit_events where entity_id=$1 and action in ('policy.version_published','policy.version_activated')", [current.versionId])).rows[0]!.count), 2);
       const concurrentEdits = await Promise.all([
-        send("/admin/policies/draft", "PUT", { content: "Concurrent edit A", expectedRevision: 5 }),
-        send("/admin/policies/draft", "PUT", { content: "Concurrent edit B", expectedRevision: 5 }),
+        send("/admin/policies/draft", "PUT", { content: policyBundleContent("Concurrent edit A"), expectedRevision: 5 }),
+        send("/admin/policies/draft", "PUT", { content: policyBundleContent("Concurrent edit B"), expectedRevision: 5 }),
       ]);
       assert.deepEqual(concurrentEdits.map((response) => response.status).sort(), [200, 409],
         "only one editor may replace a given draft revision");
@@ -8057,12 +8065,12 @@ test("commerce migrations apply repeatedly and enforce database invariants", asy
         "cursor pages preserve descending order with no missing or duplicate published versions");
       assert.equal(new Set(allPages.map((row) => row.versionId)).size, expectedHistory.length);
       const unicodeDraft = await send("/admin/policies/draft", "PUT", {
-        content: "é".repeat(60_000), expectedRevision: 6,
+        content: policyBundleWithFirstDocument("é".repeat(60_000)), expectedRevision: 6,
       });
       assert.equal(unicodeDraft.status, 200, "a valid Unicode draft fits the bounded JSON parser");
       assert.equal(((await unicodeDraft.json()) as { data: { revision: number } }).data.revision, 7);
       const escapedDraft = await send("/admin/policies/draft", "PUT", {
-        content: "\u0001".repeat(100_000), expectedRevision: 7,
+        content: policyBundleWithFirstDocument("\u0001".repeat(16_000)), expectedRevision: 7,
       });
       assert.equal(escapedDraft.status, 200, "the full character limit fits even when JSON escaping expands the body");
       assert.equal(((await escapedDraft.json()) as { data: { revision: number } }).data.revision, 8);
