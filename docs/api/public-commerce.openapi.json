@@ -1910,7 +1910,7 @@
             "versionId": "350e8400-e29b-41d4-a716-446655440004",
             "version": 3,
             "publishedAt": "2026-11-01T12:00:00Z",
-            "content": "Synthetic policy fixture. See current published policy in production."
+            "content": "{\"format\":\"auray-policy-bundle/v1\",\"documents\":[{\"slug\":\"terms-and-conditions\",\"content\":\"# Terms and Conditions\"},{\"slug\":\"returns-and-refund\",\"content\":\"# Returns and Refund Policy\"},{\"slug\":\"shipping-and-delivery\",\"content\":\"# Shipping and Delivery Policy\"},{\"slug\":\"privacy\",\"content\":\"# Privacy Policy\"},{\"slug\":\"cookies\",\"content\":\"# Cookie Policy\"}]}"
           }
         }
       },
