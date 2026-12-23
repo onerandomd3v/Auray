@@ -20,17 +20,17 @@ For an empty database:
 4. Review the complete publication preview and explicitly confirm. The API creates version 1, switches the active pointer and records publication and activation audit events in one owner-authorized transaction. Checkout remains unavailable before this succeeds.
 5. Read the public policy endpoint and five storefront routes. Confirm every document matches its source and the reported version is 1.
 
-For a database that contains provisional policy records, publication is blocked until the data is proven safe to remove. Do not use Admin history as evidence that a single-document record is official. Do not remove any policy version referenced by an order or checkout attempt. After completing the preconditions below, use the explicit operator transaction to clear only unreferenced provisional policy rows. The next authenticated owner publication then creates official version 1.
+For a database that contains provisional policy records, publication is blocked until the data is proven safe to remove. Do not use Admin history as evidence that a single-document record is official. Do not remove any policy version referenced by an order or checkout attempt. After completing the preconditions below, use the explicit operator transaction to clear only reviewed, unreferenced provisional policy versions. The transaction requires an exact version-ID and content-hash allowlist, rejects bundle-shaped rows, and leaves the draft untouched. The next authenticated owner publication then creates official version 1 after the owner replaces the draft with a valid complete bundle.
 
 ### Guarded provisional-record cleanup
 
 This procedure is for a pre-launch database that is confirmed to contain no customer purchases governed by a provisional policy. It is an operator-run data change and is never part of deployment, migrations, API startup or CI. Do not run it against production without the business owner's explicit authorization, a verified backup and a reviewed maintenance window. If any precondition is false or uncertain, stop and preserve the database for owner review.
 
 1. Confirm the database identity and environment using the provider console and application/migration configuration. Take a database backup and verify that it can be restored to an isolated database.
-2. Run read-only inspection queries. The version count is expected to include only provisional rows before official publication.
+2. Run read-only inspection queries. Inspect the complete content of every returned row. Record the exact version IDs and stored SHA-256 values that the owner confirms are provisional single-document Markdown. Any five-document bundle, unfamiliar content, mismatch, or uncertainty means stop and preserve the database.
 
 ```sql
-select p.id, p.version_number, p.published_at,
+select p.id, p.version_number, p.published_at, p.content_sha256, p.content,
        (a.policy_version_id = p.id) as is_active,
        (select count(*) from orders o where o.accepted_policy_version_id = p.id) as order_references,
        (select count(*) from checkout_attempts c where c.policy_version_id = p.id) as checkout_references
@@ -43,37 +43,75 @@ select count(*) as checkout_count from checkout_attempts;
 select count(*) as policy_draft_count from policy_drafts;
 ```
 
-3. If any order references a provisional version, any checkout attempt references it, any order exists whose association cannot be ruled out, or the returned rows do not match the expected provisional records, stop. Do not delete, rewrite, detach or reassign records. Escalate for owner review and a separately approved data-preservation plan.
-4. When all checks are clear, run the following single transaction as the database owner. It locks the relevant tables, repeats the order and checkout reference checks under lock, removes the singleton active pointer, temporarily disables only the append-only policy-version trigger, deletes the unreferenced provisional versions, clears the provisional draft and restores the trigger. Existing audit events are retained unchanged. Any failed check aborts the transaction.
+3. If any order exists, any checkout attempt references a provisional version, or the returned rows do not match the expected provisional records, stop. Do not delete, rewrite, detach or reassign records. Escalate for owner review and a separately approved data-preservation plan.
+4. When all checks are clear, run the following single transaction as the database owner. Replace the allowlist values with every exact ID and SHA-256 recorded during inspection. Do not use a wildcard, dynamically populate the allowlist from `policy_versions`, or include an unreviewed row. The transaction locks the relevant tables, verifies that the allowlist exactly matches all stored versions and hashes, rejects content that is not a single Markdown document, repeats the order and checkout-reference checks under lock, removes the active pointer only when it targets an allowlisted row, and deletes only those versions. It temporarily disables and restores only the append-only policy-version trigger. It leaves `policy_drafts` and all audit events unchanged. Any failed check aborts the transaction.
 
 ```sql
 begin;
-lock table active_policy, policy_versions, policy_drafts, orders, checkout_attempts in share row exclusive mode;
+lock table active_policy, policy_versions, orders, checkout_attempts in share row exclusive mode;
+
+create temporary table expected_provisional_policy_versions (
+  id uuid primary key,
+  content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$')
+) on commit drop;
+-- Replace these placeholder rows with the exact IDs and hashes reviewed above.
+insert into expected_provisional_policy_versions(id, content_sha256) values
+  ('00000000-0000-4000-8000-000000000000', 'replace_with_64_character_reviewed_sha256');
 
 do $$
+declare
+  expected_count integer;
+  deleted_count integer;
 begin
+  select count(*) into expected_count from expected_provisional_policy_versions;
+  if expected_count = 0 then
+    raise exception 'provisional policy cleanup stopped: explicit reviewed version IDs are required';
+  end if;
   if exists (
     select 1 from policy_versions p
-    where exists (select 1 from orders o where o.accepted_policy_version_id = p.id)
-       or exists (select 1 from checkout_attempts c where c.policy_version_id = p.id)
+    full join expected_provisional_policy_versions e on e.id = p.id
+    where p.id is null or e.id is null or p.content_sha256 <> e.content_sha256
   ) then
-    raise exception 'provisional policy cleanup stopped: a version is referenced by an order or checkout attempt';
+    raise exception 'provisional policy cleanup stopped: stored versions or hashes do not exactly match the reviewed allowlist';
   end if;
-  if exists (select 1 from policy_versions where content like '{"format":"auray-policy-bundle/v1"%') then
-    raise exception 'provisional policy cleanup stopped: an official bundle already exists';
+  if exists (
+    select 1 from policy_versions
+    where content !~ '^[[:space:]]*#'
+  ) then
+    raise exception 'provisional policy cleanup stopped: a row is not confirmed single-document Markdown';
   end if;
+  if exists (select 1 from orders) then
+    raise exception 'provisional policy cleanup stopped: orders exist';
+  end if;
+  if exists (
+    select 1 from policy_versions p
+    join checkout_attempts c on c.policy_version_id = p.id
+  ) then
+    raise exception 'provisional policy cleanup stopped: a version is referenced by a checkout attempt';
+  end if;
+  if exists (
+    select 1 from active_policy a
+    where a.id <> 1 or not exists (
+      select 1 from expected_provisional_policy_versions e where e.id = a.policy_version_id
+    )
+  ) then
+    raise exception 'provisional policy cleanup stopped: active pointer does not target a reviewed provisional version';
+  end if;
+  delete from active_policy where id = 1;
+  execute 'alter table policy_versions disable trigger policy_versions_append_only';
+  delete from policy_versions p using expected_provisional_policy_versions e where p.id = e.id;
+  get diagnostics deleted_count = row_count;
+  if deleted_count <> expected_count then
+    raise exception 'provisional policy cleanup stopped: deleted row count differs from the reviewed allowlist';
+  end if;
+  execute 'alter table policy_versions enable trigger policy_versions_append_only';
 end $$;
 
-delete from active_policy where id = 1;
-alter table policy_versions disable trigger policy_versions_append_only;
-delete from policy_versions;
-alter table policy_versions enable trigger policy_versions_append_only;
-delete from policy_drafts where id = 1;
 commit;
 ```
 
-5. Verify `policy_versions`, `active_policy` and `policy_drafts` are empty and the append-only trigger is enabled. Keep the backup and the unchanged audit events according to the organization's retention policy.
-6. Bootstrap and authenticate the owner if needed. Enter all five exact approved Markdown sources, save and inspect the full draft preview, then explicitly publish from Admin. Verify official version 1, the public API and five routes. Checkout must remain unavailable until that publication commits.
+5. Verify `policy_versions` and `active_policy` are empty and the append-only trigger is enabled. The draft and audit events remain unchanged. Keep the backup according to the organization's retention policy.
+6. Bootstrap and authenticate the owner if needed. Replace every draft document with the five exact approved Markdown sources, save and inspect the full draft preview. Publication rejects any incomplete bundle. Then explicitly publish from Admin. Verify official version 1, the public API and five routes. Checkout must remain unavailable until that publication commits.
 
 These steps are for an authorized owner or operator. Never publish or activate policies from a migration or deployment job. Do not run production migrations or publish a production policy as part of code implementation or CI.
 

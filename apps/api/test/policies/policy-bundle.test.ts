@@ -59,6 +59,25 @@ test("a provisional single-document active version cannot be extended as an offi
     error instanceof ConflictException && (error.getResponse() as { code?: string }).code === "PROVISIONAL_POLICY_DATABASE_CLEANUP_REQUIRED");
 });
 
+test("draft publication rejects an incomplete bundle before either initial or subsequent publication", async () => {
+  const actor = { adminId: 1, email: "owner@example.invalid", sessionId: "session", csrfTokenHash: "hash" };
+  for (const expectedActiveVersionId of [null, "00000000-0000-4000-8000-000000000003"]) {
+    let calls = 0;
+    const tx = { execute: async () => {
+      calls += 1;
+      if (calls === 2) return { rows: [{ credential_version: 1 }] };
+      if (calls === 3) return { rows: [{ id: "session" }] };
+      if (calls === 5) return { rows: [{ content: "# One provisional document", revision: 7 }] };
+      return { rows: [] };
+    } };
+    const database = { transaction: (work: (transaction: PolicyTransaction) => Promise<unknown>) => work(tx as unknown as PolicyTransaction) };
+    const service = new PolicyService(database as never);
+    await assert.rejects(service.publishDraft(7, expectedActiveVersionId, actor), (error: unknown) =>
+      error instanceof UnprocessableEntityException && (error.getResponse() as { code?: string }).code === "POLICY_BUNDLE_INVALID");
+    assert.equal(calls, 5, "invalid draft must be rejected before checking or mutating either active-version path");
+  }
+});
+
 test("new versions reject legacy, incomplete and duplicate-section content before touching the database", async () => {
   const service = new PolicyService(undefined);
   const untouchedTransaction = {} as PolicyTransaction;

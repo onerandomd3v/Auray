@@ -110,6 +110,8 @@ export class PolicyService {
       if (!draft) throw new ConflictException({ code: "POLICY_DRAFT_NOT_FOUND" });
       if (draft.revision !== expectedRevision)
         throw new ConflictException({ code: "POLICY_DRAFT_STALE", currentRevision: draft.revision });
+      if (!validatePolicyBundle(draft.content))
+        throw new UnprocessableEntityException({ code: "POLICY_BUNDLE_INVALID" });
       const [active] = await this.query<{ policy_version_id: string; content_sha256: string; content: string }>(tx,
         `select a.policy_version_id, p.content_sha256, p.content from active_policy a
          join policy_versions p on p.id=a.policy_version_id where a.id=1 for update of a`);
