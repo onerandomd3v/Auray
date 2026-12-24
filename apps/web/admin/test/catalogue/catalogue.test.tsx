@@ -284,4 +284,10 @@ test("admin shell renders catalogue navigation", () => {
   assert.match(markup, /Categories/);
   assert.match(markup, /aria-label="Main navigation"/);
   assert.match(markup, /href="\/settings"/);
+  assert.ok(markup.includes("openai-knot.svg"));
+  assert.match(markup, /Contents/);
+  assert.match(markup, />Soon</);
+  assert.doesNotMatch(markup, /href="[^"]*contents/i);
+  assert.ok(markup.indexOf("MCP") < markup.indexOf("Settings"));
+  assert.ok(markup.indexOf("Contents") < markup.indexOf("Policies"));
 });

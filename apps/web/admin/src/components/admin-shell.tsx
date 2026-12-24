@@ -3,14 +3,14 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, KeyRound, LayoutDashboard, Menu, Package, RotateCcw, Settings, ShoppingBag, Tags, Truck, UserRound, X, type LucideIcon } from "lucide-react";
+import { FileText, LayoutDashboard, Menu, Package, PanelsTopLeft, RotateCcw, Settings, ShoppingBag, Tags, Truck, UserRound, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "./button";
 import { SignOutControl } from "../auth/sign-out-control";
 import { AdminSessionRefresh } from "../auth/admin-session-refresh";
 
-const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
+const navigation: Array<{ label: string; href?: string; icon?: LucideIcon; openAi?: boolean; comingSoon?: boolean }> = [
   { label: "Dashboard", href: "/", icon: LayoutDashboard },
   { label: "Products", href: "/products", icon: Package },
   { label: "Categories", href: "/categories", icon: Tags },
@@ -18,9 +18,10 @@ const navigation: Array<{ label: string; href: string; icon: LucideIcon }> = [
   { label: "Customers", href: "/customers", icon: UserRound },
   { label: "Fulfilment", href: "/fulfilment", icon: Truck },
   { label: "Refunds", href: "/refunds", icon: RotateCcw },
+  { label: "MCP", href: "/mcp", openAi: true },
+  { label: "Contents", icon: PanelsTopLeft, comingSoon: true },
   { label: "Policies", href: "/policies", icon: FileText },
   { label: "Settings", href: "/settings", icon: Settings },
-  { label: "MCP", href: "/mcp", icon: KeyRound },
 ];
 
 export function AdminShell({ children }: { children: ReactNode }) {
@@ -101,12 +102,14 @@ function BrandLink() {
 function NavigationLinks({ pathname, firstMenuLinkRef, onNavigate }: { pathname: string; firstMenuLinkRef?: RefObject<HTMLAnchorElement | null>; onNavigate?: () => void }) {
   return <ul className="m-0 grid list-none gap-1 p-0">
     {navigation.map((item, index) => {
-      const active = item.href === "/" ? pathname === "/" : pathname === item.href || pathname.startsWith(`${item.href}/`);
+      const active = Boolean(item.href && (item.href === "/" ? pathname === "/" : pathname === item.href || pathname.startsWith(`${item.href}/`)));
       const Icon = item.icon;
-      return <li key={item.href}>
-        <Link ref={index === 0 ? firstMenuLinkRef : undefined} className={`flex min-h-11 items-center gap-3 px-3 text-small no-underline transition-colors duration-300 ease-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ivory ${active ? "bg-ivory text-wine" : "text-text-inverse hover:bg-text-inverse/10"}`} href={item.href} aria-current={active ? "page" : undefined} onClick={onNavigate}>
-          <Icon aria-hidden="true" size={17} strokeWidth={1.7} /><span>{item.label}</span>
-        </Link>
+      return <li key={item.label}>
+        {item.comingSoon ? <div className="flex min-h-11 items-center gap-3 px-3 text-small text-text-inverse/70" aria-label="Contents, coming soon">
+          {Icon && <Icon aria-hidden="true" size={17} strokeWidth={1.7} />}<span>Contents</span><span className="ml-auto border border-text-inverse/25 px-1.5 py-0.5 text-[10px] leading-none text-text-inverse/65">Soon</span>
+        </div> : <Link ref={index === 0 ? firstMenuLinkRef : undefined} className={`flex min-h-11 items-center gap-3 px-3 text-small no-underline transition-colors duration-300 ease-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ivory ${active ? "bg-ivory text-wine" : "text-text-inverse hover:bg-text-inverse/10"}`} href={item.href!} aria-current={active ? "page" : undefined} onClick={onNavigate}>
+          {item.openAi ? <span aria-hidden="true" className="h-[17px] w-[17px] shrink-0 bg-current" style={{ maskImage: "url('/logos/openai-knot.svg')", WebkitMaskImage: "url('/logos/openai-knot.svg')", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", maskSize: "contain", WebkitMaskSize: "contain" }} /> : Icon && <Icon aria-hidden="true" size={17} strokeWidth={1.7} />}<span>{item.label}</span>
+        </Link>}
       </li>;
     })}
   </ul>;

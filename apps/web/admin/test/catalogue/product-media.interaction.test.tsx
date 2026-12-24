@@ -24,8 +24,8 @@ function imageFile(name = "linen.webp", type = "image/webp", size = 4): File {
   return new dom.window.File([new Uint8Array(size)], name, { type }) as unknown as File;
 }
 
-function renderMedia(adapter: CatalogueAdapter, processImage: (file: File, crop: ProductImageCrop) => Promise<File> = async (file) => new File([file], file.name.replace(/\.[^.]+$/, "-cropped.webp"), { type: "image/webp" })) {
-  return testing.render(<ProductMediaEditor adapter={adapter} productId={validProduct().id} processImage={processImage} />);
+function renderMedia(adapter: CatalogueAdapter, processImage: (file: File, crop: ProductImageCrop) => Promise<File> = async (file) => new File([file], file.name.replace(/\.[^.]+$/, "-cropped.webp"), { type: "image/webp" }), onDirtyChange?: (dirty: boolean) => void) {
+  return testing.render(<ProductMediaEditor adapter={adapter} productId={validProduct().id} processImage={processImage} onDirtyChange={onDirtyChange} />);
 }
 
 test("media gallery exposes loading, an accessible empty state and retry after a failed load", async () => {
@@ -47,13 +47,13 @@ test("media gallery exposes loading, an accessible empty state and retry after a
   await testing.act(async () => { delayed.resolve([]); await delayed.promise; });
   await testing.screen.findByText("No product images yet");
   assert.equal(attempts, 2);
-  assert.ok(testing.screen.getByLabelText("Choose images"));
+  assert.ok(testing.screen.getByLabelText("Choose product images"));
 });
 
 test("production media controls fail closed with a clear storage-unavailable message", async () => {
   renderMedia(unavailableCatalogueAdapter);
   await testing.screen.findByText("Secure product image management is unavailable until the media storage service is connected.");
-  assert.ok(testing.screen.getByLabelText("Choose images"));
+  assert.ok(testing.screen.getByLabelText("Choose product images"));
   assert.equal(testing.screen.queryByText("No product images yet"), null);
 });
 
@@ -61,7 +61,7 @@ test("media upload validates type and size before creating previews", async () =
   const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listProductMedia() { return []; } };
   renderMedia(adapter);
   await testing.screen.findByText("No product images yet");
-  const input = testing.screen.getByLabelText("Choose images") as HTMLInputElement;
+  const input = testing.screen.getByLabelText("Choose product images") as HTMLInputElement;
   const rejected = [imageFile("dress.gif", "image/gif"), imageFile("large.png", "image/png", maximumProductImageBytes + 1)];
   testing.fireEvent.change(input, { target: { files: rejected } });
   await testing.screen.findByText("dress.gif: Choose a JPEG, PNG or WebP image.");
@@ -79,7 +79,7 @@ test("selecting a product image opens the crop step without uploading and cancel
   };
   renderMedia(adapter);
   await testing.screen.findByRole("img", { name: existing.altText });
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
 
   const dialog = await testing.screen.findByRole("dialog", { name: "Crop product image" });
   assert.ok(testing.within(dialog).getByLabelText(/^Zoom/));
@@ -115,9 +115,9 @@ test("Crop & upload sends the processed image once and preserves existing media"
   };
   renderMedia(adapter, async () => processed);
   await testing.screen.findByRole("img", { name: existing.altText });
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile("linen-set.png", "image/png")] } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile("linen-set.png", "image/png")] } });
   const dialog = await testing.screen.findByRole("dialog", { name: "Crop product image" });
-  testing.fireEvent.change(testing.within(dialog).getByLabelText("Alternative text Required"), { target: { value: "Front of linen set" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText("Image description Required"), { target: { value: "Front of linen set" } });
   const confirm = testing.within(dialog).getByRole("button", { name: "Crop & upload" });
   testing.fireEvent.click(confirm);
   testing.fireEvent.click(confirm);
@@ -147,9 +147,9 @@ test("crop failures keep the selected source available for a corrected retry", a
     return new File(["cropped"], "linen-cropped.webp", { type: "image/webp" });
   });
   await testing.screen.findByText("No product images yet");
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile("keep-me.png", "image/png")] } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile("keep-me.png", "image/png")] } });
   const dialog = await testing.screen.findByRole("dialog", { name: "Crop product image" });
-  testing.fireEvent.change(testing.within(dialog).getByLabelText("Alternative text Required"), { target: { value: "Linen garment" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText("Image description Required"), { target: { value: "Linen garment" } });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Crop & upload" }));
 
   const error = await testing.screen.findByRole("alert");
@@ -179,8 +179,8 @@ test("media upload keeps failed files for retry and shows confirmed images on su
   renderMedia(adapter);
   await testing.screen.findByText("No product images yet");
   const file = imageFile();
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [file] } });
-  const alt = await testing.screen.findByLabelText("Alternative text Required") as HTMLInputElement;
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [file] } });
+  const alt = await testing.screen.findByLabelText("Image description Required") as HTMLInputElement;
   testing.fireEvent.change(alt, { target: { value: "Olive linen shirt" } });
   const uploadButton = testing.screen.getByRole("button", { name: "Crop & upload" });
   testing.fireEvent.click(uploadButton);
@@ -191,6 +191,7 @@ test("media upload keeps failed files for retry and shows confirmed images on su
   assert.equal(received?.file.name, "linen-cropped.webp");
   assert.equal(received?.altText, "Olive linen shirt");
   assert.ok(testing.screen.getByText("Image uploaded."));
+  assert.ok(testing.screen.getByText("Cover image"), "successful upload response is immediately treated as ready media");
 });
 
 test("failed persisted uploads refresh for cleanup and retain the selected file for retry", async () => {
@@ -215,8 +216,8 @@ test("failed persisted uploads refresh for cleanup and retain the selected file 
   renderMedia(adapter);
   await testing.screen.findByText("No product images yet");
   const file = imageFile("recover-me.webp");
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [file] } });
-  const alt = await testing.screen.findByLabelText("Alternative text Required");
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [file] } });
+  const alt = await testing.screen.findByLabelText("Image description Required");
   testing.fireEvent.change(alt, { target: { value: "Olive linen shirt" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
   await testing.screen.findByText("Temporary storage failure");
@@ -269,9 +270,10 @@ test("media alternative text and confirmed removal update the gallery", async ()
       records.splice(index, 1);
     },
   };
-  renderMedia(adapter);
+  let mediaDirty = false;
+  renderMedia(adapter, undefined, (dirty) => { mediaDirty = dirty; });
   await testing.screen.findByRole("img", { name: "Olive shirt" });
-  const alt = testing.screen.getAllByLabelText("Alternative text")[0] as HTMLInputElement;
+  const alt = testing.screen.getAllByLabelText("Image description")[0] as HTMLInputElement;
   testing.fireEvent.change(alt, { target: { value: "Olive linen top" } });
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Cancel" })[0]!);
   assert.equal(alt.value, "Olive shirt");
@@ -279,11 +281,15 @@ test("media alternative text and confirmed removal update the gallery", async ()
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Save text" })[0]!);
   await testing.screen.findByRole("img", { name: "Olive linen top" });
   assert.equal(records[0]?.altText, "Olive linen top");
+  assert.ok(testing.screen.getByText("Cover image"), "description update response keeps the first image marked as the cover");
+  testing.fireEvent.change(alt, { target: { value: "Unsubmitted description" } });
+  await testing.waitFor(() => assert.equal(mediaDirty, true));
 
   testing.fireEvent.click(testing.screen.getAllByRole("button", { name: "Remove image" })[0]!);
   const dialog = testing.screen.getByRole("dialog", { name: "Remove this product image?" });
   testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Remove image" }));
   await testing.screen.findByText("Image removed.");
+  await testing.waitFor(() => assert.equal(mediaDirty, false), { timeout: 1_500 });
   assert.equal(records.length, 1);
   assert.equal(testing.screen.getAllByRole("img").length, 1);
 });
@@ -322,8 +328,8 @@ test("a list request started before upload cannot replace the uploaded image", a
     async uploadProductMedia() { return saved; },
   };
   renderMedia(adapter);
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
-  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "New linen shirt" } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: "New linen shirt" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
   await testing.screen.findByText("Image uploaded.");
   await testing.act(async () => {
@@ -348,8 +354,8 @@ test("a list request started during upload cannot replace the committed gallery"
   };
   const view = renderMedia(initialAdapter);
   await testing.screen.findByText("No product images yet");
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
-  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: saved.altText } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: saved.altText } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
   await testing.screen.findByRole("button", { name: "Processing and uploading…" });
 
@@ -381,7 +387,7 @@ test("a list request started during an alt-text save cannot restore older media 
   };
   const view = renderMedia(initialAdapter);
   await testing.screen.findByRole("img", { name: item.altText });
-  const input = testing.screen.getByLabelText("Alternative text") as HTMLInputElement;
+  const input = testing.screen.getByLabelText("Image description") as HTMLInputElement;
   testing.fireEvent.change(input, { target: { value: "Committed garment description" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save text" }));
 
@@ -390,7 +396,7 @@ test("a list request started during an alt-text save cannot restore older media 
     saveResult.resolve(item);
     await saveResult.promise;
   });
-  await testing.screen.findByText("Alternative text saved.");
+  await testing.screen.findByText("Image description saved.");
   await testing.act(async () => {
     pendingRead.resolve([item]);
     await pendingRead.promise;
@@ -425,8 +431,8 @@ test("gallery polling does not overlap slow reads and upload completion upserts 
     await testing.act(async () => { poll?.(); await Promise.resolve(); });
     assert.equal(listCalls, 2, "a slow background read is not continually superseded by interval ticks");
 
-    testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
-    testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: saved.altText } });
+    testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
+    testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: saved.altText } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
     await testing.screen.findByRole("button", { name: "Processing and uploading…" });
     await testing.act(async () => { pendingRefresh.resolve([active]); await pendingRefresh.promise; });
@@ -464,8 +470,8 @@ test("a background refresh cannot leave a failed-upload foreground reload stuck"
     await testing.screen.findByText("Image upload is in progress. This gallery updates automatically when it finishes.");
     await testing.waitFor(() => assert.ok(poll));
     await testing.act(async () => { poll?.(); await Promise.resolve(); });
-    testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
-    testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "Retry garment" } });
+    testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
+    testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: "Retry garment" } });
     testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
     await testing.screen.findByRole("button", { name: "Processing and uploading…" });
     await testing.screen.findByText("Loading product images");
@@ -488,8 +494,8 @@ test("an obsolete list failure after upload does not replace gallery success wit
     async uploadProductMedia() { return saved; },
   };
   renderMedia(adapter);
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
-  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "Saved garment" } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: "Saved garment" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Crop & upload" }));
   await testing.screen.findByText("Image uploaded.");
   await testing.act(async () => {
@@ -510,7 +516,7 @@ test("alt text typed during a pending save remains as a draft after the submitte
   };
   renderMedia(adapter);
   await testing.screen.findByRole("img", { name: "Original shirt" });
-  const alt = testing.screen.getByLabelText("Alternative text") as HTMLInputElement;
+  const alt = testing.screen.getByLabelText("Image description") as HTMLInputElement;
   testing.fireEvent.change(alt, { target: { value: "Submitted description" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Save text" }));
   testing.fireEvent.change(alt, { target: { value: "Newer description" } });
@@ -533,10 +539,10 @@ test("media upload controls are outside product forms", async () => {
   };
   renderMedia(adapter);
   await testing.screen.findByRole("img", { name: "Olive linen shirt" });
-  const imageInput = testing.screen.getByLabelText("Choose images") as HTMLInputElement;
+  const imageInput = testing.screen.getByLabelText("Choose product images") as HTMLInputElement;
   assert.equal(imageInput.closest("form"), null);
   testing.fireEvent.change(imageInput, { target: { files: [imageFile()] } });
-  testing.fireEvent.change(await testing.screen.findByLabelText("Alternative text Required"), { target: { value: "New garment" } });
+  testing.fireEvent.change(await testing.screen.findByLabelText("Image description Required"), { target: { value: "New garment" } });
   const upload = testing.screen.getByRole("button", { name: "Crop & upload" });
   testing.fireEvent.click(upload);
   await testing.screen.findByText("Image uploaded.");
@@ -568,12 +574,12 @@ test("a pending upload shows loading and an empty alternative-text value is reje
   };
   renderMedia(adapter);
   await testing.screen.findByText("No product images yet");
-  testing.fireEvent.change(testing.screen.getByLabelText("Choose images"), { target: { files: [imageFile()] } });
+  testing.fireEvent.change(testing.screen.getByLabelText("Choose product images"), { target: { files: [imageFile()] } });
   const upload = await testing.screen.findByRole("button", { name: "Crop & upload" });
   testing.fireEvent.click(upload);
   await testing.screen.findByText("Describe the garment shown in this image.");
   assert.equal(uploads, 0, "an image cannot upload without descriptive alternative text");
-  const alt = testing.screen.getByLabelText("Alternative text Required") as HTMLInputElement;
+  const alt = testing.screen.getByLabelText("Image description Required") as HTMLInputElement;
   testing.fireEvent.change(alt, { target: { value: "Linen shirt" } });
   testing.fireEvent.click(upload);
   await testing.screen.findByRole("button", { name: "Processing and uploading…" });

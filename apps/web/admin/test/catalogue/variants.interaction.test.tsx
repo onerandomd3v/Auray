@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CatalogueAdapter } from "../../src/catalogue/adapter";
 import { unavailableCatalogueAdapter } from "../../src/catalogue/adapter";
 import { VariantRow, VariantsEditor } from "../../src/catalogue/variants-editor";
-import { deferred, testing, validProduct, validVariant } from "../support/interaction-test-setup";
+import { deferred, dom, testing, validProduct, validVariant } from "../support/interaction-test-setup";
 import { CatalogueError } from "../../src/catalogue/errors";
 import { validateOnHand } from "../../src/catalogue/inventory-validation";
 
@@ -21,15 +21,16 @@ function ManagedVariantRow({ adapter, initial = validVariant(), refreshInventory
   return <VariantRow adapter={adapter} variant={variant} onSaved={setVariant} refreshInventory={refreshInventory} />;
 }
 
-test("variant management labels and first-variant form reflect the saved variant count", async () => {
+test("variant management presents a prominent add action without expanding a form inline", async () => {
   const emptyAdapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return []; } };
   testing.render(<VariantsEditor adapter={emptyAdapter} product={validProduct()} />);
-  assert.ok(await testing.screen.findByRole("heading", { name: "Add a variant" }));
-  assert.ok(testing.screen.getByLabelText(/^SKU/));
-  assert.ok(testing.screen.getByRole("button", { name: "Cancel" }));
+  assert.ok(await testing.screen.findByRole("heading", { name: "Variants & pricing" }));
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
+  assert.ok(await testing.screen.findByRole("dialog", { name: "Add variant" }));
+  assert.ok(testing.screen.getByLabelText(/^Size/));
 });
 
-test("one or more saved variants use the contextual add-another heading and compact summaries", async () => {
+test("saved variants use compact summaries with price, stock and availability", async () => {
   const adapter: CatalogueAdapter = {
     ...unavailableCatalogueAdapter,
     async listVariants() {
@@ -40,32 +41,30 @@ test("one or more saved variants use the contextual add-another heading and comp
     },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByRole("heading", { name: "Add another variant" });
+  await testing.screen.findByRole("heading", { name: "Variants & pricing" });
   const summaries = document.querySelectorAll("[id^='variant-trigger-']");
   assert.equal(summaries.length, 2);
   assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
-  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
   assert.ok(testing.screen.getByText("Size: M"));
   assert.equal(testing.screen.getAllByText("Colour: Olive").length, 2);
-  assert.ok(testing.screen.getByText("Price: NGN 12500"));
+  assert.ok(testing.screen.getByText("Price: ₦12,500"));
   assert.ok(testing.screen.getByText("Stock: 8"));
-  assert.ok(testing.screen.getByText("Inactive"));
+  assert.equal(testing.screen.getAllByText("Inactive").length, 2);
 });
 
-test("saved variants start collapsed and their native disclosure can be expanded and collapsed", async () => {
+test("saved variant details open in a dialog and can be dismissed", async () => {
   const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return [validVariant()]; } };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const summary = await findVariantSummary("LINEN-M");
-  const panelId = summary.getAttribute("aria-controls")!;
   assert.equal(summary.getAttribute("aria-expanded"), "false");
   assert.equal(summary.tabIndex, 0, "disclosure button is keyboard focusable");
   assert.equal(testing.screen.queryByRole("form", { name: "Edit variant LINEN-M" }), null);
 
   testing.fireEvent.click(summary);
   assert.equal(summary.getAttribute("aria-expanded"), "true");
-  assert.equal(document.getElementById(panelId)?.getAttribute("role"), "region");
+  assert.ok(testing.screen.getByRole("dialog", { name: "Edit M · Olive" }));
   assert.ok(testing.screen.getByRole("form", { name: "Edit variant LINEN-M" }));
-  testing.fireEvent.click(summary);
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Close" }));
   assert.equal(summary.getAttribute("aria-expanded"), "false");
   assert.equal(testing.screen.queryByRole("form", { name: "Edit variant LINEN-M" }), null);
 });
@@ -96,8 +95,8 @@ test("new variant form can be cancelled and reopened without losing its draft, t
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
-  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
-  const addForm = testing.screen.getByRole("form", { name: "Add another variant" });
+  assert.ok(testing.screen.getByRole("heading", { name: "Add variant" }));
+  const addForm = testing.screen.getByRole("form", { name: "Add variant" });
   const sku = testing.within(addForm).getByLabelText(/^SKU/) as HTMLInputElement;
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Size/), { target: { value: "S" } });
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Colour \*/), { target: { value: "Blue" } });
@@ -105,54 +104,94 @@ test("new variant form can be cancelled and reopened without losing its draft, t
   testing.fireEvent.change(sku, { target: { value: "NEW-SKU" } });
   testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Colour \*/), { target: { value: "Olive" } });
   assert.equal(sku.value, "NEW-SKU", "manual SKU overrides stay intact while variant details change");
-  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Price \(NGN\)/), { target: { value: "30.25" } });
+  testing.fireEvent.change(testing.within(addForm).getByLabelText(/^Price \(₦\)/), { target: { value: "30.25" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
-  assert.equal(testing.screen.queryByRole("form", { name: "Add another variant" }), null);
+  assert.equal(testing.screen.queryByRole("form", { name: "Add variant" }), null);
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Add variant" }));
-  const reopenedForm = testing.screen.getByRole("form", { name: "Add another variant" });
+  const reopenedForm = testing.screen.getByRole("form", { name: "Add variant" });
   assert.equal((testing.within(reopenedForm).getByLabelText(/^SKU/) as HTMLInputElement).value, "NEW-SKU");
-  assert.equal((testing.within(reopenedForm).getByLabelText(/^Price \(NGN\)/) as HTMLInputElement).value, "30.25");
+  assert.equal((testing.within(reopenedForm).getByLabelText(/^Price \(₦\)/) as HTMLInputElement).value, "30.25");
   testing.fireEvent.submit(reopenedForm);
   await testing.screen.findByText("Variant added. New variants start with no stock.");
   assert.deepEqual(created && { sku: created.sku, size: created.size, color: created.color, priceKobo: created.priceKobo }, { sku: "NEW-SKU", size: "S", color: "Olive", priceKobo: "3025" });
-  assert.ok(testing.screen.getByRole("heading", { name: "Add another variant" }));
   assert.ok(testing.screen.getByRole("button", { name: "Add variant" }));
   assert.ok(await findVariantSummary("NEW-SKU"));
+  await testing.waitFor(() => assert.equal(document.activeElement, testing.screen.getByRole("button", { name: "Add variant" })));
 });
 
-test("invalid variant creation focuses its first error and preserves entered values on a failed save", async () => {
-  const failedSave = deferred<ReturnType<typeof validVariant>>();
+test("failed variant creation keeps the entered values available for retry", async () => {
   let saveCalls = 0;
   const adapter: CatalogueAdapter = {
     ...unavailableCatalogueAdapter,
     async listVariants() { return []; },
-    async createVariant() { saveCalls += 1; return failedSave.promise; },
+    async createVariant() { saveCalls += 1; throw new Error("Temporary variant failure"); },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
   const addButton = await testing.screen.findByRole("button", { name: "Add variant" });
-  const form = addButton.closest("form")!;
-  testing.fireEvent.submit(form);
-
+  testing.fireEvent.click(addButton);
+  const form = testing.screen.getByRole("form", { name: "Add variant" });
   const sku = testing.screen.getByLabelText(/^SKU/) as HTMLInputElement;
-  await testing.act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
-  assert.equal(document.activeElement, sku);
-  assert.equal(sku.getAttribute("aria-invalid"), "true");
-  assert.match(sku.getAttribute("aria-describedby") ?? "", /new-variant-sku-error/);
-  assert.ok(testing.screen.getByText("Enter a SKU up to 100 characters."));
-
   testing.fireEvent.change(sku, { target: { value: "TEST-SKU" } });
   testing.fireEvent.change(document.getElementById("new-variant-size")!, { target: { value: "M" } });
   testing.fireEvent.change(document.getElementById("new-variant-color")!, { target: { value: "Olive" } });
-  testing.fireEvent.change(testing.screen.getByLabelText(/^Price \(NGN\)/), { target: { value: "25.50" } });
+  testing.fireEvent.change(testing.screen.getByLabelText(/^Price \(₦\)/), { target: { value: "25.50" } });
   testing.fireEvent.submit(form);
   assert.equal(saveCalls, 1, "valid creation submits through the adapter");
-  await testing.act(async () => {
-    failedSave.reject(new Error("Temporary variant failure"));
-    await failedSave.promise.catch(() => undefined);
-  });
-  await testing.screen.findByText("We could not complete that request. Your entered values are still here; try again.");
+  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" }) as HTMLDialogElement;
+  await testing.within(dialog).findByText("We could not complete that request. Your entered values are still here; try again.");
   assert.equal(sku.value, "TEST-SKU");
-  assert.equal((testing.screen.getByLabelText(/^Price \(NGN\)/) as HTMLInputElement).value, "25.50");
+  assert.equal((testing.screen.getByLabelText(/^Price \(₦\)/) as HTMLInputElement).value, "25.50");
+});
+
+test("Escape cannot close the add dialog while creation is pending and failures stay visible", async () => {
+  const creation = deferred<ReturnType<typeof validVariant>>();
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() { return []; },
+    async createVariant() { return creation.promise; },
+  };
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
+  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" }) as HTMLDialogElement;
+  const form = testing.within(dialog).getByRole("form", { name: "Add variant" });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^SKU/), { target: { value: "PENDING-SKU" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Size/), { target: { value: "M" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Colour \*/), { target: { value: "Olive" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Price \(₦\)/), { target: { value: "25.50" } });
+  testing.fireEvent.submit(form);
+  await testing.within(dialog).findByRole("button", { name: "Adding…" });
+  testing.fireEvent(dialog, new dom.window.Event("cancel", { cancelable: true }));
+  assert.equal(dialog.open, true, "Escape is ignored while the create request is pending");
+  await testing.act(async () => {
+    creation.reject(new Error("Temporary variant failure"));
+    await creation.promise.catch(() => undefined);
+  });
+  await testing.within(dialog).findByText("We could not complete that request. Your entered values are still here; try again.");
+  assert.equal(dialog.open, true);
+  assert.equal((testing.within(dialog).getByLabelText(/^SKU/) as HTMLInputElement).value, "PENDING-SKU");
+});
+
+test("cancelling add and edit dialogs restores focus to each trigger", async () => {
+  const adapter: CatalogueAdapter = { ...unavailableCatalogueAdapter, async listVariants() { return [validVariant()]; } };
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
+  const addTrigger = await testing.screen.findByRole("button", { name: "Add variant" });
+  addTrigger.focus();
+  testing.fireEvent.click(addTrigger);
+  const addDialog = testing.screen.getByRole("dialog", { name: "Add variant" });
+  const addSize = testing.within(addDialog).getByLabelText(/^Size/);
+  await testing.act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement, addSize, "opening the add dialog moves focus to its Size field");
+  testing.fireEvent.click(testing.within(addDialog).getByRole("button", { name: "Cancel" }));
+  assert.equal(document.activeElement, addTrigger);
+  const editTrigger = await findVariantSummary("LINEN-M");
+  editTrigger.focus();
+  testing.fireEvent.click(editTrigger);
+  const editDialog = testing.screen.getByRole("dialog", { name: "Edit M · Olive" });
+  const editSku = testing.within(editDialog).getByLabelText(/^SKU/);
+  editSku.focus();
+  assert.equal(document.activeElement, editSku, "focus is inside the edit dialog before dismissal");
+  testing.fireEvent.click(testing.within(editDialog).getByRole("button", { name: "Close" }));
+  assert.equal(document.activeElement, editTrigger);
 });
 
 test("invalid variant editing focuses the first invalid field and associates its message", async () => {
@@ -313,7 +352,7 @@ test("an older inventory refresh cannot replace a stock save completed while it 
     },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("CONFLICT", { selector: "strong" });
+  await findVariantSummary("CONFLICT");
   expandVariantRows();
   await testing.screen.findAllByLabelText("On hand quantity");
   const stocks = testing.screen.getAllByLabelText("On hand quantity") as HTMLInputElement[];
@@ -359,7 +398,7 @@ test("a stale inventory refresh preserves newer variant metadata and stock", asy
     },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("CONFLICT-METADATA", { selector: "strong" });
+  await findVariantSummary("CONFLICT-METADATA");
   expandVariantRows();
   const stockForms = await testing.screen.findAllByRole("form", { name: /^Stock quantity for/ });
   const conflictForm = stockForms[0]!;
@@ -401,7 +440,7 @@ test("a late earlier inventory refresh cannot replace a newer refresh result", a
     async updateVariant() { throw new CatalogueError("Reservation conflict", "CONFLICT", 409); },
   };
   testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
-  await testing.screen.findByText("REFRESH-FIRST", { selector: "strong" });
+  await findVariantSummary("REFRESH-FIRST");
   expandVariantRows();
   const stocks = await testing.screen.findAllByLabelText("On hand quantity") as HTMLInputElement[];
   testing.fireEvent.change(stocks[0]!, { target: { value: "6" } });
