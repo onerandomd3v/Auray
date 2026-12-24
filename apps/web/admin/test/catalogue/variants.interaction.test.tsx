@@ -179,9 +179,10 @@ test("cancelling add and edit dialogs restores focus to each trigger", async () 
   testing.fireEvent.click(addTrigger);
   const addDialog = testing.screen.getByRole("dialog", { name: "Add variant" });
   const addSize = testing.within(addDialog).getByLabelText(/^Size/);
-  await testing.waitFor(() => assert.equal(document.activeElement, addSize), { timeout: 1_500 });
+  await testing.act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement, addSize, "opening the add dialog moves focus to its Size field");
   testing.fireEvent.click(testing.within(addDialog).getByRole("button", { name: "Cancel" }));
-  await testing.waitFor(() => assert.equal(document.activeElement, addTrigger));
+  assert.equal(document.activeElement, addTrigger);
   const editTrigger = await findVariantSummary("LINEN-M");
   editTrigger.focus();
   testing.fireEvent.click(editTrigger);
@@ -190,7 +191,7 @@ test("cancelling add and edit dialogs restores focus to each trigger", async () 
   editSku.focus();
   assert.equal(document.activeElement, editSku, "focus is inside the edit dialog before dismissal");
   testing.fireEvent.click(testing.within(editDialog).getByRole("button", { name: "Close" }));
-  await testing.waitFor(() => assert.equal(document.activeElement, editTrigger));
+  assert.equal(document.activeElement, editTrigger);
 });
 
 test("invalid variant editing focuses the first invalid field and associates its message", async () => {
