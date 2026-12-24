@@ -268,7 +268,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
         </span>
         <span className="sr-only">Edit variant {variant.sku} and manage stock</span>
       </button>
-      <Dialog open={expanded} labelledBy={`variant-dialog-title-${variant.id}`} onCancel={() => setExpanded(false)} className="w-[min(46rem,calc(100vw-1rem))]">
+      <Dialog open={expanded} labelledBy={`variant-dialog-title-${variant.id}`} cancelDisabled={saving || savingStock || refreshingStock} onCancel={() => setExpanded(false)} className="w-[min(46rem,calc(100vw-1rem))]">
     <h2 id={`variant-dialog-title-${variant.id}`} className="m-0 font-display text-title font-normal">Edit {variant.size} · {variant.color}</h2>
     <form ref={formRef} onSubmit={(event) => void save(event)} noValidate aria-label={`Edit variant ${variant.sku}`}>
     <fieldset disabled={saving || savingStock || refreshingStock} className="contents">
@@ -315,7 +315,7 @@ export function VariantRow({ adapter, variant, onSaved, refreshInventory = async
     </section>
     </form>
     {error && <Feedback title="Variant was not saved">{error}</Feedback>}
-      <div className="mt-5 flex justify-end"><Button variant="secondary" onClick={() => setExpanded(false)}>Close</Button></div>
+      <div className="mt-5 flex justify-end"><Button variant="secondary" disabled={saving || savingStock || refreshingStock} onClick={() => setExpanded(false)}>Close</Button></div>
       </Dialog>
   </article>;
 }
