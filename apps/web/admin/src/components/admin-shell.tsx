@@ -106,7 +106,7 @@ function NavigationLinks({ pathname, firstMenuLinkRef, onNavigate }: { pathname:
       const Icon = item.icon;
       return <li key={item.label}>
         {item.comingSoon ? <div className="flex min-h-11 items-center gap-3 px-3 text-small text-text-inverse/70" aria-label="Contents, coming soon">
-          {Icon && <Icon aria-hidden="true" size={17} strokeWidth={1.7} />}<span>Contents</span><span className="ml-auto border border-text-inverse/25 px-1.5 py-0.5 text-[10px] leading-none text-text-inverse/65">Coming soon</span>
+          {Icon && <Icon aria-hidden="true" size={17} strokeWidth={1.7} />}<span>Contents</span><span className="ml-auto border border-text-inverse/25 px-1.5 py-0.5 text-[10px] leading-none text-text-inverse/65">Soon</span>
         </div> : <Link ref={index === 0 ? firstMenuLinkRef : undefined} className={`flex min-h-11 items-center gap-3 px-3 text-small no-underline transition-colors duration-300 ease-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ivory ${active ? "bg-ivory text-wine" : "text-text-inverse hover:bg-text-inverse/10"}`} href={item.href!} aria-current={active ? "page" : undefined} onClick={onNavigate}>
           {item.openAi ? <span aria-hidden="true" className="h-[17px] w-[17px] shrink-0 bg-current" style={{ maskImage: "url('/logos/openai-knot.svg')", WebkitMaskImage: "url('/logos/openai-knot.svg')", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", maskSize: "contain", WebkitMaskSize: "contain" }} /> : Icon && <Icon aria-hidden="true" size={17} strokeWidth={1.7} />}<span>{item.label}</span>
         </Link>}
