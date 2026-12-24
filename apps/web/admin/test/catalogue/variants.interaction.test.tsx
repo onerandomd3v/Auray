@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CatalogueAdapter } from "../../src/catalogue/adapter";
 import { unavailableCatalogueAdapter } from "../../src/catalogue/adapter";
 import { VariantRow, VariantsEditor } from "../../src/catalogue/variants-editor";
-import { deferred, testing, validProduct, validVariant } from "../support/interaction-test-setup";
+import { deferred, dom, testing, validProduct, validVariant } from "../support/interaction-test-setup";
 import { CatalogueError } from "../../src/catalogue/errors";
 import { validateOnHand } from "../../src/catalogue/inventory-validation";
 
@@ -137,10 +137,38 @@ test("failed variant creation keeps the entered values available for retry", asy
   testing.fireEvent.change(testing.screen.getByLabelText(/^Price \(₦\)/), { target: { value: "25.50" } });
   testing.fireEvent.submit(form);
   assert.equal(saveCalls, 1, "valid creation submits through the adapter");
-  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" });
+  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" }) as HTMLDialogElement;
   await testing.within(dialog).findByText("We could not complete that request. Your entered values are still here; try again.");
   assert.equal(sku.value, "TEST-SKU");
   assert.equal((testing.screen.getByLabelText(/^Price \(₦\)/) as HTMLInputElement).value, "25.50");
+});
+
+test("Escape cannot close the add dialog while creation is pending and failures stay visible", async () => {
+  const creation = deferred<ReturnType<typeof validVariant>>();
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listVariants() { return []; },
+    async createVariant() { return creation.promise; },
+  };
+  testing.render(<VariantsEditor adapter={adapter} product={validProduct()} />);
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: "Add variant" }));
+  const dialog = testing.screen.getByRole("dialog", { name: "Add variant" }) as HTMLDialogElement;
+  const form = testing.within(dialog).getByRole("form", { name: "Add variant" });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^SKU/), { target: { value: "PENDING-SKU" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Size/), { target: { value: "M" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Colour \*/), { target: { value: "Olive" } });
+  testing.fireEvent.change(testing.within(dialog).getByLabelText(/^Price \(₦\)/), { target: { value: "25.50" } });
+  testing.fireEvent.submit(form);
+  await testing.within(dialog).findByRole("button", { name: "Adding…" });
+  testing.fireEvent(dialog, new dom.window.Event("cancel", { cancelable: true }));
+  assert.equal(dialog.open, true, "Escape is ignored while the create request is pending");
+  await testing.act(async () => {
+    creation.reject(new Error("Temporary variant failure"));
+    await creation.promise.catch(() => undefined);
+  });
+  await testing.within(dialog).findByText("We could not complete that request. Your entered values are still here; try again.");
+  assert.equal(dialog.open, true);
+  assert.equal((testing.within(dialog).getByLabelText(/^SKU/) as HTMLInputElement).value, "PENDING-SKU");
 });
 
 test("cancelling add and edit dialogs restores focus to each trigger", async () => {
@@ -149,12 +177,19 @@ test("cancelling add and edit dialogs restores focus to each trigger", async () 
   const addTrigger = await testing.screen.findByRole("button", { name: "Add variant" });
   addTrigger.focus();
   testing.fireEvent.click(addTrigger);
-  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Cancel" }));
+  const addDialog = testing.screen.getByRole("dialog", { name: "Add variant" });
+  const addSize = testing.within(addDialog).getByLabelText(/^Size/);
+  await testing.waitFor(() => assert.equal(document.activeElement, addSize), { timeout: 1_500 });
+  testing.fireEvent.click(testing.within(addDialog).getByRole("button", { name: "Cancel" }));
   await testing.waitFor(() => assert.equal(document.activeElement, addTrigger));
   const editTrigger = await findVariantSummary("LINEN-M");
   editTrigger.focus();
   testing.fireEvent.click(editTrigger);
-  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Close" }));
+  const editDialog = testing.screen.getByRole("dialog", { name: "Edit M · Olive" });
+  const editSku = testing.within(editDialog).getByLabelText(/^SKU/);
+  editSku.focus();
+  assert.equal(document.activeElement, editSku, "focus is inside the edit dialog before dismissal");
+  testing.fireEvent.click(testing.within(editDialog).getByRole("button", { name: "Close" }));
   await testing.waitFor(() => assert.equal(document.activeElement, editTrigger));
 });
 

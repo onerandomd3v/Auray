@@ -13,7 +13,8 @@ test("product editor keeps entered fields after a failed create", async () => {
     async createProduct() { throw new Error("Temporary product failure"); },
   };
   renderProductEditor(adapter);
-  const name = await testing.screen.findByLabelText(/^Product name/) as HTMLInputElement;
+  await testing.waitFor(() => assert.ok(document.getElementById("product-name"), "saved product details finish loading"));
+  const name = document.getElementById("product-name") as HTMLInputElement;
   const categorySelect = testing.screen.getByLabelText(/^Category/) as HTMLSelectElement;
   assert.equal([...categorySelect.options].some((option) => option.value === validCategory().id), false);
   assert.equal([...categorySelect.options].some((option) => option.textContent === "Linen Set / Shirts"), true);
@@ -21,7 +22,6 @@ test("product editor keeps entered fields after a failed create", async () => {
   testing.fireEvent.change(name, { target: { value: "New Linen Set" } });
   testing.fireEvent.change(testing.screen.getByLabelText(/^Description/), { target: { value: "Soft linen" } });
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Save & continue/ }));
-
   await testing.screen.findByRole("alert");
   assert.equal(name.value, "New Linen Set");
   testing.fireEvent.click(testing.screen.getByRole("button", { name: "Show advanced settings" }));
@@ -95,6 +95,7 @@ test("long generated slug validation reveals and focuses Product URL", async () 
 
 test("a newer persisted review wins over a delayed Refresh review response", async () => {
   const staleMedia = deferred<ProductMedia[]>();
+  const staleImage: ProductMedia = { id: "stale-review-image", productId: "review-race-product", url: "https://example.test/stale.webp", altText: "Stale image", position: 0, storageState: "ready" };
   const staleVariant = validVariant({ sku: "STALE-REVIEW" });
   const currentVariant = validVariant({ sku: "CURRENT-REVIEW" });
   let mediaReads = 0;
@@ -120,8 +121,11 @@ test("a newer persisted review wins over a delayed Refresh review response", asy
   testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review product/ }));
   await testing.screen.findByRole("heading", { name: "Review & publish" });
   await testing.screen.findByText("1 configured, 1 available");
-  await testing.act(async () => { staleMedia.resolve([]); await staleMedia.promise; });
+  await testing.screen.findByText("0 image(s)");
+  await testing.act(async () => { staleMedia.resolve([staleImage]); await staleMedia.promise; });
   assert.ok(testing.screen.getByText("1 configured, 1 available"));
+  assert.ok(testing.screen.getByText("0 image(s)"));
+  assert.equal(testing.screen.queryByText("1 image(s)"), null);
   assert.equal(testing.screen.queryByText("0 configured, 0 available"), null);
 });
 
@@ -161,6 +165,31 @@ test("publishing during setup changes to published state and leaves management a
   assert.deepEqual(replacements, ["/products/publish-journey-product?setup=1", "/products/publish-journey-product"]);
 });
 
+test("archived setup offers Return to draft instead of a misleading Publish action", async () => {
+  let saved = validProduct({ id: "archived-setup-product", status: "archived" });
+  const statusChanges: string[] = [];
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listCategories() { return [validCategory(), validSubcategory()]; },
+    async getProduct() { return saved; },
+    async setProductStatus(_id, status) { statusChanges.push(status); saved = { ...saved, status }; return saved; },
+    async listProductMedia() { return []; },
+    async listVariants() { return [validVariant()]; },
+  };
+  testing.render(<ProductEditorPageView productId={saved.id} guided router={{ push: () => undefined, replace: () => undefined }} catalogue={{ adapter, error: null, isLoading: false, retry: () => undefined }} Shell={BareShell} />);
+  testing.fireEvent.click(await testing.screen.findByRole("button", { name: /Continue to variants/ }));
+  await testing.screen.findByRole("heading", { name: "Variants & pricing" });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: /Review product/ }));
+  await testing.screen.findByRole("heading", { name: "Review & publish" });
+  const returnActions = testing.screen.getAllByRole("button", { name: "Return to draft" });
+  assert.equal(returnActions.length, 2, "header and review actions match the archived lifecycle");
+  assert.equal(testing.screen.queryByRole("button", { name: "Publish product" }), null);
+  testing.fireEvent.click(returnActions[returnActions.length - 1]!);
+  await testing.screen.findByText("Product is now draft.");
+  assert.deepEqual(statusChanges, ["draft"]);
+  assert.equal(testing.screen.getAllByRole("button", { name: "Publish product" }).length, 2);
+});
+
 test("same active section keeps drafts protected and confirmed variant discard clears dirty state", async () => {
   const variant = validVariant();
   const adapter: CatalogueAdapter = {
@@ -184,6 +213,33 @@ test("same active section keeps drafts protected and confirmed variant discard c
   await testing.screen.findByLabelText(/^Product name/);
   const lifecycle = testing.screen.getByRole("button", { name: "Publish product" });
   assert.equal(lifecycle.hasAttribute("disabled"), false);
+});
+
+test("confirmed discard resets unsaved Details fields and leaves later navigation unguarded", async () => {
+  const product = validProduct({ id: "discard-details-product", name: "Saved Linen Set" });
+  const adapter: CatalogueAdapter = {
+    ...unavailableCatalogueAdapter,
+    async listCategories() { return [validCategory(), validSubcategory()]; },
+    async getProduct() { return product; },
+    async listProductMedia() { return []; },
+    async listVariants() { return [validVariant()]; },
+  };
+  testing.render(<ProductEditorPageView productId={product.id} router={{ push: () => undefined, replace: () => undefined }} catalogue={{ adapter, error: null, isLoading: false, retry: () => undefined }} Shell={BareShell} />);
+  await testing.waitFor(() => assert.ok(document.getElementById("product-name"), "saved product details finish loading"));
+  const name = document.getElementById("product-name") as HTMLInputElement;
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Show advanced settings" }));
+  testing.fireEvent.change(name, { target: { value: "Unsaved Linen Set" } });
+  testing.fireEvent.change(document.getElementById("product-slug") as HTMLInputElement, { target: { value: "discard-me" } });
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Images" }));
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Leave" }));
+  assert.equal(testing.screen.getByRole("button", { name: "Images" }).getAttribute("aria-current"), "page");
+  testing.fireEvent.click(testing.screen.getByRole("button", { name: "Product details" }));
+  assert.ok(document.getElementById("product-name"), "Details section is mounted after navigation");
+  assert.equal((document.getElementById("product-name") as HTMLInputElement).value, "Saved Linen Set");
+  const productUrl = document.getElementById("product-slug") as HTMLInputElement;
+  assert.equal(productUrl.value, product.slug);
+  testing.fireEvent.change(document.getElementById("product-name") as HTMLInputElement, { target: { value: "Restored Linen Name" } });
+  assert.equal(productUrl.value, "restored-linen-name", "discard also resets the manual-slug override for the restored Details draft");
 });
 
 test("image save in flight and edits made during it keep section navigation guarded", async () => {

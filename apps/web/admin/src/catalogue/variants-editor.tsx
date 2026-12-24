@@ -125,7 +125,7 @@ export function VariantsEditor({ adapter, product, onDirtyChange }: { adapter: C
         if (dirty) next.add(variant.id); else next.delete(variant.id);
         return next;
       })} />)}</section>}
-      <Dialog open={newVariantOpen} labelledBy="new-variant-heading" onCancel={() => setNewVariantOpen(false)}>
+      <Dialog open={newVariantOpen} labelledBy="new-variant-heading" cancelDisabled={adding} onCancel={() => setNewVariantOpen(false)}>
       <h3 id="new-variant-heading" className="m-0 font-display text-title font-normal">Add variant</h3>
       {saveError && <Feedback title="Variant could not be saved">{saveError}</Feedback>}
       <form ref={addFormRef} className="mt-5" onSubmit={(event) => void addVariant(event)} noValidate aria-labelledby="new-variant-heading">
